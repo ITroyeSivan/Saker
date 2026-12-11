@@ -42,6 +42,287 @@ const FRESH_OUTPUT_KINDS = new Set([
   'CtfResultBundle',
 ])
 
+const MODULE_GUIDES = Object.freeze({
+  'surface-discovery': {
+    maturity: 'reviewed',
+    decisionQuestion: '这个目标真实有哪些页面、操作入口、接口和身份边界？',
+    minimumInput: '已授权入口、可访问身份、响应头或页面；有 JS、HAR、浏览器记录时直接复用。',
+    inputs: [
+      { kind: 'target', label: '授权入口 URL / 域名', required: true },
+      { kind: 'identity', label: '匿名或已授权身份', required: true },
+      { kind: 'browser_http', label: '浏览器或 HTTP 观察入口', required: true },
+      { kind: 'materials', label: '现有截图、HAR、请求或 JS', optional: true }
+    ],
+    normalControl: '先保存匿名访问、正常导航和一条已知真实接口作为基线；再用同一身份比较直接访问、隐藏入口和不存在对象。',
+    handoff: '把真实入口、接口、参数、身份边界和未知项交给 js-analysis、api-schema-analysis 或 identity-compare；没有真实入口时不得直接进入注入验证。',
+    safetyBoundary: '只访问授权范围内的入口；默认只读，不提交表单、不删除、不批量导出；出现登录跳转、速率限制或范围外重定向时停止。',
+    requiredCapabilities: [['browser', 'http']],
+    testMatrix: [
+      { vary: '导航、Tab、表格行、筛选、分页和导出', expect: '记录实际 XHR/fetch、路由和参数；隐藏入口由请求或 DOM 证明。', rejectWhen: '只凭页面文字或图标推断接口。' },
+      { vary: '匿名、普通用户和已授权管理员', expect: '保存每个身份可见入口与拒绝结果。', rejectWhen: '没有身份记录，却把登录跳转当成无接口。' },
+      { vary: '直接访问、SPA fallback 和不存在的对象', expect: '用响应正文和对象内容区分真实页面与回退页。', rejectWhen: '200 响应或相同标题被当成真实页面。' }
+    ],
+    evidence: { required: ['入口 URL、请求方法、参数、身份和时间', '实际响应片段或浏览器 DOM 证据'], completion: '入口、接口、身份边界和未知项可追溯到原始记录。' },
+    falsePositives: ['SPA 对所有路径返回 200', '前端菜单存在但 API 未注册', '链接在页面中但实际请求 404', '只看到 source map 引用，文件并不存在'],
+    knowledgeNeeds: [],
+    sourceRefs: [
+      { label: 'OWASP WSTG · Information Gathering', url: 'https://github.com/OWASP/wstg/tree/6ec2e539b7517884b64c967bed0c9b3010c50f10/document/05-Information_Gathering' },
+      { label: 'ARTEX api-recon', url: 'https://github.com/ITroyeSivan/ARTEX/tree/5c0dbd4bec940f3c0faf20705a56d879b57d3dfe/skills/api-recon' }
+    ],
+    workflowRefs: ['web-default', 'api-auth-review']
+  },
+  'js-analysis': {
+    maturity: 'reviewed',
+    decisionQuestion: '前端代码暴露了哪些真实接口、参数、路由、鉴权分支和危险 sink？',
+    minimumInput: '入口 HTML、JS bundle、lazy chunk、source map 或浏览器网络记录；没有材料时先采集入口资源。',
+    inputs: [
+      { kind: 'target', label: '入口 HTML、bundle 或 source map', required: true },
+      { kind: 'browser_http', label: '浏览器网络记录或真实请求', required: true },
+      { kind: 'identity', label: '身份、Cookie 或鉴权头', optional: true },
+      { kind: 'materials', label: '已有分析笔记或调用截图', optional: true }
+    ],
+    normalControl: '用页面实际发出的 XHR/fetch 作为正常基线；把静态提取的 path/method 与浏览器记录对齐，不能只靠字符串。',
+    handoff: '把接口、参数、调用条件、鉴权头和 sourceRefs 交给 api-schema-analysis、identity-compare 或 api-contract-test；没有调用上下文时只能作为线索。',
+    safetyBoundary: '只分析已授权入口和已保存材料；不把 bundle 原样灌入上下文，不读取第三方私有代码；发现 token 先判定公开/占位，不直接使用。',
+    requiredCapabilities: [['material', 'browser', 'http']],
+    testMatrix: [
+      { vary: '主 bundle、lazy chunk、manifest 和 source map', expect: '提取 API 路径、GraphQL operation、请求封装和功能开关。', rejectWhen: '把格式化字符串、注释或第三方库路径当成业务接口。' },
+      { vary: 'axios/fetch/XHR 调用点和调用参数', expect: '还原 method、path、字段来源、鉴权头和调用条件。', rejectWhen: '只看到字符串常量，没有调用上下文。' },
+      { vary: '前端常量与真实请求', expect: '把 public key、地图 key 与服务端凭据分开；用请求证明访问边界。', rejectWhen: '看到 token 字样就报告泄露或越权。' }
+    ],
+    evidence: { required: ['bundle/chunk 路径与哈希或版本', '提取片段、调用点和对应真实请求'], completion: '每个接口线索都能回到文件片段或实际请求。' },
+    falsePositives: ['第三方库自带的 API 字符串', '被 tree-shaking 的死代码', 'source map 路径存在但内容 404', '公开配置被误报为秘密'],
+    knowledgeNeeds: [],
+    sourceRefs: [
+      { label: 'ARTEX api-recon reference', url: 'https://github.com/ITroyeSivan/ARTEX/blob/5c0dbd4bec940f3c0faf20705a56d879b57d3dfe/skills/api-recon/reference.md' },
+      { label: 'OWASP WSTG · Review Webpage Content', url: 'https://github.com/OWASP/wstg/tree/6ec2e539b7517884b64c967bed0c9b3010c50f10/document/05-Information_Gathering' }
+    ],
+    workflowRefs: ['web-default', 'api-auth-review']
+  },
+  'api-schema-analysis': {
+    maturity: 'reviewed',
+    decisionQuestion: '接口契约、对象层级和身份约束是否与页面展示一致？',
+    minimumInput: 'OpenAPI/GraphQL/文档、保存的请求响应或 JS 调用点；需要至少一个真实接口样本。',
+    inputs: [
+      { kind: 'contract', label: 'OpenAPI、GraphQL 或接口文档', optional: true },
+      { kind: 'request', label: '真实请求与响应样本', required: true },
+      { kind: 'identity', label: '样本对应的身份', required: true },
+      { kind: 'materials', label: 'JS 调用点或对象关系说明', optional: true }
+    ],
+    normalControl: '保留一条合法身份、合法对象、原参数的成功请求；再比较缺字段、错类型、多余字段和权限错误。',
+    handoff: '把需要身份对照的字段交给 identity-compare，把写入或批量边界交给 api-contract-test，把注入候选交给 injection-test。',
+    safetyBoundary: '只读契约和已保存请求；不批量创建、更新或导出；写入类验证必须在明确授权和可恢复对象上进行。',
+    requiredCapabilities: [['material', 'http', 'browser']],
+    testMatrix: [
+      { vary: '文档声明与实际请求', expect: '比较字段、枚举、必填项、返回结构和错误码。', rejectWhen: '把前端表单字段直接当成服务端契约。' },
+      { vary: '对象 ID、租户、角色和批量参数', expect: '标出需要身份对照或对象归属验证的边界。', rejectWhen: '只检查字段类型，不检查对象所有权。' },
+      { vary: '正常值、缺字段、错类型和多余字段', expect: '记录接受、拒绝和静默忽略的差异。', rejectWhen: '参数被忽略却当成服务端接受了修改。' }
+    ],
+    evidence: { required: ['契约或调用点位置', '正常请求与边界请求的原始响应'], completion: '接口输入、输出、对象和身份边界形成可验证清单。' },
+    falsePositives: ['文档过期', '网关统一错误格式掩盖业务错误', '可选字段被设计为忽略', '同一路径不同版本'],
+    knowledgeNeeds: [],
+    sourceRefs: [
+      { label: 'OWASP WSTG · API Reconnaissance', url: 'https://github.com/OWASP/wstg/blob/6ec2e539b7517884b64c967bed0c9b3010c50f10/document/16-API_Testing/01-API_Reconnaissance.md' },
+      { label: 'OWASP API Security Top 10', url: 'https://owasp.org/API-Security/editions/2023/en/0x11-t10/' }
+    ],
+    workflowRefs: ['api-auth-review']
+  },
+  'identity-compare': {
+    maturity: 'reviewed',
+    decisionQuestion: '不同身份访问同一对象时，服务端是否真正校验了对象级权限？',
+    minimumInput: '两个已授权身份、至少两个对象、对应原始请求和可重放路径。',
+    inputs: [
+      { kind: 'identity_a', label: '身份 A 及其合法对象', required: true },
+      { kind: 'identity_b', label: '身份 B 及其合法对象', required: true },
+      { kind: 'request', label: 'A→A 与 A→B 的可重放请求', required: true },
+      { kind: 'object', label: '对象 ID、租户、角色和正文特征', required: true }
+    ],
+    normalControl: '先做 A→A（本人对象）和 A→匿名或无权对象的拒绝基线，再做 A→B；同时保存对象正文、租户、角色和敏感字段。',
+    handoff: 'confirmed 交给 evidence-review 和发现登记；出现空列表或软 404 时交给 api-contract-test 继续核对契约，不直接升级。',
+    safetyBoundary: '只使用用户已授权的测试身份和对象；不猜测、伪造或复用他人凭据；不导出真实业务数据，验证后停止重复请求。',
+    requiredCapabilities: [['http', 'browser']],
+    testMatrix: [
+      { vary: 'A→A 与 A→B 的对象 ID', expect: '比较正文对象、租户、角色和敏感字段，而不是只看状态码。', rejectWhen: 'A→B 返回空列表、软 404 或共享对象。' },
+      { vary: '工作区、租户和角色边界', expect: '至少覆盖一个同级边界和一个越级边界。', rejectWhen: '切换身份但请求仍复用旧会话。' },
+      { vary: '正常业务请求与重放请求', expect: '证明差异来自对象权限，不是缓存或路径错误。', rejectWhen: '没有正常对照或响应正文不可定位。' }
+    ],
+    evidence: { required: ['两个身份的可验证标识或脱敏别名', 'A→A/A→B 的原始请求、响应正文和对象 ID'], completion: '权限差异可重复，且排除共享对象、缓存和空响应。' },
+    falsePositives: ['双方本来就是共享对象', '软 404 与真实对象正文相同', 'CDN/浏览器缓存旧响应', '空列表掩盖越权', '测试身份实际属于同一账号'],
+    knowledgeNeeds: [],
+    sourceRefs: [
+      { label: 'OWASP WSTG · IDOR', url: 'https://github.com/OWASP/wstg/blob/6ec2e539b7517884b64c967bed0c9b3010c50f10/document/09-Authorization/04-Insecure_Direct_Object_References.md' },
+      { label: 'OWASP API Top 10 · BOLA', url: 'https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/' }
+    ],
+    workflowRefs: ['api-auth-review', 'web-default']
+  },
+  'api-contract-test': {
+    maturity: 'reviewed',
+    decisionQuestion: '接口是否接受未声明的字段、角色或对象，并产生可观察的越权影响？',
+    minimumInput: '接口契约或真实请求、至少一个合法对象、一个测试身份和可用的正常对照。',
+    inputs: [
+      { kind: 'request', label: '接口样本与合法对象', required: true },
+      { kind: 'identity', label: '测试身份和权限上下文', required: true },
+      { kind: 'control', label: '正常请求与前后对象状态', required: true },
+      { kind: 'contract', label: '契约或调用点', optional: true }
+    ],
+    normalControl: '对每个写入接口保留合法请求和合法对象的前后状态；用同身份、同对象、同路径只改变一个字段。',
+    handoff: '把落盘后的对象变化交给 evidence-review；把未落盘或静默忽略的情况交回 schema 分析；不要用 GET 结果推断写入边界。',
+    safetyBoundary: '只做最小、可恢复的写入验证；禁止批量创建、删除或导出；无法恢复到基线时不执行写入。',
+    requiredCapabilities: [['http', 'material']],
+    testMatrix: [
+      { vary: '只读、创建、更新和批量操作', expect: '分别比较参数接受、对象变化和权限错误。', rejectWhen: '只测 GET，就推断写入边界。' },
+      { vary: '多余字段、类型混淆、空值和数组/对象替换', expect: '确认字段是否进入业务处理而非被忽略。', rejectWhen: '仅凭 200 或回显请求体判断成功。' },
+      { vary: '合法对象与无权对象', expect: '保存写入前后对象状态和身份边界。', rejectWhen: '操作实际未落盘或只更新了自己的对象。' }
+    ],
+    evidence: { required: ['契约/调用点', '请求、响应和对象前后状态'], completion: '参数接受与业务对象变化同时成立，且有正常对照。' },
+    falsePositives: ['服务端静默忽略字段', '前端回显但未持久化', '管理员正常权限被当成越权', '重复提交造成假变化'],
+    knowledgeNeeds: [],
+    sourceRefs: [
+      { label: 'OWASP WSTG · API Testing', url: 'https://github.com/OWASP/wstg/tree/6ec2e539b7517884b64c967bed0c9b3010c50f10/document/16-API_Testing' },
+      { label: 'OWASP API Security Top 10', url: 'https://owasp.org/API-Security/editions/2023/en/0x11-t10/' }
+    ],
+    workflowRefs: ['api-auth-review', 'web-default']
+  },
+  'injection-test': {
+    maturity: 'reviewed',
+    decisionQuestion: '可控输入是否进入数据库、命令、模板或查询解析器，并产生可重复的语义差异？',
+    minimumInput: '可控参数、正常请求、可观测的错误/布尔/时间差异和一个可用的受管执行入口。',
+    inputs: [
+      { kind: 'request', label: '可控参数和正常请求', required: true },
+      { kind: 'control', label: '正常值基线与响应特征', required: true },
+      { kind: 'observation', label: '错误、布尔、时间或带外观察通道', required: true },
+      { kind: 'execution', label: '受管执行入口', optional: true }
+    ],
+    normalControl: '先用合法值保存状态码、长度、正文哈希和响应时间；只改变一个参数或一个字符，至少重复一次对照。',
+    handoff: 'confirmed 交给 evidence-review；只有错误页、WAF 或时间抖动时交回 evidence-review 标 pending 或 contradicted；不要串跑全部 payload。',
+    safetyBoundary: '只证明可注入，不导出数据、不写文件、不执行系统命令、不反弹 shell；禁止破坏性 payload 和持久化。',
+    requiredCapabilities: [['http', 'sqlmap']],
+    testMatrix: [
+      { vary: '单引号、布尔真/假和数字边界', expect: '出现可重复的语法错误、布尔差异或时间差异。', rejectWhen: 'WAF 页面、通用 500 或网络抖动被当成注入。' },
+      { vary: 'JSON/数组、Content-Type 和编码', expect: '比较解析器行为和响应语义。', rejectWhen: '只改变前端展示，没有服务端处理证据。' },
+      { vary: '同一参数的单变量最小证明', expect: '保存正常对照和一条最小异常请求。', rejectWhen: '同时更换对象、身份、路径和 payload。' }
+    ],
+    evidence: { required: ['正常对照请求与响应', '最小异常请求、关键响应片段和时间/错误码'], completion: '注入语义可重复，且 WAF、缓存、通用错误和空响应已排除。' },
+    falsePositives: ['WAF 拦截页', '框架统一错误页', '前端输入校验', '请求超时与时间抖动', '只回显 payload 而未进入 sink'],
+    knowledgeNeeds: [
+      { when: '需要选择数据库/模板/命令上下文对应的测试变体时', scope: ['public', 'project', 'experience'], query: '{engine} {context} injection safe proof', maxHits: 5, readPolicy: 'excerpt-first' }
+    ],
+    sourceRefs: [
+      { label: 'OWASP WSTG · SQL Injection', url: 'https://github.com/OWASP/wstg/blob/6ec2e539b7517884b64c967bed0c9b3010c50f10/document/11-Injection/02-SQL_Injection.md' },
+      { label: 'PayloadsAllTheThings · SQL Injection', url: 'https://github.com/swisskyrepo/PayloadsAllTheThings/tree/644c60b515922592d1a93eafe63fbc40c9041f57/SQL%20Injection' },
+      { label: 'Nuclei Templates', url: 'https://github.com/projectdiscovery/nuclei-templates/tree/b968b57206bd53ee002eee687d6614fbdf246676/http' }
+    ],
+    workflowRefs: ['web-default']
+  },
+  'evidence-review': {
+    maturity: 'reviewed',
+    decisionQuestion: '现有证据是否真的支持这条漏洞结论，还是只能标为待补证或证伪？',
+    minimumInput: '一条具体结论、对象、身份、环境和可定位原件；缺原件时只能进入待补证。',
+    inputs: [
+      { kind: 'finding', label: '一条具体结论及其对象', required: true },
+      { kind: 'material', label: '原始请求、响应、命令或文件', required: true },
+      { kind: 'identity', label: '身份、环境和时间', required: true },
+      { kind: 'control', label: '正常对照和独立复现', optional: true }
+    ],
+    normalControl: '把支持证据、反证、正常对照和独立复现并列；同一证据复述不算独立复现。',
+    handoff: 'confirmed 才升级为已验证发现；pending 进入待补证；contradicted 保留反证；unknown 或 blocked 保留缺口和下一步。',
+    safetyBoundary: '只读复核，不重放请求、不改写原结论、不把知识或模型推断当原件；缺少原件时只能 pending。',
+    requiredCapabilities: [['material', 'http']],
+    testMatrix: [
+      { vary: '结论描述与原始请求/响应', expect: '把对象、身份、接口、结果和影响逐项对齐。', rejectWhen: '只有截图、模型推断或转述。' },
+      { vary: '支持证据与反证', expect: '同时检查缓存、共享对象、软 404、旧数据和误报。', rejectWhen: '只挑选支持结论的一条记录。' },
+      { vary: '正常对照与独立复现', expect: '至少一次对照和一次换路径/对象的复现。', rejectWhen: '复述同一份证据冒充独立复现。' }
+    ],
+    evidence: { required: ['结论、对象、身份、环境和时间', '原件位置、正常对照、复现结果和反证'], completion: '结论只能是 confirmed、pending 或 contradicted，并附下一步最小补证。' },
+    falsePositives: ['缓存/CDN', '共享对象', '软 404', '认证跳转', 'WAF 拦截', 'Mock/stub', '旧数据', '同一对象不同版本'],
+    knowledgeNeeds: [],
+    sourceRefs: [
+      { label: 'OWASP WSTG · Test Objectives', url: 'https://github.com/OWASP/wstg/blob/6ec2e539b7517884b64c967bed0c9b3010c50f10/document/01-Overview/01-Testing_Checklist.md' },
+      { label: 'sapper-v2 verifier', url: 'https://github.com/ByteJoseph/sapper-v2/tree/7b75e6f1f5d5b4ae0c55878b0dd0994d9b08f1fb/templates' }
+    ],
+    workflowRefs: ['web-default', 'api-auth-review', 'nday-default', 'code-default']
+  },
+  'nday-match': {
+    maturity: 'reviewed',
+    decisionQuestion: '当前产品、发行方和版本是否存在需要继续核对的已知漏洞公告？',
+    minimumInput: '确认过的组件身份、发行方和版本，或可搜索的组件清单；仅有端口或图标只能建立候选。',
+    inputs: [
+      { kind: 'component', label: '组件、发行方和版本', required: true },
+      { kind: 'inventory', label: '部署对象或组件清单', optional: true },
+      { kind: 'knowledge', label: '项目公告或公共漏洞库', required: true },
+      { kind: 'identity', label: '对象范围和来源修订', optional: true }
+    ],
+    normalControl: '用同产品、同发行方的已知版本和公告原文做基线；同名不同厂商、不同发行线分开。',
+    handoff: '候选公告交给 component-applicability 核对现场配置、模块和入口；公告命中不等于漏洞成立。',
+    safetyBoundary: '只查公开公告和已保存项目资料；不访问未经授权的外部目标，不把公告 PoC 直接执行。',
+    requiredCapabilities: [['component']],
+    testMatrix: [
+      { vary: '产品名称、发行方和版本区间', expect: '筛出候选公告并保存来源、受影响范围和修复版本。', rejectWhen: '同名不同厂商或贴牌产品直接套用公告。' },
+      { vary: '模块、配置和暴露条件', expect: '标出公告适用前提和当前未知项。', rejectWhen: '版本命中就写成现场可利用。' },
+      { vary: '项目资料与公共知识', expect: '保留精确 ref/version；旧知识只作线索。', rejectWhen: '知识命中替代现场测试。' }
+    ],
+    evidence: { required: ['组件身份和版本来源', '公告编号、受影响范围、修复版本和日期'], completion: '形成候选公告清单；是否适用交 component-applicability 继续判断。' },
+    falsePositives: ['同名产品/不同发行方', '版本字符串来自主题或前端', '公告影响其他模块', '第三方复述缺少原公告'],
+    knowledgeNeeds: [
+      { when: '已确认产品或版本，需要匹配公告时', scope: ['project', 'public', 'experience'], query: '{vendor} {product} {version} affected advisory fixed', maxHits: 5, readPolicy: 'excerpt-first' }
+    ],
+    sourceRefs: [
+      { label: 'OSV Schema', url: 'https://ossf.github.io/osv-schema/' },
+      { label: 'NIST OSCAL Assessment', url: 'https://pages.nist.gov/OSCAL/' }
+    ],
+    workflowRefs: ['nday-default']
+  },
+  'component-applicability': {
+    maturity: 'reviewed',
+    decisionQuestion: '公告条件与现场组件、配置和可达入口是否逐项成立？',
+    minimumInput: '组件/公告关系、实际版本、部署配置、模块启用状态和可达入口。',
+    inputs: [
+      { kind: 'advisory', label: '公告原文、受影响范围和修复版本', required: true },
+      { kind: 'component', label: '现场部署版本与发行线', required: true },
+      { kind: 'config', label: '配置、模块和入口状态', required: true },
+      { kind: 'identity', label: '目标对象和来源修订', optional: true }
+    ],
+    normalControl: '对每个公告条件保留现场版本、配置、模块状态和入口证据；同时记录不适用条件和未知项。',
+    handoff: '需要复现时交给 version-reproduction 或证据复核；现场不可达或版本未知时保留 blocked 或 unknown。',
+    safetyBoundary: '只在授权目标和隔离环境验证；不利用公告 PoC 做破坏性操作；无法确认版本时不得写“适用”。',
+    requiredCapabilities: [['component']],
+    testMatrix: [
+      { vary: '公告受影响区间与现场版本', expect: '给出适用、不适用或未知。', rejectWhen: '版本未知仍给适用结论。' },
+      { vary: '模块启用、配置前提和网络可达性', expect: '区分“产品受影响”和“现场可达”。', rejectWhen: '公告命中直接写成漏洞。' },
+      { vary: '正常版本与目标版本', expect: '必要时进入 version-reproduction 做受控复现。', rejectWhen: '没有隔离环境却声称已复现。' }
+    ],
+    evidence: { required: ['组件和版本证据、公告原段、配置/入口证据'], completion: '每个对象独立得出适用、不适用或未知，并附缺口。' },
+    falsePositives: ['同名不同厂商', '版本来自不同发行线', '模块未启用', '入口不可达', '只在开发环境成立'],
+    knowledgeNeeds: [
+      { when: '已有候选公告，需要核对受影响版本和条件时', scope: ['project', 'public'], query: '{advisory} affected versions configuration fixed', maxHits: 5, readPolicy: 'excerpt-first' }
+    ],
+    sourceRefs: [
+      { label: 'OSV Schema', url: 'https://ossf.github.io/osv-schema/' },
+      { label: 'NIST OSCAL Assessment', url: 'https://pages.nist.gov/OSCAL/' }
+    ],
+    workflowRefs: ['nday-default']
+  }
+})
+
+function moduleGuide(id) {
+  return MODULE_GUIDES[String(id || '')] || {
+    maturity: 'provisional',
+    decisionQuestion: '',
+    minimumInput: '',
+    inputs: [],
+    normalControl: '',
+    handoff: '',
+    safetyBoundary: '',
+    requiredCapabilities: null,
+    testMatrix: [],
+    evidence: { required: [], completion: '' },
+    falsePositives: [],
+    knowledgeNeeds: [],
+    sourceRefs: [],
+    workflowRefs: []
+  }
+}
+
 function fail(code, message, extra = {}) {
   throw Object.assign(new Error(message), { code, ...extra })
 }
@@ -90,6 +371,7 @@ function builtinDefinition(module) {
   const version = Number(module.version) || 1
   const operations = Array.isArray(module.operations) && module.operations.length ? module.operations.map(String) : ['auto']
   const outputs = normalizeOutputs([{ kind: module.outputKind || 'ObservationBundle' }])
+  const guide = moduleGuide(module.id)
   return {
     id: module.id,
     title: module.title,
@@ -116,11 +398,28 @@ function builtinDefinition(module) {
       '本机扫描/资产能力在按需工具包里：需要时先调用 tool_pack load asset-discovery 或 active-scan；工具不在当前请求或真实二进制缺失时输出 blocked/unknown，不假装执行。',
       '纪律：观察、推断和未知分开；保留来源、目标、身份、时间和原件引用；没有真实材料时输出 unknown/blocked，不把状态码、工具命中或模型推断当成已验证漏洞；不扩大权限、不自动安装工具、不新增收费。',
     ].join('\n'),
-    inputs: [{ kind: 'context' }, { kind: 'materials', optional: true }],
+    inputs: Array.isArray(guide.inputs) && guide.inputs.length
+      ? guide.inputs
+      : [{ kind: 'context' }, { kind: 'materials', optional: true }],
     outputs,
     operations,
     capabilityRequests: [],
     deliverable: module.outputSummary || '本项工作的观察、来源、结论条件与尚未确认的部分。',
+    maturity: guide.maturity,
+    guide: {
+      decisionQuestion: guide.decisionQuestion,
+      minimumInput: guide.minimumInput,
+    },
+    normalControl: guide.normalControl || '',
+    handoff: guide.handoff || '',
+    safetyBoundary: guide.safetyBoundary || '',
+    testMatrix: guide.testMatrix,
+    evidence: guide.evidence,
+    falsePositives: guide.falsePositives,
+    knowledgeNeeds: guide.knowledgeNeeds,
+    requiredCapabilities: guide.requiredCapabilities,
+    sourceRefs: guide.sourceRefs,
+    workflowRefs: guide.workflowRefs,
     source: 'builtin',
   }
 }
@@ -155,7 +454,16 @@ function normalizeDefinition(input = {}, { allowVersion = false } = {}) {
   const operations = Array.isArray(input.operations) && input.operations.length
     ? [...new Set(input.operations.map(item => String(item).slice(0, 80)))]
     : ['auto']
-  const inputs = Array.isArray(input.inputs) ? input.inputs : [{ kind: 'context' }, { kind: 'materials', optional: true }]
+  const inputs = (Array.isArray(input.inputs) ? input.inputs : [{ kind: 'context' }, { kind: 'materials', optional: true }])
+    .slice(0, 24).map(row => {
+      const value = typeof row === 'string' ? { kind: row } : (row && typeof row === 'object' ? row : {})
+      return {
+        kind: clamp(value.kind || '', 80),
+        label: clamp(value.label || '', 200),
+        required: value.required === true,
+        optional: value.optional === true,
+      }
+    }).filter(row => row.kind || row.label)
   const outputs = normalizeOutputs(input.outputs, 'ObservationBundle')
   let contractBytes = 0
   try {
@@ -181,6 +489,39 @@ function normalizeDefinition(input = {}, { allowVersion = false } = {}) {
     operations,
     capabilityRequests: Array.isArray(input.capabilityRequests) ? input.capabilityRequests.slice(0, 40) : [],
     deliverable: clamp(input.deliverable || '', TEXT_LIMITS.deliverable),
+    maturity: ['provisional', 'reviewed', 'verified'].includes(String(input.maturity || '')) ? String(input.maturity) : 'provisional',
+    guide: input.guide && typeof input.guide === 'object' ? {
+      decisionQuestion: clamp(input.guide.decisionQuestion || '', 600),
+      minimumInput: clamp(input.guide.minimumInput || '', 1000),
+    } : { decisionQuestion: '', minimumInput: '' },
+    normalControl: clamp(input.normalControl || '', 1200),
+    handoff: clamp(input.handoff || '', 1200),
+    safetyBoundary: clamp(input.safetyBoundary || '', 1200),
+    testMatrix: (Array.isArray(input.testMatrix) ? input.testMatrix : []).slice(0, 24).map(row => ({
+      vary: clamp(row?.vary || '', 500),
+      expect: clamp(row?.expect || '', 1000),
+      rejectWhen: clamp(row?.rejectWhen || '', 1000),
+    })).filter(row => row.vary || row.expect || row.rejectWhen),
+    evidence: input.evidence && typeof input.evidence === 'object' ? {
+      required: (Array.isArray(input.evidence.required) ? input.evidence.required : []).map(row => clamp(row, 600)).filter(Boolean).slice(0, 24),
+      completion: clamp(input.evidence.completion || '', 1000),
+    } : { required: [], completion: '' },
+    falsePositives: (Array.isArray(input.falsePositives) ? input.falsePositives : []).map(row => clamp(row, 600)).filter(Boolean).slice(0, 40),
+    knowledgeNeeds: (Array.isArray(input.knowledgeNeeds) ? input.knowledgeNeeds : []).slice(0, 16).map(row => ({
+      when: clamp(row?.when || '', 600),
+      scope: Array.isArray(row?.scope) ? row.scope.map(item => clamp(item, 40)).filter(Boolean).slice(0, 8) : [],
+      query: clamp(row?.query || '', 600),
+      maxHits: Math.max(1, Math.min(20, Number(row?.maxHits) || 5)),
+      readPolicy: ['excerpt-first', 'full'].includes(String(row?.readPolicy || '')) ? String(row.readPolicy) : 'excerpt-first',
+    })).filter(row => row.when || row.query),
+    requiredCapabilities: Array.isArray(input.requiredCapabilities)
+      ? input.requiredCapabilities.slice(0, 12).map(group => (Array.isArray(group) ? group : [group]).map(item => clamp(item, 80)).filter(Boolean)).filter(group => group.length)
+      : null,
+    sourceRefs: (Array.isArray(input.sourceRefs) ? input.sourceRefs : []).slice(0, 24).map(row => ({
+      label: clamp(row?.label || '', 300),
+      url: clamp(row?.url || '', 800),
+    })).filter(row => row.label || row.url),
+    workflowRefs: (Array.isArray(input.workflowRefs) ? input.workflowRefs : []).map(row => clamp(row, 120)).filter(Boolean).slice(0, 12),
     source: String(input.source || 'custom').slice(0, 40),
   }
   if (definition.categoryId && !(TAXONOMY.primaryCategories || []).some(category => category.id === definition.categoryId))
@@ -281,11 +622,22 @@ function summary(definition, archived, capability = null) {
     version: definition.version,
     digest: definition.digest,
     family: definition.family,
-    familyLabel: FAMILY_LABEL.get(definition.family) || definition.family,
+    familyLabel: FAMILY_LABEL.get(definition.categoryId + '/' + definition.subcategoryId)
+      || FAMILY_LABEL.get(definition.categoryId)
+      || FAMILY_LABEL.get(definition.family) || definition.family,
     categoryId: definition.categoryId,
     subcategoryId: definition.subcategoryId,
     userSummary: definition.userSummary,
     outputSummary: definition.outputSummary,
+    maturity: definition.maturity || 'provisional',
+    maturityLabel: ({ provisional: '初稿', reviewed: '已审阅', verified: '已验证' })[definition.maturity] || '初稿',
+    decisionQuestion: definition.guide?.decisionQuestion || '',
+    minimumInput: definition.guide?.minimumInput || '',
+    inputCount: Array.isArray(definition.inputs) ? definition.inputs.length : 0,
+    matrixCount: Array.isArray(definition.testMatrix) ? definition.testMatrix.length : 0,
+    knowledgeNeedCount: Array.isArray(definition.knowledgeNeeds) ? definition.knowledgeNeeds.length : 0,
+    workflowRefs: definition.workflowRefs || [],
+    sourceRefs: definition.sourceRefs || [],
     operations: definition.operations,
     source: definition.source,
     archived: Boolean(archived),
@@ -312,6 +664,9 @@ export function listModuleDefinitions(store, { rootId = '', ownerKeys = null, fi
   }
   definitions = latestByModule(definitions)
   const archived = archivedMap(store, owners)
+  if (filter.includeArchived !== true) definitions = definitions.filter(definition =>
+    !archived.get((definition.ownerKey || '') + '/' + definition.id))
+  const baseTotal = definitions.length
   let rows = definitions.map(definition => ({
     definition,
     capability: capabilityResolver ? capabilityResolver(definition) : null,
@@ -327,6 +682,9 @@ export function listModuleDefinitions(store, { rootId = '', ownerKeys = null, fi
     rows = rows.filter(({ definition, capability }) => {
       const hay = [
         definition.id, definition.title, definition.userSummary, definition.outputSummary,
+        definition.maturity, definition.guide?.decisionQuestion, definition.guide?.minimumInput,
+        ...(definition.testMatrix || []).flatMap(row => [row.vary, row.expect, row.rejectWhen]),
+        ...(definition.falsePositives || []), ...(definition.sourceRefs || []).flatMap(row => [row.label, row.url]),
         ...(definition.searchAliases || []), ...(definition.operations || []),
         ...(capability?.tools || []),
         ...((capability?.capabilities || []).flatMap(item => [item.label, item.key, item.tool])),
@@ -343,8 +701,8 @@ export function listModuleDefinitions(store, { rootId = '', ownerKeys = null, fi
   if (toolRef) rows = rows.filter(({ capability }) => (capability?.capabilities || []).some(item =>
     [item.key, item.label, item.tool, item.path].some(value => String(value || '').toLowerCase().includes(toolRef))))
   rows.sort((a, b) => a.definition.title.localeCompare(b.definition.title, 'zh-Hans-CN') || a.definition.id.localeCompare(b.definition.id))
-  const facetCounts = { categories: {}, subcategories: {}, families: {} }
-  for (const definition of latestByModule([...BUILTIN.values(), ...owners.filter(owner => owner !== 'builtin').flatMap(owner => moduleRowsForOwner(store, owner))])) {
+  const facetCounts = { total: baseTotal, categories: {}, subcategories: {}, families: {} }
+  for (const definition of definitions) {
     if (definition.categoryId) facetCounts.categories[definition.categoryId] = (facetCounts.categories[definition.categoryId] || 0) + 1
     if (definition.categoryId && definition.subcategoryId) {
       const key = definition.categoryId + '/' + definition.subcategoryId
@@ -396,7 +754,11 @@ export function detailModuleDefinition(store, { rootId = '', ref = {}, capabilit
       const capability = capabilityResolver ? capabilityResolver(found) : null
       return { ...summary(found, archived, capability), purpose: found.purpose, instructions: found.instructions,
         inputs: found.inputs, outputs: found.outputs, deliverable: found.deliverable,
-        capabilityRequests: found.capabilityRequests, searchAliases: found.searchAliases }
+        capabilityRequests: found.capabilityRequests, searchAliases: found.searchAliases,
+        guide: found.guide, testMatrix: found.testMatrix || [], evidence: found.evidence || { required: [], completion: '' },
+        normalControl: found.normalControl || '', handoff: found.handoff || '', safetyBoundary: found.safetyBoundary || '',
+        falsePositives: found.falsePositives || [], knowledgeNeeds: found.knowledgeNeeds || [],
+        requiredCapabilities: found.requiredCapabilities || null }
     }
   }
   fail('MISSING_PREREQUISITE', 'module not found')
@@ -1064,7 +1426,8 @@ export function reviseModuleDraft(store, ownerKey, { baseSnapshotRef, changes = 
 
 export function saveModulePersonal(store, { moduleSnapshotRef, name = '', previousVersion = null, ownerKey = 'personal', rootId = '' } = {}) {
   const source = resolveModuleSnapshot(store, moduleSnapshotRef, rootId)
-  const id = name ? String(name).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) : source.id
+  const derived = String(name || '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80)
+  const id = derived || `${source.id}-personal-${Date.now().toString(36)}`
   const definition = { ...source, id: id || source.id, source: 'personal', version: previousVersion ? Number(previousVersion) : 1 }
   return saveModuleVersion(store, definition, ownerKey, { createNew: Boolean(previousVersion) })
 }

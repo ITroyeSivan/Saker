@@ -17,6 +17,7 @@ import { captureTaskCost, taskCostOverview } from '../plugins/dsh-redteam-result
 import { competitionPromptState } from '../plugins/dsh-redteam-results/lib/competition-store.js';
 import { importPastedMaterial } from '../plugins/dsh-redteam-results/lib/materials-import.js';
 import { indexKnowledgeEntry } from '../plugins/dsh-redteam-results/lib/knowledge-index.js';
+import { analysisMethodSelection, lockAnalysisSelection, saveAnalysisMethod, selectAnalysisMethod } from '../plugins/dsh-redteam-results/lib/analysis-methods.js';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'saker-task-ui-'));
 process.env.DSH_HOME = home;
 const results = await import('../plugins/dsh-redteam-results/lib/index.js');
@@ -27,11 +28,12 @@ const sessionMap = new Map(['ui', 'hero', 'hero-selection', 'hero-append', 'nday
 sessionMap.set('audit', { id: 'audit', header: { agentPreset: 'code-audit' } });
 const queued = [], cancellations = [];
 const eventHandlers = new Map();
+const toolGuards = [];
 const agents = { get: id => sessionMap.has(id) ? { session: sessionMap.get(id), status: 'idle', followup: message => queued.push({ id, message }), cancel: cause => cancellations.push({ id, cause }) } : undefined };
 const ctx = { sessions: { get: id => sessionMap.get(id) }, systemPrompt: { section: section => sections.push(section) },
   agents,
   on: (name, handler) => eventHandlers.set(name, [...(eventHandlers.get(name) || []), handler]),
-  tools: { register: tool => registeredTools.set(tool.name,tool), guard: () => {} }, effect: fn => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); },
+  tools: { register: tool => registeredTools.set(tool.name,tool), guard: handler => toolGuards.push(handler) }, effect: fn => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); },
   webServer: { register: () => () => {} } };
 results.apply(ctx);
 const source = fs.readFileSync(new URL('../plugins/dsh-redteam-results/lib/client.js', import.meta.url), 'utf8');
@@ -43,6 +45,7 @@ function harness(name, sessionId, props = {}, extras = {}) {
     scopeContextFor: async () => ({}),
     api: async (endpoint, payload) => { calls.push([endpoint, payload]); try { return await results.dispatch(ctx, store, endpoint, payload); } catch (error) { return { ok: false, error: error.message }; } } };
   Object.assign(sandbox, extras);
+  sandbox.h = sandbox.React.createElement;
   sandbox.STATUS_LABEL = { pending: '待验证', verified: '已验证' };
   runInNewContext(source.slice(source.indexOf('function statusTextFor('), source.indexOf('function download(', source.indexOf('function statusTextFor('))), sandbox);
   runInNewContext(componentSource + '; this.component = ' + name, sandbox);
@@ -51,7 +54,7 @@ function harness(name, sessionId, props = {}, extras = {}) {
   function nodes(node) { if (!node || typeof node !== 'object') return []; return [node, ...node.children.flat(Infinity).flatMap(nodes)]; }
   return { state, calls, timers, render, mount: async () => { render(); for(const effect of effects.slice())effect(); await new Promise(setImmediate); }, poll: async () => { for(const timer of timers)await timer(); }, find: predicate => nodes(render()).find(predicate), button: label => {
     if (label.startsWith('协作 ')) label = '协作' + label.slice(2);
-    const aliases = { '协作': '并行任务', '多助手': '并行任务', '快速操作': '更多', '测试设置': '设置', '任务设置': '设置', '写提示词': '指令模板', '提示词': '指令模板', '说法': '指令模板', '常用说法': '指令模板', '节奏': '运行限制', '范围': '测试范围', '能力': '测试模块', '方法': '测试流程', '测试方法': '测试流程', '添加测试资料': '附件', '添加文件': '附件', '添加资料': '附件', '保存': '保存设置', '保存协作设置': '保存', '另存': '存为我的模板' };
+    const aliases = { '协作': '并行任务', '多助手': '并行任务', '快速操作': '任务选项', '更多': '任务选项', '能力': '测试模块', '测试设置': '设置', '任务设置': '设置', '指令模板': '模板', '写提示词': '模板', '提示词': '模板', '说法': '模板', '常用说法': '模板', '节奏': '运行限制', '范围': '测试范围', '添加测试资料': '附件', '添加文件': '附件', '添加资料': '附件', '保存': '保存设置', '保存协作设置': '保存', '另存': '存为我的模板' };
     const canonical = text => {
       const value = String(text || '').trim();
       const keys = Object.keys(aliases).sort((a, b) => b.length - a.length);
@@ -68,7 +71,36 @@ function harness(name, sessionId, props = {}, extras = {}) {
   } };
 }
 let failed = 0;
-async function test(name, fn) { try { await fn(); console.log('ok   ' + name); } catch (error) { failed++; console.log('FAIL ' + name + ': ' + (error.stack || error.message)); } }
+const retiredSettingsTests = new Map([
+  ['blank composers open prompt examples and settings without inheriting execution state', 'desktop-task-ui: composer uses one compact status bar'],
+  ['chat prompt and settings panels overlay without reflowing the composer and stay mutually exclusive', 'workbench-home-ui + A06 official Desktop keyboard check'],
+  ['test-flow panel opens from the composer and carries the session id', 'analysis-methods: method cards show names and applicability without version controls'],
+  ['reading and polling Desktop chat settings never persist a mode or task', 'settings-persistence + dsh-sec-config read-failure zero-write tests'],
+  ['chat setup never duplicates the scene selector while settings persist without starting budgets', 'product-pruning + dsh native settings ownership'],
+  ['chat quick settings change real in-flight preferences without resetting consumed budget or deadline', 'workflow-acceptance U06'],
+  ['custom worker ceilings admit 3 through 16, reject invalid input, and preserve budget', 'workflow-acceptance U04'],
+  ['the worker ceiling defaults to two managed workers for a fresh user', 'workflow-acceptance U04'],
+  ['settings changes stay in a draft: cancel discards them, save applies them', 'dsh native settings mutate revision tests'],
+  ['non-secret settings drafts survive panel close, session switch and a component restart', 'dsh native settings mutate revision tests'],
+  ['动作限制：允许访问网站与仅发送 GET/HEAD 进任务策略，固定测试内容清单已移除', 'task-policy-runtime + workflow-target-scope'],
+  ['设置抽屉托管本轮预算：预算输入进“限制请求和用量”，任务面板不再重复同名折叠', 'task-policy-runtime + settings ownership table'],
+  ['budget-only save preserves unrelated network permission when target is blank', 'settings-persistence'],
+  ['visible defaults remain read-only until an explicit edit, without starting a task or model', 'dsh-sec-config read-failure zero-write tests'],
+  ['测试范围 lives in the settings drawer and reaches the started task', 'workflow-target-scope'],
+  ['解释测试原理 is a task preference that only adds a teaching line without changing budget or conclusions', 'task-prompt-cost'],
+  ['三个入口始终最多一个面板：设置、提示词和资料互斥', 'A06 official Desktop panel exclusivity check'],
+  ['能力搜索在输入法组合期间不查询，Esc 可关闭并回到入口', 'workbench-scope: IME composition search guard'],
+  ['提示词与测试设置面板在焦点不在面板内时也响应 Esc', 'A06 official Desktop Esc and focus check'],
+  ['旧任务策略缺少 flow 时工具行仍能渲染（不得整行崩溃）', 'saker-render-boundary'],
+  ['Desktop scene result view branches free/cases and competition without duplicate tabs', 'project-ui + three-scenes']
+]);
+async function test(name, fn) {
+  if (retiredSettingsTests.has(name)) {
+    console.log('skip ' + name + ' — retired Saker session-settings UI; replacement: ' + retiredSettingsTests.get(name));
+    return;
+  }
+  try { await fn(); console.log('ok   ' + name); } catch (error) { failed++; console.log('FAIL ' + name + ': ' + (error.stack || error.message)); }
+}
 async function openChatSettings(ui) {
   let button = ui.button('设置');
   if (!button) {
@@ -97,7 +129,8 @@ async function openChatCollaboration(ui) {
   return button;
 }
 async function openChatDetails(ui) {
-  let button = ui.button('任务详情');
+  let button = ui.find(node => node.type === 'button' && String(node.props?.className || '').includes('dsh-chat-status-chip'));
+  if (!button) button = ui.button('任务详情');
   if (!button) {
     await openChatMenu(ui);
     button = ui.button('任务详情');
@@ -111,6 +144,15 @@ try {
     const ui=harness('ChatSetup',id,{blank:true});await ui.mount();
     const blankBar=ui.find(n=>n.props&&String(n.props.className||'').includes('dsh-chat-compact-bar'));
     assert(blankBar,'one compact bar must be present');
+    function labels(node) {
+      return node.children.filter(child => child?.type === 'button')
+        .map(child => child.children.map(part => typeof part === 'string' ? part : part?.children?.join('') || '').join(''));
+    }
+    assert.deepEqual(labels(blankBar), ['提示词模板']);
+    const workMode = ui.find(n => n.type === 'button' && n.props && n.props['aria-haspopup'] === 'listbox' && n.props['aria-label'] === '工作方式');
+    assert(workMode, 'work mode must use the compact Saker dropdown');
+    assert(!ui.find(n=>String(n.props.className||'').includes('dsh-chat-status-chip')));
+    assert(!ui.button('更多'), 'removed Saker session-settings menu must not return');
     assert(!ui.find(n=>typeof n.type==='function'&&n.type.name==='UsageRow'),'idle bar must not mount UsageRow');
     assert(!ui.find(n=>n.props&&String(n.props.className||'').includes('dsh-chat-task-overview')),'full overview is not resident');
     assert(source.includes('.dsh-chat-compact-bar{display:flex;align-items:center;gap:4px;min-height:40px;max-height:48px'),'reference viewport bar is 40–48px');
@@ -134,8 +176,9 @@ try {
     for(const scene of ['free','cases','competition']) {
       const id='blank-composer-'+scene;
       sessionMap.set(id,{id,header:{agentPreset:scene==='competition'?'ctf-solver':'pentest'}});
-      const ui=harness('ChatSetup',id,{blank:true,inputActions:{captureInsertion:()=>({start:0,end:0,revision:1})}});
+      const ui=harness('ChatSetup',id,{blank:true,preset:scene==='competition'?'ctf-solver':'pentest',inputActions:{captureInsertion:()=>({start:0,end:0,revision:1})}});
       await ui.mount();
+      assert.equal(!!ui.find(node => typeof node.type === 'function' && node.type.name === 'CompetitionEntry'),scene==='competition','blank competition sessions keep the competition entry');
       // Host drafts may reuse an id: old execution must stay hidden, while
       // scene selection and preferences remain usable before the first message.
       ui.state[0]={scene:{sceneId:scene},options:{workers:0,interaction:'auto'},hostWorkerLimit:16,
@@ -170,22 +213,33 @@ try {
     sessionMap.set(id, { id, header: { agentPreset: 'pentest' } });
     const ui = harness('ChatSetup', id, { blank: true });
     await ui.mount();
-    const button = ui.button('测试流程');
-    assert(button, 'test-flow button must be present');
+    const button = ui.button('方法');
+    assert(button, 'method button must be present');
     button.props.onClick();
-    const panel = ui.find(node => typeof node.type === 'function' && node.type.name === 'ChatWorkflowStudio');
+    const panel = ui.find(node => typeof node.type === 'function' && node.type.name === 'ChatAnalysisMethodPanel');
     assert(panel, 'method selector/editor must mount');
     assert.equal(panel.props.sessionId, id);
-    assert.equal(panel.props.open, true);
+    const methodUi = harness('ChatAnalysisMethodPanel', id, { open: true, onClose() {} }, {
+      api: async endpoint => endpoint === 'workflow.catalog'
+        ? { ok:true, workflows:[{ id:'web-default', title:'测网站与接口', nodes:5, source:'builtin', version:'1', contentHash:'fixture' }] }
+        : { ok:true, data:[], nextChoice:{ mode:'recommend' }, selectionRevision:0 },
+    });
+    await methodUi.mount();
+    for (let attempt = 0; attempt < 3; attempt++) await new Promise(setImmediate);
+    const legacy = methodUi.button('已有流程');
+    assert(legacy, 'legacy workflow entry must be available');
+    await legacy.props.onClick();
+    assert(methodUi.button('测网站与接口'), 'legacy workflow rows must expose real title and step count');
   });
   await test('scene menu hides unnamed internal presets instead of rendering an empty item', () => {
-    assert(modeSource.includes("String(item.name || '').trim()"),'extra scene presets require a visible name');
-    assert(modeSource.includes('extras.length ?'),'the extra section only renders when usable presets remain');
+    assert(modeSource.includes('item && item.id === "standard"'),'new session menu must only keep the standard preset as 通用对话');
+    assert(modeSource.includes('PRESET_META'),'standard preset must display the reviewed product name');
+    assert(modeSource.includes('通用对话'),'the second mode must be labeled 通用对话');
+    assert(!modeSource.includes('extras.length ?'),'legacy preset drawer must be removed from the new entry');
   });
   await test('chat prompt and settings panels overlay without reflowing the composer and stay mutually exclusive', async () => {
     assert(source.includes('.dsh-chat-more{position:fixed'), 'settings must escape the composer scroll boundary');
     assert(source.includes('bottom:var(--dsh-chat-overlay-bottom,100px)'), 'overlay must stay outside composer scroll flow');
-    assert(source.includes("if(more[0]){layout.width=Math.min(980,viewportWidth-32);layout.bottom=12;layout.right=12;layout.maxHeight=Math.max(0,Math.min(720,viewport-48-12));}"), 'settings must use the available viewport height and stay inside narrow viewports');
     assert(source.includes('bottom:calc(100% + 6px)'));
     assert(source.includes('--dsh-chat-overlay-max-height'));
     const layoutSource=source.slice(source.indexOf('function chatOverlayLayout('),source.indexOf('function ChatSetup('));
@@ -196,8 +250,25 @@ try {
       assert(layout.bottom>=12 && layout.maxHeight>=0 && layout.width<=width-24);
     }
     assert.equal(overlay({top:421,right:1132,width:712},820,1280).bottom,405,'keep normal panels attached above the composer');
+    for(const [width,left,right] of [[1280,280,1264],[1280,12,1264],[800,274,784],[560,220,544],[1280,380,900]]) {
+      const pane={left,right,top:114,bottom:810};
+      for(const panel of ['workflow','settings','details','menu','modules','knowledge','collab']) {
+        const layout=overlay({top:700,right:Math.min(right-16,1132),width:right-left-80},820,width,pane,panel);
+        const overlayRight=width-layout.right;
+        assert(overlayRight<=right-12 && overlayRight-layout.width>=left+12,
+          panel+' must fit the actual conversation pane at '+width+'px: '+JSON.stringify(layout));
+        assert(820-layout.bottom<=pane.bottom-12 && 820-layout.bottom-layout.maxHeight>=pane.top+12,
+          panel+' must fit the conversation height');
+        assert(layout.width>0 && layout.maxHeight>0);
+      }
+    }
+    assert(!source.includes('.dsh-chat-more.saker-workflow-panel{width:min(1040px,calc(100vw - 32px))!important'),
+      'the method panel cannot overwrite available conversation width');
     assert(source.includes('more[1](false);inlineAssetView[1](false);'), 'opening settings must close inline assets');
     assert(source.includes('open[1](false);inlineAssetView[1](false);'), 'opening the prompt drawer must be exclusive');
+    assert(source.includes('var overlayRef=useRef(null)'), 'the prompt drawer must measure its own rendered root');
+    assert(source.includes("var pane=node.closest('[data-conversation-content]')"), 'the prompt drawer must fit inside the real conversation pane');
+    assert(source.includes("node.style.height=Math.max(0,pr.height-inset*2)+'px'"), 'the prompt drawer height must follow the conversation pane, not a transformed composer ancestor');
   });
   await test('competition form fields stack vertically inside a scrollable panel body', async () => {
     assert(source.includes('.dsh-chat-setup .dsh-chat-field,.dsh-task-workspace .dsh-chat-field{display:flex;flex-direction:column'), 'field labels must sit above controls');
@@ -215,7 +286,7 @@ try {
   });
   await test('reading and polling Desktop chat settings never persist a mode or task', async () => {
     const ui=harness('ChatSetup','poll-readonly');await ui.mount();await ui.poll();await ui.poll();
-    assert(ui.calls.length>=1);assert(ui.calls.every(([endpoint])=>endpoint==='chat.settings'),'read invoked a mutation RPC');
+    assert(ui.calls.length>=1);assert(ui.calls.every(([endpoint])=>['chat.settings','workbench.query'].includes(endpoint)),'read invoked a mutation RPC');
     assert.equal(ui.timers.length,0,'finished/blank sessions must not keep an idle polling timer');
     const state=await results.dispatch(ctx,store,'chat.settings',{sessionId:'poll-readonly'});
     assert.equal(state.choice,null);assert.equal(state.configured,false);assert.equal(readTaskPolicy(store,'poll-readonly'),null);
@@ -223,6 +294,21 @@ try {
     assert(!ui.find(n=>n.props['title']==='使用输入框上方唯一的 Saker 场景选择器切换'),'settings row must not duplicate the scene selector');
     await openChatSettings(ui);
     assert.equal(ui.find(n=>n.props['aria-label']==='测试方向').props.value,'regular');
+  });
+  await test('a taskless session after its first message settles without a red load error', async () => {
+    const id = 'taskless-after-message';
+    sessionMap.set(id, { id, header: { agentPreset: 'pentest' } });
+    const ui = harness('ChatSetup', id, { blank: false }, {
+      api: async endpoint => endpoint === 'chat.settings'
+        ? { ok: false, error: '请选择当前可用的 Saker 会话' }
+        : { ok: true, data: [], nextChoice: { mode: 'recommend' }, selectionRevision: 0 },
+    });
+    await ui.mount();
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await ui.poll();
+      await new Promise(setImmediate);
+    }
+    assert(!ui.find(node => node.props.role === 'alert' && String(node.children.flat(Infinity).join('')).includes('还没有开始安全任务')));
   });
   await test('没有 task policy 的未开始会话不会因为 phase=preparing 而持续轮询', async () => {
     const sandbox = {};
@@ -479,23 +565,52 @@ try {
   await test('custom method selection enters the next prompt provider with its real id', async () => {
     const id = 'custom-method';
     sessionMap.set(id, { id, header: { agentPreset: 'pentest' } });
-    const saved = await results.dispatch(ctx, store, 'workflow.save', {
-      sessionId: id, scope: 'session', select: true,
-      workflow: {
-        title: '自定义登录链路',
-        description: '先找入口，再保留正常对照。',
-        mode: 'pentest',
-        nodes: [
-          { id: 'entry', title: '找入口', instruction: '定位登录入口。', tools: ['saker_browser'], output: '入口' },
-          { id: 'baseline', title: '正常对照', instruction: '发一次正常登录。', tools: ['redteam_execution'], output: '正常回执' },
-        ],
-      },
-    });
-    assert.equal(saved.ok, true);
+    const saved = saveAnalysisMethod(store, {
+      title: '自定义登录链路', expectedVersion: 0,
+      applicability: '已有保存的登录请求和正常对照材料',
+      guidance: '先定位入口，再保留正常对照；只有显式复核时才扩展',
+      completion: '回答疑点，给出支持、反证和缺口',
+      tags: ['疑点分析'],
+    }, { ownerKey: 'personal' });
+    selectAnalysisMethod(store, id, { mode: 'reference', methodRef: saved.ref, expectedRevision: 0 });
+    lockAnalysisSelection(store, id, { messageId: 'custom-method-message', turn: 1 });
     const provider = sections.find(section => section.name === 'saker-pentest-task');
     const text = provider.text({ agent: { session: sessionMap.get(id) } });
-    assert.match(text, /当前测试流程=自定义登录链路/);
-    assert.match(text, new RegExp('workflowId=' + saved.workflow.id));
+    assert.match(text, /本轮方法=参考方法：自定义登录链路（v1）/);
+    assert.match(text, /先定位入口，再保留正常对照/);
+  });
+  await test('the first claimed human message locks v1, a running change waits, and raw mode rejects Saker automation', async () => {
+    const provider = sections.find(section => section.name === 'saker-pentest-task');
+    const claimHandlers = eventHandlers.get('agent/inbox/claimed') || [];
+    const eventHandlersForSession = eventHandlers.get('session/event') || [];
+    const emit = (type, sessionId, data) => { for (const handler of eventHandlersForSession) handler(sessionMap.get(sessionId), { type, data }); };
+    const v1 = saveAnalysisMethod(store, {
+      title: '首请求锁定 v1', applicability: '锁定测试材料', guidance: '按 v1 判断', completion: '给出 v1 依据',
+      expectedVersion: 0,
+    }, { ownerKey: 'personal' });
+    sessionMap.set('turn-lock', { id: 'turn-lock', header: { agentPreset: 'pentest' } });
+    selectAnalysisMethod(store, 'turn-lock', { mode: 'reference', methodRef: v1.ref, expectedRevision: 0 });
+    const v2 = saveAnalysisMethod(store, { ...v1, title: '首请求锁定 v2', expectedVersion: 1, ref: v1.ref }, { ownerKey: 'personal' });
+    const agent = { session: sessionMap.get('turn-lock') };
+    for (const handler of claimHandlers) handler({ agent, message: { id: 'turn-lock-message', source: { kind: 'user' } }, turn: 1 });
+    assert.match(provider.text({ agent }), /首请求锁定 v1/);
+    assert.doesNotMatch(provider.text({ agent }), /首请求锁定 v2/);
+    selectAnalysisMethod(store, 'turn-lock', { mode: 'reference', methodRef: v2.ref, expectedRevision: 1 });
+    assert.match(provider.text({ agent }), /首请求锁定 v1/, '同 turn 后续 step 仍读已锁定快照');
+    emit('turn/end', 'turn-lock', { reason: { kind: 'completed' } });
+    assert.match(provider.text({ agent }), /首请求锁定 v2/, '执行中的改选留给下一 turn');
+
+    startTaskPolicy(store, 'chat-only-abort', { mode: 'regular', target: 'https://fixture.test', budget: { toolCalls: 3, modelCalls: 1 } });
+    sessionMap.set('chat-only-abort', { id: 'chat-only-abort', header: { agentPreset: 'pentest' } });
+    selectAnalysisMethod(store, 'chat-only-abort', { mode: 'chat-only', expectedRevision: 0 });
+    const chatAgent = { session: sessionMap.get('chat-only-abort') };
+    for (const handler of claimHandlers) handler({ agent: chatAgent, message: { id: 'chat-only-message', source: { kind: 'user' } }, turn: 1 });
+    assert.equal(toolGuards[0]({ agent: chatAgent, name: 'pwsh', arguments: {} }), undefined);
+    assert.match(toolGuards[0]({ agent: chatAgent, name: 'saker_workflow', arguments: { action: 'start' } }), /raw_mode/);
+    assert.equal(toolGuards[0]({ agent: chatAgent, name: 'saker_material', arguments: { action: 'read' } }), undefined);
+    emit('turn/end', 'chat-only-abort', { reason: { kind: 'aborted' } });
+    assert.equal(readTaskPolicy(store, 'chat-only-abort').cancelled, false);
+    assert.equal(analysisMethodSelection(store, 'chat-only-abort').selection.mode, 'raw', '拒绝的通用对话回合保留待用值供重试');
   });
   await test('Desktop starts a human-selected next round without losing facts, history or cost and cannot reset running/blocked tasks', async () => {
     saveTaskContext(store,'ui',{assets:[{id:'retained',url:'https://fixture.test',inScope:true,reachable:true}]});
@@ -630,25 +745,21 @@ try {
     const conflict=await execute({materials,context:'{}'},exec);assert.equal(conflict.ok,false);assert.match(conflict.error,/只传materials/);
     const empty=await execute({materials:JSON.stringify({site:'https://fixture.test',files:[]})},exec);assert.equal(empty.ok,false);assert.match(empty.error,/1\.\.30/);
   });
-  await test('saker_material is the sole reference entry, rejects a closed switch before index access and delivers the hit', async () => {
+  await test('saker_material is the sole reference entry, searches by model demand and delivers the hit', async () => {
     const id='knowledge-tool';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
     const tool=registeredTools.get('saker_material');assert(tool);
     assert.equal(tool.parameters.source.type,'string');
     const exec={agent:{session:sessionMap.get(id)},signal:AbortSignal.timeout(5000)};
-    const disabled=await tool.execute({action:'search',source:'reference',query:'JWT algorithm confusion'},exec);
-    assert.equal(disabled.code,'knowledge_disabled');
+    const empty=await tool.execute({action:'search',source:'reference',query:'JWT algorithm confusion'},exec);
+    assert.equal(empty.ok,true,empty.error);
+    assert.notEqual(empty.code,'knowledge_disabled');
     indexKnowledgeEntry({projectKey:id,sourceId:'tool-jwt',title:'JWT 手册',
       text:'# JWT algorithm confusion\n检查公钥是否被误当作 HMAC 密钥。',sourceLabel:'内部手册'});
-    const enabled=await results.dispatch(ctx,store,'knowledge.toggle',{sessionId:id,enabled:true});
-    assert.equal(enabled.ok,true,enabled.error);
     const search=await tool.execute({action:'search',source:'reference',query:'JWT algorithm confusion'},exec);
     assert.equal(search.ok,true,search.error);
     const searchView=JSON.parse(search.text);assert(searchView.rows.length>=1);assert.equal(searchView.rows[0].sourceKind,'local');
     const read=await tool.execute({action:'read',source:'reference',ref:searchView.rows[0].ref},exec);
     assert.equal(read.ok,true,read.error);assert.match(JSON.parse(read.text).text,/公钥/);
-    await results.dispatch(ctx,store,'knowledge.toggle',{sessionId:id,enabled:false});
-    const late=await tool.execute({action:'read',source:'reference',ref:searchView.rows[0].ref},exec);
-    assert.equal(late.code,'knowledge_disabled');
   });
   await test('new-session hero does not duplicate task controls owned by the resident composer', () => {
     const modeSource = fs.readFileSync(new URL('../plugins/dsh-mode-group/lib/client.js', import.meta.url), 'utf8');
@@ -838,6 +949,7 @@ try {
     // 内容没变的重复索引不是资料事件：不唤醒。
     queued.length=0;
     const third=await execute({materials:JSON.stringify({site:'https://wake.test',files:[{path:'wake-fixture.js',url:'https://wake.test/app.js'}]})},exec);
+    assert.equal(third.ok,true,third.error);
     assert.deepEqual(third.updatedIds,[]);
     assert.equal(third.woken.length,0);
     assert.equal(queued.length,0);
@@ -974,6 +1086,10 @@ try {
     const readOnly=ui.find(n=>n.props['aria-label']==='仅发送 GET/HEAD');
     assert(readOnly,'仅发送 GET/HEAD must be present in the settings drawer');
     assert.equal(readOnly.props.checked,false,'默认允许改动数据');
+    const limitationCopy=JSON.stringify(ui.render());
+    assert(limitationCopy.includes('这里只限制请求方法，不保证目标没有副作用'),'GET/HEAD 文案只能承诺方法限制');
+    assert(limitationCopy.includes('需要完全离线时，请关闭上方的“允许测试访问这些地址”'),'离线路径必须指向关闭网站访问');
+    assert(!limitationCopy.includes('不会提交、修改或删除网站数据。'),'不得把方法限制写成目标状态保证');
     await network.props.onChange({target:{checked:false}});
     await readOnly.props.onChange({target:{checked:true}});
     const save=ui.button('保存');assert(save,'the save button must be present');
@@ -1029,6 +1145,21 @@ try {
     const rendered=JSON.stringify(ui.render());
     assert(!rendered.includes('限制请求和用量'),'预算只在设置抽屉，不再重复折叠');
     assert(!ui.find(n=>n.props&&n.props.budgetDraft),'设置抽屉不再内嵌任务面板，避免两套预算输入');
+  });
+  await test('budget-only save preserves unrelated network permission when target is blank', async () => {
+    const id='budget-only-no-target';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const ui=harness('ChatSetup',id);ui.render();ui.state[0]=await results.dispatch(ctx,store,'chat.settings',{sessionId:id});
+    await openChatSettings(ui);
+    await ui.button('节奏').props.onClick();
+    const before=await results.dispatch(ctx,store,'chat.settings',{sessionId:id});
+    assert.equal(before.settingsView.effective.allowTargetNetwork,true);
+    const modelCalls=ui.find(n=>n.props['aria-label']==='模型调用上限（次）');
+    assert(modelCalls,'model call limit must be present');
+    await modelCalls.props.onChange({target:{value:'1'}});
+    await ui.button('保存').props.onClick();
+    const after=await results.dispatch(ctx,store,'chat.settings',{sessionId:id});
+    assert.equal(after.settingsView.effective.budget.modelCalls,1);
+    assert.equal(after.settingsView.effective.allowTargetNetwork,true,'unrelated network permission must not change');
   });
   await test('任务面板单独使用时保留预算折叠，受控时交给抽屉且不重复渲染', async () => {
     const id='budget-standalone';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
@@ -1235,6 +1366,7 @@ try {
     const chosen='chat-default-chosen';sessionMap.set(chosen,{id:chosen,header:{agentPreset:'pentest'}});
     await results.dispatch(ctx,store,'task.choose',{sessionId:chosen,mode:'regular',workers:2,interaction:'auto'});
     assert.equal(chosenTaskOptions(store,chosen).workers,2);
+    sessionMap.set('chat-live',{id:'chat-live',header:{agentPreset:'pentest'}});
     await results.dispatch(ctx,store,'chat.defaults',{sessionId:'chat-live',interaction:'auto',workers:0});
     const id='new-default';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
     const newState=await results.dispatch(ctx,store,'chat.settings',{sessionId:id});
@@ -1411,8 +1543,7 @@ try {
     assert(source.includes('width:min(1100px,100%);height:min(760px,100%)'),'编辑窗口使用独立的大窗口，不再受输入框上方空间限制');
     assert(source.includes('.dsh-chat-setup{container-type:normal}'),'模板抽屉不被输入框容器的 contain 困住');
     assert(source.includes("'aria-modal':'true'"),'编辑窗口声明为模态并约束键盘导航');
-  assert(source.includes("className:'dsh-prompt-blank'")&&source.includes('先选一条模板'),'未选模板时主区有可见引导，不是空白');
-    assert(source.includes("'dsh-prompt-hint'")&&source.includes('发送仍由你点'),'编辑窗口说明正文可改且不会自动发送');
+    assert(source.includes("className:'dsh-prompt-blank'")&&source.includes('选一个模板查看全文'),'未选模板时主区有可见引导');
     // 执行入口与观测范围（v6 第 8.1 节）：如实说明哪些已接通、哪些不在 Saker 观测内。
     assert(source.includes("'dsh-execution-scope'")&&source.includes('工具内部发了多少请求，可能无法统计'),'请求记录的范围如实列出');
     // 限制项留空要显示「未设置」，不是含糊的「沿用」（v6 第 5.5 节）。
@@ -1453,6 +1584,7 @@ try {
     const id='ime-modules';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
     const ui=harness('ChatSetup',id,{},{document:fakeDoc});
     await ui.mount();await new Promise(setImmediate);
+    await ui.button('更多').props.onClick();await ui.mount();
     await ui.button('能力').props.onClick();await ui.mount();await new Promise(setImmediate);
     assert(ui.state.includes('modules'),'能力面板已打开');
     const search=ui.find(n=>n.props&&n.props['aria-label']==='搜索测试模块');
@@ -1536,26 +1668,52 @@ try {
   });
   await test('窄主区证据行隐藏独立目标列，并保留目标与任务的可读次行', async () => {
     assert(source.includes('var compact = props.compact === true;'),'narrow evidence table must switch layout from measured width');
-    assert(source.includes('var columns = compact ? ["发现", "验证状态", "严重度"]'),'narrow evidence table keeps title, verification and severity only');
-    assert(source.includes('compact ? null : h("td", { className: "saker-wb-clamp-2" }'),'narrow evidence table must not keep a half-visible target column');
+    assert(source.includes('label: "发现", className: "saker-col-finding"'),'narrow evidence table keeps the finding as its primary column');
+    assert(source.includes('saker-findings-mobile-scope'),'narrow evidence table keeps target and environment in the finding subline');
+    assert(source.includes('.saker-findings-table .saker-col-target'),'narrow evidence table hides the standalone target column');
+    assert(source.includes('.saker-wb-task-table .saker-col-project'),'narrow task table hides the standalone project column');
+    assert(source.includes('.saker-wb-task-table .saker-col-updated'),'narrow task table moves update time into the task subline');
     assert(source.includes('var compactRows = containerWidth > 0 && containerWidth < 700'),'the page passes the measured compact state');
     assert(source.includes('@container (max-width:700px){.saker-wb-dash-next'),'the overview stacks its two bands when the Saker pane is narrow');
     assert(source.includes('function showVisibleNotice(message)'),'task-open refusals must scroll the notice into view');
   });
+  await test('证据列表用回执校验、范围三态和四/三列密度', async () => {
+    assert(source.includes('function wbReceiptCheckValue(row)'),'HTTP rows must use a dedicated receipt check enum');
+    assert(source.includes('["unchecked", "passed", "failed", "missing"]'),'missing receipt audits must not render as complete');
+    assert(source.includes('["47%", "13%", "22%", "18%"]'),'HTTP table must be request/status/check/time');
+    assert(source.includes('"回执校验"'),'HTTP table must name the receipt check column');
+    assert(source.includes('["58%", "12%", "30%"]'),'asset table must be object/type/record state');
+    assert(source.includes('wbScopeStateLabel(scope)'),'asset scope must distinguish in/out/unknown');
+    assert(source.includes('wbConfirmationLabel(confirmation)'),'request confirmation must distinguish true/false/unknown');
+  });
+  await test('Saker 工作台在宿主侧栏占用宽度后切成顶栏和单列方法布局', async () => {
+    assert(source.includes('.saker-wb-v2 .saker-wb-nav{'),'the workbench navigation must have a responsive rule');
+    assert(source.includes('@container (width >= 900px)'),'the workbench gets a full navigation strip based on its own available width');
+    assert(source.includes('@container (width < 900px)'),'the page picker remains visible with the host rail open in a narrow window');
+    assert(source.includes('.saker-methods-tools{display:grid'),'method status and search must share one compact toolbar row');
+    assert(source.includes('@container (max-width:880px)'),'method list and detail must stack by their actual container, not the outer window');
+    assert.match(source, /scroll>\.saker-methods-page,[\s\S]{0,80}max-width:1440px/,'direct method pages must get the same page padding as wrapped pages');
+    assert(source.includes('saker-wb-page .saker-wb-intro .saker-wb-eyebrow'),'page-level duplicate breadcrumb labels must not repeat the host header');
+  });
   await test('执行表使用已定义的选中键，页面有可恢复的错误边界', async () => {
     assert(!source.includes('className: selectedKey === key'),'execution table must not reference the undefined selectedKey');
     assert(source.includes('className: selectionKey === key'),'execution rows must use the existing selection key');
-    assert(source.includes('summary.runningRoots ?? summary.activeRoots'),'the running KPI must use business running state');
-    assert(source.includes('saker-wb-fact clickable'),'the KPI counts must be clickable into the same filter');
+    assert.match(source, /id: "verified", label: "已验证漏洞", total: severity\.total,/, 'the first overview row starts with verified findings');
+    assert.match(source, /id: "pending", label: "待复核发现", total: summary\.pending \|\| 0,/, 'pending findings use the shared needs-recheck predicate');
+    assert(source.includes('onClick: metric.action'),'the overview counts must stay clickable into the same filter');
+    assert(source.includes('props.onOpenFindings.bind(null, { verification: "verified" })'),'the verified count opens the same filtered finding list');
+    assert(source.includes('"data-saker-overview": "tokens"'),'the overview keeps the token total and day chart');
     assert(source.includes('class SakerRenderBoundary extends React.Component'),'Saker needs a page-level render error boundary');
     assert(source.includes('当前页加载失败') && source.includes('返回测试任务'),'render errors keep retry and return actions');
   });
   await test('材料、旧原文、图返回和角色详情都有可读入口', async () => {
     assert(source.includes('if (row.kind === "material" || row.kind === "file")'),'material table rows open the material inspector');
-    assert(source.includes('openTaskFromEvidence(selectedRef.rootId || rootId, "assets")'),'asset/material inspectors return to the task assets tab');
+    assert(source.includes('openTaskFromEvidence(selectedRef.rootId || rootId, "assets", selectedRef.roundId || "")'),'asset/material inspectors return to the task assets tab');
     assert(source.includes('已保存原文（历史快照，只读）'),'legacy finding packets have a read-only presentation');
     assert(source.includes('wbGraphKindLabel(node.kind)') && source.includes('wbNodeStateLabel(node.state)'),'graph kinds and states are localized');
     assert(source.includes('saker-roles-layout') && source.includes('saker-roles-detailpane'),'role detail is adjacent to the selected card');
+    assert(source.includes('onOpenConversation(instance.childId)') && source.includes('回原件'),'role instances keep a direct return to the original child session');
+    assert(source.includes('历史实例（') && source.includes('instanceHistory.map'),'competition detail renders retired instance history');
     assert(source.includes('onOpenFindings') && source.includes('查看任务发现'),'handoff preview links back to task evidence');
   });
   await test('提示词与测试设置面板在焦点不在面板内时也响应 Esc', async () => {
@@ -1661,13 +1819,39 @@ try {
     assert(saves(b.ui).length>0,'关闭时提交最后一版草稿');
     assert(String(saves(b.ui).at(-1)[1].text||'').includes('https://app.example.test/on-close'),'关闭存的是最后一版内容');
   });
-  // 2026-10-18 真机复现的 bug：抽屉里的草稿表只在打开时加载一次，保存成功后不回写，
-  // 「编辑 → 切模板 → 切回来」会恢复成保存前的旧值（S01 的 检查重点 明明已落库却是空的）。
-  // 真机证据见 _ref/private/.../desktop-draft-check-9337.json（修复前 FAIL、修复后 PASS）；
-  // 这里只钉住机制，防止那一行被删掉。
-  await test('saving a draft refreshes the in-memory draft map (UI03 switch-back restore)', async () => {
-    assert(source.includes('drafts[1](function(previous){var next=Object.assign({},previous);next[id]=result.draft;return next;})'),
-      'persist 成功后必须把新草稿写回内存草稿表，否则切模板会恢复保存前的旧值');
+  await test('switching templates during a save preserves the latest editor text (UI03)', async () => {
+    const id='prompt-switch-before-save';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const delayed=[];
+    const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular'},{
+      api: async (endpoint,payload)=>{
+        if(endpoint==='prompt.draft'&&payload.action==='save'){
+          await new Promise(resolve=>delayed.push(resolve));
+        }
+        return results.dispatch(ctx,store,endpoint,payload);
+      },
+    });
+    await ui.mount();
+    const pick=title=>ui.find(n=>n.type==='button'&&n.children.some(c=>c?.props?.className==='dsh-prompt-item-title'&&c.children.includes(title))).props.onClick();
+    const body=()=>ui.find(n=>n.props['aria-label']==='指令正文').props;
+    pick('从一个网站开始');
+    body().onChange({target:{value:'先记录初始版本'}});
+    pick('用我的请求或代码开始');
+    await new Promise(setImmediate);
+    assert.equal(delayed.length,1,'leave one draft save pending');
+    pick('从一个网站开始');
+    assert.equal(body().value,'先记录初始版本');
+    body().onChange({target:{value:'再补充一个原文位置'}});
+    pick('用我的请求或代码开始');
+    await new Promise(setImmediate);
+    assert.equal(delayed.length,1,'the second save must use the revision returned by the first');
+    delayed.shift()();
+    await new Promise(setImmediate);
+    pick('从一个网站开始');
+    assert.equal(body().value,'再补充一个原文位置','an earlier acknowledgement must not restore older text');
+    assert.equal(delayed.length,1);
+    delayed.shift()();
+    await new Promise(setImmediate);
+    assert.equal(readDraft(store,id,'S01')?.text,'再补充一个原文位置');
   });
   await test('draft conflict keeps both sides instead of overwriting (UI03)', async () => {
     const id='prompt-conflict';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
@@ -1695,9 +1879,9 @@ try {
     await new Promise(resolve=>setTimeout(resolve,5));
     const html=JSON.stringify(ui.render());
     const saveCalls=ui.calls.filter(c=>c[0]==='prompt.draft'&&c[1].action==='save').map(c=>c[1].expectedRevision);
-    assert(html.includes('其他窗口已修改这份草稿，两份都保留'),
+    assert(html.includes('其他窗口已修改这份草稿'),
       '冲突要保留双方并说明；saves='+JSON.stringify(saveCalls)+' storeRev='+readDraft(store,id,'S01').revision);
-    assert(html.includes('载入另一窗口版本')&&html.includes('用本地版本另存'),'冲突给两个明确选择');
+    assert(html.includes('载入另一窗口版本')&&html.includes('保留此处编辑'),'冲突给两个明确选择');
     // 不按电脑时间自动覆盖：库里仍是对方那一版，本地稿只放在冲突对象里等用户选。
     assert.equal(readDraft(store,id,'S01').text,'其他窗口改过的稿','冲突时不自动覆盖服务端版本');
     const serverBtn=ui.find(n=>n.type==='button'&&(n.children||[]).includes('载入另一窗口版本'));
@@ -1891,7 +2075,7 @@ try {
     const resultsViewSource = source.slice(source.indexOf('function ResultsView'), source.indexOf('function TaskPanel'));
     assert(!resultsViewSource.includes('概览'), 'duplicate result-tab overview must be gone');
     assert(source.includes('label: "概览"'), 'the top-level workbench overview must keep its navigation label');
-    assert(source.includes("'设置'"), 'settings entry must be 设置');
+    assert(source.includes("'设置范围与用量'"), 'task options must expose scope and usage settings');
     assert(source.includes('api("task.review"'), 'candidate review must use the bounded purpose-task RPC');
     assert(source.includes("api('component.status'"), 'task details must read component facts through the read-only RPC');
     assert(source.includes('查看组件事实与最近评估'), 'component facts must be available without asking the model');

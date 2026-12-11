@@ -323,7 +323,7 @@ error/warning/note（按 severity 映射）、`locations[].physicalLocation`=
   测试过程（完整调用链 + 验证状态 + 交叉复核记录）/ 修复建议（针对该问题点，可附 patch/diff 建议，不落盘）。
 - 文件命名「序号-漏洞名.md」；审计结束另出「待人工验证清单」汇总。
 
-- 局限性声明（固定行）：本报告由 AI 多 harness 协作生成（DSH=DeepSeek 主模型；复核通道=claude/codex CLI，后端随各自 CLI 配置），关键结论经 DSH 独立子代理复核后定稿输出；跨 harness 复核作为建议项由用户决定是否追加，仍可能存在模型级盲区——重大决策请结合人工判断。
+- 局限性声明（固定行）：本报告由 DSH 内置模型与子代理协作生成；关键结论经 DSH 独立子代理复核后定稿输出。外部 CLI、外部模型和跨 harness 复核已退役；仍可能存在模型级盲区——重大决策请结合人工判断。
 
 ## 工具手册
 
@@ -514,7 +514,7 @@ trivy config --config-policy ./policy --namespaces user <dir>
   apk_decompile 四包装器）；**规则集不随行**：kali 侧只带引擎自带规则，预设三层规则集在
   本地，远程替代时命中面收窄必须如实标注；**js-reverse MCP**（JS 深度还原/混淆分析，须就绪）。
 **可自配型**（白名单制，无副作用本地 stdio MCP，自配+复测+用）：
-- **chrome-devtools-mcp**——动态验证的浏览器侧互证通道（与部署环境互补）。
+- **Chrome for Testing + CDP / 宿主内置浏览器**——动态验证的浏览器侧互证通道（与部署环境互补）；不使用日常 Chrome。
 - 产出同样遵守证据标准与对账纪律；工具名与参数以实际注册为准（不虚构）。
 
 ### 附录 C-2：能力级降级链（跨阶段复用查询）
@@ -571,7 +571,7 @@ trivy config --config-policy ./policy --namespaces user <dir>
 | 供应链审计员 | 独立 spawn | SBOM → 版本核对 → 组件级 finding | 独立线（数据源不同：依赖而非代码） |
 | **调用链追踪员** | spawn（per 候选 finding，**按级分档**：critical/high 必派；medium 抽检或单链；low 不派） | 候选 → entry→sink 独立追踪链 | 与审计工人**双链独立**，Gate A2 比对 |
 | 动态验证员 | spawn | 有动态环境时：finding → 请求/响应证据 | 无环境 → 全部进待人工验证清单 |
-| 复核员 | 独立 spawn（independent-review） | 原始代码段 → 确认/挑战 + gate | 跨 harness 复核列为建议项（用户触发） |
+| 复核员 | 独立 spawn（independent-review） | 原始代码段 → 确认/挑战 + gate | 需要二次复核时另派 DSH 子代理（用户触发） |
 | 报告员 | spawn | gate-pass findings → 六字段 + 待人工验证清单汇总 | 调用链标注反编译来源（如适用） |
 
 ## 本任务覆盖与证据
@@ -611,7 +611,7 @@ trivy config --config-policy ./policy --namespaces user <dir>
 |---|---|---|
 | **Gate A1 面映射** | 框架识别 + 入口清单 + sink 面 + 深度分级 | 无面映射不开深审；快速扫描级可轻量化（仅 sink 清单） |
 | **Gate A2 双链一致** | 审计工人链 vs 追踪员链，统一写入 `artifacts/audit-chains.md`——每 finding 一节，节内含 entry/sink 行与分档标记 | 两条 entry→sink 链一致才进复核；不一致 → 退回重追，仍不一致标「未决」（见三要素判据） |
-| 语义门禁：复核 gate-pass | 复核记录（+关键项跨 harness 复核建议项） | 无复核记录的报告条目拒收 |
+| 语义门禁：复核 gate-pass | 复核记录（+关键项二次 DSH 复核建议项） | 无复核记录的报告条目拒收 |
 | **Gate A3 覆盖度** | audit-coverage-matrix.md + scan-reconcile.md（扫描命中对账表落盘文件名） | 每格每命中都有终态；无终态格子/对账不守恒 = 报告不完整退回 |
 
 > **结构校验以本文件门禁表为准**：审计员/复核员直接核对落盘文件与表格标记，不再调用旧 `gates_list`/`stage_gate`。产物缺失或标记不齐时退回补产物；结构 PASS ≠ 全过——manual 项（语义）由复核员判定。旧会话里若还看到 route-boost 信封或 gate-log，只当历史说明。
@@ -629,11 +629,11 @@ trivy config --config-policy ./policy --namespaces user <dir>
 增量（patch/PR）时：前置识别与面映射缩为**变更行+必要上下文**，扇出只打新增 sink/
 权限变更/依赖升级三类点——不整仓重审（persona Diff 条款落地）。
 
-### claude 升级判据（审计差异化）
+### 独立复核升级判据（审计差异化）
 
-- 双链不一致且两次重追仍分歧 → DSH 追加第三子代理独立追链；仍分歧 → 建议（用户决定）：claude 第三方独立追链；
-- 混淆/宏/生成代码导致链不可读 → 建议（用户决定）：claude 协助解读（结论仍需字节/行号证据）；
-- 高危 finding 定稿 → DSH 独立复核后进报告，跨 harness 复核列为建议项；框架识别不确定（影响全局策略）→ 建议（用户决定）：claude 复核识别结论。
+- 双链不一致且两次重追仍分歧 → DSH 追加第三子代理独立追链；仍分歧 → 并列保留分歧并请求用户裁决；
+- 混淆/宏/生成代码导致链不可读 → 另派 DSH 子代理协助解读（结论仍需字节/行号证据）；
+- 高危 finding 定稿 → DSH 独立复核后进报告；框架识别不确定（影响全局策略）→ 建议用户批准后再派一个 DSH 子代理复核识别结论。
 
 ### 跨模式衔接
 

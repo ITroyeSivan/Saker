@@ -10,7 +10,10 @@ const developmentText=/(?:验收|回归\s*\d|(?:全量)?回归(?:通过|完成|�
 // 本来就要按工作区布局定位 `_ref/tools`、`_ref/tmp`，那不是泄漏。
 const internalPathText=/[A-Za-z]:[\\/]工作[\\/]|_ref[\\/]/;
 export function assertReleaseContent(body){
-  for(const heading of ['✨ 新增功能','🐛 问题修复','🎨 体验优化','⚠️ 其他变更'])if(!body.includes('### '+heading))throw Error('Missing release section: '+heading);
+  const legacy=['✨ 新增功能','🐛 问题修复','🎨 体验优化','⚠️ 其他变更'];
+  const hasLegacy=legacy.every(heading=>body.includes('### '+heading));
+  const hasCurrent=/^## (?:升级注意|兼容性)/m.test(body)&&(body.match(/^## /gm)||[]).length>=3;
+  if(!hasLegacy&&!hasCurrent)throw Error('Missing release sections');
   if(privateText.test(body)||developmentText.test(body))throw Error('Release contains development records');
 }
 export function checkPublicContent(root){

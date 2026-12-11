@@ -11,7 +11,9 @@ const variants=[
   {name:'retain-obsolete-context',file:'task-prompt.js',old:'const superseded = incoming.some(ownedSnapshot) ? snapshots : snapshots.slice(0, -1);',next:'const superseded = [];',runner:'test-task-prompt-cost.mjs',failure:/FAIL pre-step surface replacement keeps/},
   {name:'full-system-state',file:'task-prompt.js',old:"text: assembly => eligible(assembly) ? stableRule : ''",next:'text: snapshot',runner:'test-task-prompt-cost.mjs',failure:/FAIL task transitions keep/},
   {name:'missing-context',file:'task-prompt.js',old:"typeof ctx.systemPrompt.context !== 'function'",next:'true',runner:'test-task-prompt-cost.mjs',failure:/native task context was not registered/},
-  {name:'read-mutation',file:'client.js',old:'// Reading or polling must not turn displayed defaults into a user choice.',next:"if(!result.configured&&!result.choice)return api('task.choose',{sessionId:props.sessionId,mode:'regular',workflow:'single',workers:1,interaction:'continuous'}).then(function(){return api('chat.settings',{sessionId:props.sessionId});});",runner:'test-desktop-task-ui.mjs',failure:/FAIL reading and polling Desktop chat settings never persist/}
+  // The former read-mutation case covered the removed Saker session-settings
+  // reader. dsh native settings own that surface now, so there is no Saker
+  // renderer left to mutate into an implicit task choice.
 ];
 for(const variant of variants){const fixture=mkdtempSync(join(temp,'revcheck-task-prompt-'));try{
   const lib=join(fixture,'plugins/dsh-redteam-results/lib');cpSync(join(root,'plugins/dsh-redteam-results/lib'),lib,{recursive:true});cpSync(join(root,'plugins/dsh-mode-group/lib'),join(fixture,'plugins/dsh-mode-group/lib'),{recursive:true});mkdirSync(join(fixture,'scripts'),{recursive:true});

@@ -49,7 +49,8 @@ import { taskStartInput, taskProgressInput } from './task-inputs.js';
 import { chatDefaults, saveChatDefaults, promptDraft, promptTemplates } from './chat-setup.js';
 import { listAccounts, saveAccount, removeAccount, ACCOUNT_STATUSES } from './accounts.js';
 import { builtinTemplates, promptFields, searchTemplates, renderTemplate, missingRequired, importTemplates, validateTemplate } from './prompt-templates.js';
-import { listUserTemplates, upsertUserTemplate, deleteUserTemplate, saveAsTemplate, readDraft, listDrafts, saveDraft } from './prompt-store.js';
+import { listUserTemplates, readUserTemplate, upsertUserTemplate, archiveUserTemplate, deleteUserTemplate,
+  saveAsTemplate, readDraft, listDrafts, saveDraft } from './prompt-store.js';
 import { materialsList, materialsDetail, searchMaterials, readMaterialExcerpt, removeMaterial } from './materials-view.js';
 import { importPastedMaterial } from './materials-import.js';
 import { deriveRequest, importRequestMaterial } from './request-import.js';
@@ -81,6 +82,10 @@ import { writeTaskPolicy, listTaskEvents, taskTransaction } from './task-policy-
 import { taskScopeAllowsUrl, taskScopeAllowsAsset, isPassiveBrowserDependency } from './task-scope.js';
 import { settingsView, saveTaskSettings, readSettingsRequest, legacySaveTaskSettings } from './task-settings.js';
 import { SAKER_SCENES, isSakerPreset, normalizeScene, scenePreset } from 'dsh-saker/scene-context';
+import {
+  analysisMethodPrompt, analysisMethodSelection, finishAnalysisTurn,
+  lastAnalysisTurn, lockAnalysisSelection, selectAnalysisMethod,
+} from './analysis-methods.js';
 import { readSceneContext, sceneRootSession, reconcileSceneFromTask, setSceneContinuation, writeSceneContext } from './scene-context.js';
 import { resolveScopeDescriptor, scopeError, sessionWorkspaceIdentity } from './scope-resolution.js';
 import {
@@ -95,8 +100,9 @@ import {
   readKnowledgeSource,
   searchKnowledgeIndex,
 } from './knowledge-index.js';
+import { importKnowledgePackage, knowledgePackageImports, previewKnowledgePackage } from './knowledge-packages.js';
 import { readWebReference, runReferenceSearch, decodeWebRef } from './reference-router.js';
-import { legacyKnowledgeStatus, mergeKnowledgeSearch, readLegacyKnowledgeRef, searchLegacyKnowledge } from './legacy-knowledge.js';
+import { legacyKnowledgeStatus, listLegacyKnowledge, mergeKnowledgeSearch, readLegacyKnowledgeRef, searchLegacyKnowledge } from './legacy-knowledge.js';
 import {
   cancelKnowledgeCuration,
   createManualKnowledgeCuration,
@@ -540,7 +546,7 @@ export function findingModeOf(store, session) {
   if (!session) return '';
   if (session.mode !== 'pentest') return session.mode;
   try {
-    const workflow = selectedWorkflow(store, session.id, session.mode);
+    const workflow = selectedWorkflow(store, session.id, session.mode, { fallback: false });
     if (workflow && workflow.mode === 'code-audit') return 'code-audit';
   } catch { /* 选择表不可读时退回宿主模式 */ }
   return session.mode;
@@ -1269,9 +1275,20 @@ export async function dispatch(ctx, st, endpoint, payload) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
     const knowledgeEndpoint = String(endpoint).startsWith('knowledge.');
-    if (!session || !isSakerPreset(presetOfSession(session))) throw new Error('请选择当前可用的 Saker 会话');
-    const scene = readSceneContext(st, sessionId, presetOfSession(session));
+    const publicKnowledgeDelete = endpoint === 'knowledge.delete'
+      && (p.scope === 'public' || p.visibility === 'global');
+    if (!session && !knowledgeEndpoint) throw new Error('请选择当前可用的 Saker 会话');
+    if (session && !isSakerPreset(presetOfSession(session))) throw new Error('请选择当前可用的 Saker 会话');
+    if (!session && !publicKnowledgeDelete && !['knowledge.list', 'knowledge.search', 'knowledge.read', 'knowledge.status', 'knowledge.legacy-list',
+      'knowledge.import-text', 'knowledge.import-base64',
+      'knowledge.package-preview', 'knowledge.package-import', 'knowledge.package-history',
+      'knowledge.pending'].includes(endpoint))
+      throw new Error('请选择当前可用的 Saker 会话');
+    const scene = session ? readSceneContext(st, sessionId, presetOfSession(session)) : null;
     if (!knowledgeEndpoint && scene?.sceneId !== 'competition') throw new Error('competition scene context required');
+    const scope = session ? knowledgeScope(st, sessionId, ctx, { migrate: true }) : { rootSession: '', projectKey: '__public__' };
+    const scopedVisibility = p.scope === 'project' || p.visibility === 'project' ? 'project'
+      : p.scope === 'public' || p.visibility === 'global' ? 'global' : '';
     if (endpoint === 'competition.status') {
       const currentChallenge = readCurrentCompetitionChallenge(st, sessionId)
       return { ok: true, scene, summary: competitionSummary(st, sessionId),
@@ -1352,46 +1369,66 @@ export async function dispatch(ctx, st, endpoint, payload) {
       return stopCompetitionExecution(st, sessionId, String(p.challengeId || ''), String(p.executionId || ''));
     }
     if (endpoint === 'knowledge.import-path') {
-      return { ok: true, source: await importKnowledgePath(st, sessionId, { ...p, projectKey: knowledgeProjectKey(st, sessionId, ctx) }) };
+      return { ok: true, source: await importKnowledgePath(st, sessionId, { ...p,
+        visibility: 'project', projectKey: knowledgeProjectKey(st, sessionId, ctx) }) };
     }
     if (endpoint === 'knowledge.import-text') {
-      return { ok: true, source: await importKnowledgeText(st, sessionId, { ...p, projectKey: knowledgeProjectKey(st, sessionId, ctx) }) };
+      const visibility = !session || p.visibility === 'global' || p.scope === 'public' ? 'global' : 'project'
+      return { ok: true, source: await importKnowledgeText(st, sessionId, { ...p,
+        visibility, sourceKind: p.sourceKind || 'manual',
+        sourceLabel: p.sourceLabel || (visibility === 'global' ? 'Saker 知识库' : '项目资料'),
+        projectKey: visibility === 'global' ? '__public__' : knowledgeProjectKey(st, sessionId, ctx) }) };
     }
     if (endpoint === 'knowledge.import-base64') {
       const buffer = Buffer.from(String(p.base64 || ''), 'base64')
       if (!buffer.length) throw new Error('knowledge content is empty')
+      const visibility = !session || p.visibility === 'global' || p.scope === 'public' ? 'global' : 'project'
       return { ok: true, source: await importKnowledgeBuffer(st, sessionId, { ...p,
-        buffer, path: String(p.name || ''), title: p.title || p.name || '导入的资料', projectKey: knowledgeProjectKey(st, sessionId, ctx) }) };
+        buffer, path: String(p.name || ''), title: p.title || p.name || '未命名文档', visibility,
+        sourceKind: p.sourceKind || 'local',
+        sourceLabel: p.sourceLabel || p.name || '本机文件',
+        projectKey: visibility === 'global' ? '__public__' : knowledgeProjectKey(st, sessionId, ctx) }) };
     }
     if (endpoint === 'knowledge.list') {
-      return { ok: true, ...listKnowledgeEntries(knowledgeProjectKey(st, sessionId, ctx), p) };
+      return { ok: true, ...listKnowledgeEntries(scope.projectKey, { ...p, visibility: scopedVisibility || p.visibility }) };
     }
+    if (endpoint === 'knowledge.legacy-list') return { ok: true, ...listLegacyKnowledge(p) };
     if (endpoint === 'knowledge.search') {
-      const current = searchKnowledgeIndex(knowledgeProjectKey(st, sessionId, ctx), p, { strategy: 'management' });
+      const current = searchKnowledgeIndex(scope.projectKey, { ...p, visibility: scopedVisibility || p.visibility },
+        { strategy: 'management' });
       let legacy = null;
       try { legacy = searchLegacyKnowledge(p.query, p); } catch { legacy = null; }
       return { ok: true, ...mergeKnowledgeSearch(current, legacy) };
     }
     if (endpoint === 'knowledge.read') {
-      const projectKey = knowledgeProjectKey(st, sessionId, ctx);
+      const projectKey = scope.projectKey;
       if (!p.ref && p.sourceId) {
-        return { ok: true, ...readKnowledgeSource(projectKey, p.sourceId, p, { projectKey }) };
+        try {
+          return { ok: true, ...readKnowledgeSource(projectKey, p.sourceId, p, { projectKey }) };
+        } catch (error) {
+          if (!['source_not_found', 'source_empty'].includes(error?.code)) throw error;
+          return { ok: true, ...readKnowledge(st, sessionId, p) };
+        }
       }
       if (String(p.ref || '').startsWith('legacy:')) return { ok: true, ...readLegacyKnowledgeRef(p.ref, p) };
       return { ok: true, ...readKnowledgeIndexRef(p.ref, p, { projectKey }) };
     }
     if (endpoint === 'knowledge.delete') {
-      const projectKey = knowledgeProjectKey(st, sessionId, ctx);
+      const publicScope = p.scope === 'public' || p.visibility === 'global';
+      const projectKey = publicScope ? '__public__' : knowledgeProjectKey(st, sessionId, ctx);
+      const visibility = publicScope ? 'global' : 'project';
       const sourceId = String(p.sourceId || '');
-      const identity = knowledgeEntryIdentity(projectKey, sourceId);
+      if (!sourceId) throw new Error('knowledge sourceId required');
+      const identity = knowledgeEntryIdentity(projectKey, sourceId, { visibility });
       const legacyRoot = String(identity?.metadata?.legacyRootSessionId || '');
       const legacySource = String(identity?.metadata?.legacySourceId || '');
       try {
-        deleteKnowledgeSource(st, legacyRoot || sessionId, legacySource || sourceId);
+        if (legacyRoot || sessionId) deleteKnowledgeSource(st, legacyRoot || sessionId, legacySource || sourceId);
       } catch (error) {
         if (!/not found/i.test(String(error?.message || error))) throw error;
       }
-      return { ok: true, ...deleteKnowledgeEntry(projectKey, sourceId) };
+      return { ok: true, scope: publicScope ? 'public' : 'project',
+        ...deleteKnowledgeEntry(projectKey, sourceId, { visibility }) };
     }
     if (endpoint === 'knowledge.toggle') {
       legacySaveTaskSettings(st, sessionId, { knowledge: { enabled: p.enabled === true } }, settingsHost(ctx), p.requestId);
@@ -1401,7 +1438,46 @@ export async function dispatch(ctx, st, endpoint, payload) {
         settingsView: view };
     }
     if (endpoint === 'knowledge.status') {
-      return { ok: true, ...knowledgeIndexStatus(knowledgeProjectKey(st, sessionId, ctx)), legacy: legacyKnowledgeStatus() };
+      return { ok: true, ...knowledgeIndexStatus(scope.projectKey), legacy: legacyKnowledgeStatus() };
+    }
+    if (endpoint === 'knowledge.package-preview') {
+      const buffer = p.base64 ? Buffer.from(String(p.base64), 'base64')
+        : p.path ? fs.readFileSync(path.resolve(String(p.path))) : Buffer.alloc(0);
+      return { ok: true, ...previewKnowledgePackage(buffer, {
+        scope: p.packageScope === 'project' ? 'project' : 'public',
+        projectKey: scope.projectKey,
+      }) };
+    }
+    if (endpoint === 'knowledge.package-import') {
+      const buffer = p.base64 ? Buffer.from(String(p.base64), 'base64')
+        : p.path ? fs.readFileSync(path.resolve(String(p.path))) : Buffer.alloc(0);
+      const confirmingPreview = p.expectedPackageDigest !== undefined || p.expectedIndexRevision !== undefined
+        || p.confirmPreview === true;
+      if (confirmingPreview && !p.expectedTargetKey)
+        throw Object.assign(new Error('资料包预览缺少目标范围，请重新预览'), { code: 'package_target_required' });
+      return { ok: true, ...importKnowledgePackage(buffer, {
+        scope: p.packageScope === 'project' ? 'project' : 'public',
+        projectKey: scope.projectKey,
+        confirmPreview: confirmingPreview,
+        expectedTargetKey: p.expectedTargetKey,
+        expectedPackageDigest: p.expectedPackageDigest,
+        expectedIndexRevision: p.expectedIndexRevision,
+        acknowledgeRejected: p.acknowledgeRejected === true,
+      }) };
+    }
+    if (endpoint === 'knowledge.package-history') return { ok: true, rows: knowledgePackageImports({ limit: 5 }) };
+    if (endpoint === 'knowledge.pending') {
+      if (!session) return { ok: true, rows: [] };
+      const rows = st.db.prepare(`SELECT request_id,state,draft_title,draft_body,draft_conditions,draft_sources,
+        draft_product,draft_version,edit_revision,updated_at,error FROM knowledge_curations
+        WHERE project_key=? AND state IN ('editing','failed') ORDER BY updated_at DESC LIMIT 50`).all(scope.projectKey)
+        .map(row => ({
+          requestId: row.request_id, state: row.state, title: row.draft_title || '未命名经验',
+          body: row.draft_body || '', conditions: row.draft_conditions || '', sources: row.draft_sources || '',
+          product: row.draft_product || '', version: row.draft_version || '', revision: row.edit_revision,
+          updatedAt: row.updated_at, error: row.error || '',
+        }));
+      return { ok: true, rows };
     }
     throw new Error('unknown competition endpoint: ' + endpoint);
   }
@@ -1443,17 +1519,20 @@ export async function dispatch(ctx, st, endpoint, payload) {
     if (!session || !isSakerPreset(presetOfSession(session))) throw new Error('请选择当前可用的 Saker 会话');
     const st = theStore();
     if (endpoint === 'workflow.catalog') {
+      const selected = selectedWorkflow(st, sessionId, presetOfSession(session), { fallback: false });
       return { ok: true, workflows: listWorkflowDefinitions(st, sessionId),
-        selected: selectedWorkflow(st, sessionId, presetOfSession(session)), run: latestWorkflowRun(st, sessionId) };
+        selected, run: latestWorkflowRun(st, sessionId) };
     }
     if (endpoint === 'workflow.detail') {
-      const id = String(p.id || selectedWorkflow(st, sessionId, presetOfSession(session)).id);
-      const workflow = readWorkflowDefinition(st, id, sessionId);
+      const selected = selectedWorkflow(st, sessionId, presetOfSession(session), { fallback: false });
+      const id = String(p.id || selected?.id || '');
+      if (!id) throw new Error('请指定工作流');
+      const workflow = readWorkflowDefinition(st, id, sessionId, p.version || '');
       if (!workflow) throw new Error('工作流不存在或已删除');
-      return { ok: true, workflow, selected: selectedWorkflow(st, sessionId, presetOfSession(session)), run: latestWorkflowRun(st, sessionId) };
+      return { ok: true, workflow, selected, run: latestWorkflowRun(st, sessionId) };
     }
     if (endpoint === 'workflow.select') {
-      const selected = selectWorkflow(st, sessionId, p.id);
+      const selected = selectWorkflow(st, sessionId, p.workflowRef || { id: p.id, version: p.version, digest: p.digest });
       return { ok: true, selected, workflows: listWorkflowDefinitions(st, sessionId),
         run: latestWorkflowRun(st, sessionId) };
     }
@@ -1462,14 +1541,16 @@ export async function dispatch(ctx, st, endpoint, payload) {
       const saved = saveWorkflowDefinition(st, p.workflow || {}, {
         scope, sessionId, requestedId: p.id || p.workflow?.id || '',
       });
-      if (p.select !== false) selectWorkflow(st, sessionId, saved.id);
-      return { ok: true, workflow: saved, selected: selectedWorkflow(st, sessionId, presetOfSession(session)),
+      if (p.select !== false) {
+        selectWorkflow(st, sessionId, { id: saved.id, version: saved.version, digest: saved.contentHash });
+      }
+      return { ok: true, workflow: saved, selected: selectedWorkflow(st, sessionId, presetOfSession(session), { fallback: false }),
         workflows: listWorkflowDefinitions(st, sessionId) };
     }
     if (endpoint === 'workflow.delete') {
       const removed = deleteWorkflowDefinition(st, p.id, { scope: p.scope === 'session' ? 'session' : 'personal',
         sessionId, mode: presetOfSession(session) });
-      return { ok: true, ...removed, selected: selectedWorkflow(st, sessionId, presetOfSession(session)),
+      return { ok: true, ...removed, selected: selectedWorkflow(st, sessionId, presetOfSession(session), { fallback: false }),
         workflows: listWorkflowDefinitions(st, sessionId) };
     }
     throw new Error('unknown workflow endpoint: ' + endpoint);
@@ -1500,17 +1581,19 @@ export async function dispatch(ctx, st, endpoint, payload) {
     synchronizeStoppedProjectRun(st, sessionId);
     const state = taskPolicyStatus(st, sessionId), workers = siteWorkerView(st, sessionId);
     const competitionPreferences = scene?.sceneId === 'competition' ? scene.preferences || null : null;
-    const selectedMethod = selectedWorkflow(st, sessionId, presetId);
+    const selectedMethod = selectedWorkflow(st, sessionId, presetId,
+      { fallback: scene?.sceneId !== 'free' });
     const latestRun = latestWorkflowRun(st, sessionId);
     const latestNodes = latestRun?.data?.nodes || [];
     const latestNode = latestNodes[latestRun?.current_index || 0];
     const workflowStatus = {
-      selected: {
+      selected: selectedMethod && !selectedMethod.snapshotMissing ? {
         id: selectedMethod.id,
         title: selectedMethod.title,
+        version: selectedMethod.version,
         nodes: selectedMethod.nodes.length,
         source: selectedMethod.builtin ? 'builtin' : selectedMethod.source || 'personal',
-      },
+      } : null,
       run: latestRun ? {
         id: latestRun.run_id,
         state: latestRun.state,
@@ -1629,6 +1712,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
         return { ok: true, query: String(p.query ?? ''), results: searchTemplates(p.query, all) };
       }
       if (action === 'upsert') return { ok: true, template: upsertUserTemplate(st, p.template) };
+      if (action === 'archive') return { ok: true, ...archiveUserTemplate(st, p.id, p.expectedRevision) };
       if (action === 'delete') return { ok: true, ...deleteUserTemplate(st, p.id, p.expectedRevision) };
       if (action === 'save-as') return { ok: true, template: saveAsTemplate(st, validateTemplate(p.template), p.newId) };
       if (action === 'import') return { ok: true, ...importTemplates(p.document, new Set(user.templates.map(t => t.id))) };
@@ -1636,7 +1720,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
       throw new Error('未知 prompt.library 动作：' + action);
     }
     if (endpoint === 'prompt.render') {
-      const template = builtinTemplates({ scene: String(p.scene || '') }).find(t => t.id === p.templateId) || listUserTemplates(st, { offset: 0, limit: 200 }).templates.find(t => t.id === p.templateId);
+      const template = builtinTemplates({ scene: String(p.scene || '') }).find(t => t.id === p.templateId) || readUserTemplate(st, p.templateId);
       if (!template) throw new Error('模板不存在：' + (p.templateId ?? ''));
       const values = p.values && typeof p.values === 'object' ? p.values : {};
       return { ok: true, ...renderTemplate(template, values), missing: missingRequired(template, values) };
@@ -1746,8 +1830,8 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
     if (!session || presetOfSession(session) !== 'pentest') throw new Error('请选择当前可用的Saker 会话');
     if (readTaskPolicy(st, sessionId)) throw new Error('任务已开始，不能切换场景');
     let sceneId
-    try { sceneId = normalizeScene(p.scenario, 'pentest') } catch { throw new Error('请选择自由测试或案例测试'); }
-    if (!['free', 'cases'].includes(sceneId)) throw new Error('请选择自由测试或案例测试');
+    try { sceneId = normalizeScene(p.scenario, 'pentest') } catch { throw new Error('请选择自由会话或按清单检查'); }
+    if (!['free', 'cases'].includes(sceneId)) throw new Error('请选择自由会话或按清单检查');
     const legacyScenario = sceneId === 'cases' ? 'project' : 'pentest'
     const row = st.db.prepare('SELECT record FROM task_flow_choice WHERE session_id=?').get(sessionId);
     const choice = { ...(row ? JSON.parse(row.record) : {}), scenario: legacyScenario, sceneId };
@@ -1874,7 +1958,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
           const target = page?.url ? '当前页面 ' + redactText(String(page.url)) : '当前浏览器页面';
           const text = policy.scenario === 'project'
             ? `继续当前文档测试。人工接管已结束，程序已重新观察${target}，观察引用 ${observationRef}。先核对最新页面和身份状态，再继续未完成项；不要重放人工已完成的业务动作，不重建运行、不重置额度。`
-            : `继续当前自由测试。人工接管已结束，程序已重新观察${target}，观察引用 ${observationRef}。先核对最新页面和身份状态，再继续原任务；不要重放人工已完成的业务动作，不重置额度。`;
+            : `继续当前自由会话。人工接管已结束，程序已重新观察${target}，观察引用 ${observationRef}。先核对最新页面和身份状态，再继续原任务；不要重放人工已完成的业务动作，不重置额度。`;
           // 注入安全：由同源 Desktop RPC 在人工接管结束后恢复空闲代理，不在 Session.append 临界区。
           await agent.followup({ id: `saker-takeover-resume-${sessionId}-${policy.policyRev}`,
             role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
@@ -2099,11 +2183,37 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 	if (endpoint === 'delivery.bundle') {
 		const sessionId = String(p.sessionId ?? '');
 		if (!sessionId) throw new Error('sessionId required');
-		const reports = listOrdinaryReports(st, sessionId, { limit: 50 });
-		const findings = allFindings(st, sessionId, 'pentest');
-		const checks = readChecks(st, sessionId);
-		const bundle = buildDeliveryFiles(findings, checks, reports);
 		const policy = readTaskPolicy(st, sessionId) || {};
+		const requestedRound = String(p.roundId || '');
+		let roundWindow = null;
+		if (requestedRound) {
+			const split = requestedRound.lastIndexOf(':');
+			const startedAt = Number(requestedRound.slice(split + 1));
+			if (split <= 0 || !Number.isFinite(startedAt)) throw new Error('roundId is invalid');
+			if (Number(policy.startedAt) === startedAt) {
+				roundWindow = { start: startedAt, end: Infinity };
+			} else {
+				const row = st.db.prepare('SELECT record FROM task_rounds WHERE session_id=? AND started_at=?').get(sessionId, startedAt);
+				const record = row?.record ? JSON.parse(row.record) : null;
+				if (!row || !record) throw new Error('该轮无可用报告');
+				roundWindow = { start: startedAt, end: Number(record.endedAt) || Infinity };
+			}
+		}
+		const timeOf = value => {
+			const raw = value?.at ?? value?.updatedAt ?? value?.createdAt ?? value?.updated_at ?? value?.created_at;
+			const numeric = Number(raw);
+			if (Number.isFinite(numeric) && numeric > 0) return numeric;
+			const parsed = Date.parse(String(raw || ''));
+			return Number.isFinite(parsed) ? parsed : 0;
+		};
+		const inRound = value => !roundWindow || (() => {
+			const at = timeOf(value);
+			return at > 0 && at >= roundWindow.start && at < roundWindow.end;
+		})();
+		const reports = listOrdinaryReports(st, sessionId, { limit: 50 }).filter(inRound);
+		const findings = allFindings(st, sessionId, 'pentest').filter(inRound);
+		const checks = readChecks(st, sessionId).filter(inRound);
+		const bundle = buildDeliveryFiles(findings, checks, reports);
 		let gaps = [];
 		try { gaps = taskOverview(st, sessionId).gaps || []; } catch { gaps = []; }
 		const identities = [...new Set([
@@ -2149,6 +2259,8 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 			files: Object.keys(bundle.files), fileIndex, evidenceQuality, evidenceQualityTotal: evidenceQualityAll.length,
 			qualityCounts, userEvidenceReviews, snapshot,
 			scope: String(policy.primaryTarget || policy.target || '未记录'),
+			roundId: requestedRound, projectKey: String(policy.projectKey || ''),
+			environmentId: String(policy.environmentId || ''),
 			identities,
 			identityUnknown: findings.filter(item => !String(item.identity || '').trim()).length + checks.filter(item => !String(item.authContext || '').trim()).length,
 			gaps: gaps.slice(0, 20),
@@ -2329,7 +2441,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
           const firstCheck = projectExecutableChecks(st, sessionId, run.runId)[0];
           // 注入安全：由同源 Desktop RPC 触发，不在 Session.append 发布临界区内。
           await agent.followup({ id: `saker-project-${sessionId}-${run.runId}`, role: 'user', source: { kind: 'user' },
-            content: [{ type: 'text', text: '请开始按案例测试：'
+            content: [{ type: 'text', text: '请开始按清单检查：'
               + (firstCheck ? '当前检查「' + firstCheck.requirement + '」。只完成这一项列出的实际读取或执行，在正常答复中说明观察、结论和缺口，不要提前处理后续检查。' : '直接读取当前项并执行。')
               + '不要为登记、领取或补录另调用管理工具；缺条件的项写清原因并继续独立项。不要重复开始任务或重置预算。' }] });
         } catch (error) {
@@ -3088,7 +3200,7 @@ function apply(ctx) {
   });
   const competitionSession = exec => {
     const session = sessionOf(ctx, exec);
-    if (!session || session.mode !== 'ctf-solver') throw new Error('仅比赛模式可用于赛题记录');
+    if (!session || session.mode !== 'ctf-solver') throw new Error('仅做比赛题可用于赛题记录');
     const scene = readSceneContext(theStore(), session.id, 'ctf-solver');
     if (!scene || scene.sceneId !== 'competition') throw new Error('当前比赛场景上下文不可用');
     return { ...session, id: scene.contextId || scene.rootSession || session.id, childId: session.id };
@@ -3247,18 +3359,31 @@ function apply(ctx) {
     if (!isSakerPreset(presetOfSession(session)) && !siteWorkerParent(theStore(), session?.id || '')
       && !readTaskPolicy(theStore(), session?.id || '')?.purposeTask) return;
     captureTaskCost(theStore(), session, event);
-    if (event?.type === 'turn/end' && event.data?.reason?.kind === 'aborted'
+    const rawTurn = ['raw', 'chat-only'].includes(lastAnalysisTurn(theStore(), session?.id || '')?.selection?.mode);
+    if (event?.type === 'turn/end' && event.data?.reason?.kind === 'aborted' && !rawTurn
       && readTaskPolicy(theStore(), session?.id || '')?.scenario !== 'project') {
       try { pauseRootForNativeStop(theStore(), session?.id || ''); }
       catch (error) { ctx.logger?.warn?.('native stop persistence: %s', error.message); }
     }
+    if (event?.type === 'turn/end' && session?.id)
+      try { finishAnalysisTurn(theStore(), session.id, event.data?.reason?.kind || event.data?.reason?.message || 'turn-end'); }
+      catch (error) { ctx.logger?.warn?.('analysis method turn close: %s', error.message); }
     try { captureProjectNativeEvent(theStore(), session?.id || '', event); }
     catch (error) { ctx.logger?.warn?.('project native fact association: %s', error.message); }
+  });
+  ctx.on?.('agent/inbox/claimed', ({ agent, message, turn }) => {
+    const session = sessionOf(ctx, { agent });
+    if (!session || session.mode !== 'pentest' || !isHumanUserMessage(message)) return;
+    try {
+      const sceneId = readSceneContext(theStore(), session.id, session.mode)?.sceneId || 'free';
+      if (sceneId === 'free') lockAnalysisSelection(theStore(), session.id, { messageId: message.id, turn });
+    } catch (error) { ctx.logger?.warn?.('analysis method turn lock: %s', error.message); }
   });
   ctx.on?.('agent/turn-stopping', ({ agent, signal }) => {
     const session = sessionOf(ctx, { agent });
     if (!session || session.mode !== 'pentest') return;
     const store = theStore();
+    if (['raw', 'chat-only'].includes(lastAnalysisTurn(store, session.id)?.selection?.mode)) return;
     if (signal?.aborted) {
       // 原生“停止生成”走的是 agent.cancel；turn-stopping 带 aborted signal。
       // 对受管 root 立即持久化暂停，防止下一轮/后台继续沿着旧许可执行。
@@ -3410,9 +3535,12 @@ function apply(ctx) {
         const store = theStore();
         const state = taskPolicyStatus(store, session.id);
         const knowledge = referenceKnowledgeState(store, session.id);
+        const sceneId = readSceneContext(store, session.id, session.mode)?.sceneId || 'free';
         return taskPromptStable(state, { controlledInterface: controlledInterface(assembly?.agent) })
           + materialIndexPrompt(store, session.id)
-          + '\n' + selectedWorkflowPrompt(store, session.id, 'pentest')
+          + '\n' + (sceneId === 'free'
+            ? analysisMethodPrompt(store, session.id)
+            : selectedWorkflowPrompt(store, session.id, 'pentest'))
           + '\n参考资料查询=' + (knowledge.enabled ? '开（' + knowledge.strategy + '；用 saker_material source=reference）' : '关。不查询索引、缓存或正文。');
       }
       catch { return '本会话任务状态无法读取，停止目标操作并报告原因；不要重建或重置历史。'; }
@@ -3439,7 +3567,7 @@ function apply(ctx) {
     }, {
       sectionName: 'saker-competition-task',
       contextName: 'saker-competition-task-state',
-      stableRule: 'Saker 比赛模式以当前题面、附件、实例和保存的过程为准。先核对用户提供的数据身份，再选择工具；候选答案不等于判题通过，不得自动结束整场比赛。交互程序使用 competition_execution，读取原始输出和进程状态；本地资料只在开关开启时按需查询。',
+      stableRule: 'Saker 做比赛题以当前题面、附件、实例和保存的过程为准。先核对用户提供的数据身份，再选择工具；候选答案不等于判题通过，不得自动结束整场比赛。交互程序使用 competition_execution，读取原始输出和进程状态；本地资料只在开关开启时按需查询。',
     });
   registerTaskPrompt(ctx, assembly => sessionOf(ctx, { agent: assembly?.agent })?.mode === 'code-audit',
     assembly => {
@@ -3462,8 +3590,21 @@ function apply(ctx) {
     // Workflow planning/state is not a target operation and may run before
     // the first agent/task policy exists. Target tools below still pass the
     // task guard; do not probe exec.agent for this meta tool.
-    if (exec.name === 'saker_workflow') return undefined;
     const session = sessionOf(ctx, exec);
+    if (session?.mode === 'pentest') {
+      try {
+        const method = analysisMethodSelection(theStore(), session.id).selection;
+        if (method.mode === 'raw' || method.mode === 'chat-only') {
+          if (exec.name === 'saker_material'
+            && ['list', 'search', 'read'].includes(String(exec.arguments?.action || ''))) return undefined;
+          const sakerManaged = /^(?:saker_|redteam_|project_|competition_)/.test(String(exec.name || ''));
+          if (!sakerManaged) return undefined;
+          return 'raw_mode：本轮是“通用对话”，不自动注入方法、不启动 Saker 任务、不自动加载模块或查询知识。'
+            + 'dsh 原生工具仍可用；如需 Saker 测试记录，请在输入框上方显式切换到“Web 安全测试”。';
+        }
+      } catch { /* the normal guard below reports an unreadable state */ }
+    }
+    if (exec.name === 'saker_workflow') return undefined;
     if (!session || session.mode !== 'pentest') return undefined;
     try {
       const projectEntryTools = new Set(['project_request', 'project_document', 'project_check',
@@ -3638,7 +3779,7 @@ function apply(ctx) {
 
 	ctx.tools.register(defineTool({
 		name: 'saker_test_module',
-		description: '测试模块：检索、任务包、调用记录。',
+		description: '输入、矩阵、证据与误报。',
 		parameters: {
 			action: { type: 'string', required: true, enum: ['list', 'describe', 'define', 'revise', 'begin', 'status', 'finish', 'cancel'] },
 			document: { type: 'string', description: 'JSON 参数。' },
@@ -3811,6 +3952,7 @@ function apply(ctx) {
 		execute(args, exec) {
 			const session = sessionOf(ctx, exec);
 			if (!session) return Promise.resolve({ ok: false, error: "无法解析当前会话" });
+				if (typeof args.id !== "string" || !args.id.trim()) return Promise.resolve({ ok: false, error: "finding id required" });
 			removeFinding(theStore(), session.id, args.id);
 			return Promise.resolve({ ok: true, id: args.id });
 		}
@@ -4428,7 +4570,7 @@ function apply(ctx) {
 		let policy = readTaskPolicy(store, session.id);
 		if (policy?.scenario !== 'project') {
 			const scene = readSceneContext(store, session.id, session.mode);
-			if (scene?.sceneId !== 'cases') return { error: '仅「案例测试」场景可用' };
+			if (scene?.sceneId !== 'cases') return { error: '仅「按清单检查」场景可用' };
 			try {
 				const question = latestExplicitUserText(exec.agent) || '按已导入案例逐项执行';
 				startProjectFromSources(store, session.id, {
@@ -4440,7 +4582,7 @@ function apply(ctx) {
 				return { error: '案例任务尚未建立：' + redactText(error.message || error) };
 			}
 		}
-		if (policy?.scenario !== 'project') return { error: '仅「案例测试」场景可用' };
+		if (policy?.scenario !== 'project') return { error: '仅「按清单检查」场景可用' };
 		const run = activeProjectRun(store, session.id);
 		if (!run) return { error: '当前没有活动的项目运行' };
 		return { scenario: 'project', session, policy, run, store };
@@ -4450,7 +4592,7 @@ function apply(ctx) {
     if (!session || session.mode !== 'pentest') return { error: '仅当前Saker 会话可用' };
     const store = theStore();
     const policy = readTaskPolicy(store, session.id);
-    if (!policy?.startedAt) return { error: '请先开始自由测试或案例测试，再打开受管浏览器' };
+    if (!policy?.startedAt) return { error: '请先开始自由会话或按清单检查，再打开受管浏览器' };
     if (policy.scenario === 'project') return projectScopeOf(exec);
     return { scenario: 'pentest', session, policy, store };
   };
@@ -4464,7 +4606,7 @@ function apply(ctx) {
 			return { denial: '项目已暂停或停止，浏览器请求不能继续派发' };
 		if (listProjectActions(scope.store, scope.session.id, scope.run.runId).some(action => action.sideEffectUnknown === true))
 			return { denial: '原写入结果未知，浏览器请求已暂停，需先核对原动作' };
-		if (currentPolicy?.scenario !== 'project') return { denial: '当前会话已不是案例测试场景' };
+		if (currentPolicy?.scenario !== 'project') return { denial: '当前会话已不是按清单检查场景' };
 		const limits = effectivePolicy(scope.store, currentPolicy);
 		const identity = resolveTaskIdentity(scope.store, scope.session.id, identityRef);
 		const identityReason = identityDenial(identity, { explicit: !!String(identityRef || '').trim() });

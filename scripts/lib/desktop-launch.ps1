@@ -14,20 +14,83 @@ $running = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
 # every previous session is gone. Only an instance carrying this launcher's own
 # userData directory is the daily window; a foreign instance is never focused.
 $dailyUserData = $settings.userDataDirectory
-$daily = @($running | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($dailyUserData) })
+$dailyUserDataPattern = '(?:^|\s)--user-data-dir(?:=|\s+)"?' + [regex]::Escape([string]$dailyUserData) + '"?(\s|$)'
+$daily = @($running | Where-Object { $_.CommandLine -and [regex]::IsMatch([string]$_.CommandLine, $dailyUserDataPattern) })
 $foreign = @($running | Where-Object { $daily -notcontains $_ })
 if ($daily.Count -gt 0) {
   $ids = ($daily | Select-Object -ExpandProperty ProcessId) -join ', '
   # Bring the existing window forward: the shortcut runs hidden, so a bare message
   # would be invisible and the user would think the double-click did nothing.
   $idList = @($daily | Select-Object -ExpandProperty ProcessId)
-  $root = @($daily | Where-Object { $idList -notcontains $_.ParentProcessId } | Select-Object -First 1)
-  $target = if ($root.Count -gt 0) { $root[0].ProcessId } else { $idList[0] }
-  $activated = $false
-  try { $activated = (New-Object -ComObject WScript.Shell).AppActivate([int]$target) } catch { $activated = $false }
-  Write-Host "Saker Desktop is already running (PID: $ids)."
-  Write-Host "This daily configuration cannot start twice; the existing window was focused: $activated"
-  exit 0
+  Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class SakerDailyWindowFocus {
+  private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+  [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+  [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int command);
+  [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
+  public static long Focus(uint[] processIds) {
+    IntPtr target = IntPtr.Zero;
+    EnumWindows((window, unused) => {
+      uint owner;
+      GetWindowThreadProcessId(window, out owner);
+      if (Array.IndexOf(processIds, owner) < 0 || !IsWindowVisible(window)) return true;
+      var title = new StringBuilder(512);
+      var className = new StringBuilder(128);
+      GetWindowText(window, title, title.Capacity);
+      GetClassName(window, className, className.Capacity);
+      if (title.Length == 0 || !className.ToString().StartsWith("Chrome_WidgetWin_1")) return true;
+      target = window;
+      return false;
+    }, IntPtr.Zero);
+    if (target == IntPtr.Zero) return 0;
+    IntPtr foreground = GetForegroundWindow();
+    uint foregroundPid;
+    uint foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out foregroundPid);
+    uint targetPid;
+    uint targetThread = GetWindowThreadProcessId(target, out targetPid);
+    uint currentThread = GetCurrentThreadId();
+    bool attachedForeground = foregroundThread != 0 && foregroundThread != currentThread
+      && AttachThreadInput(currentThread, foregroundThread, true);
+    bool attachedTarget = targetThread != 0 && targetThread != currentThread
+      && AttachThreadInput(currentThread, targetThread, true);
+    ShowWindowAsync(target, 9);
+    BringWindowToTop(target);
+    SetForegroundWindow(target);
+    SetFocus(target);
+    if (attachedTarget) AttachThreadInput(currentThread, targetThread, false);
+    if (attachedForeground) AttachThreadInput(currentThread, foregroundThread, false);
+    return GetForegroundWindow() == target ? target.ToInt64() : 0;
+  }
+}
+'@
+  $focusedWindow = [SakerDailyWindowFocus]::Focus([uint32[]]$idList)
+  if ($focusedWindow -ne 0) {
+    Write-Host "Saker Desktop is already running (PID: $ids)."
+    Write-Host "This daily configuration cannot start twice; the existing window was focused: $focusedWindow"
+    exit 0
+  }
+  $message = @(
+    'Saker Desktop is already running, but its main window could not be focused.'
+    "Close the existing daily window (PID: $ids), then start Saker again from this shortcut."
+  ) -join [Environment]::NewLine
+  Write-Host $message
+  try {
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.MessageBox]::Show($message, 'Saker could not focus its window', 'OK', 'Warning') | Out-Null
+  } catch { Write-Host 'Could not show the warning dialog; see the console output above.' }
+  exit 1
 }
 if ($foreign.Count -gt 0) {
   # The port is held by a test/isolated instance. The shortcut runs hidden, so a
@@ -112,6 +175,34 @@ public static class SakerDesktopWindow {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder text, int count);
   [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int command);
   [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+  [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
+  [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+  [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+  [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
+  [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+  private static void WidenInitialWindow(IntPtr window) {
+    IntPtr previous = IntPtr.Zero;
+    try {
+      previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+      Rect bounds;
+      var area = new MonitorInfo();
+      area.Size = Marshal.SizeOf(typeof(MonitorInfo));
+      if (!GetWindowRect(window, out bounds) || !GetMonitorInfo(MonitorFromWindow(window, 2), ref area)) return;
+      int originalWidth = bounds.Right - bounds.Left;
+      int width = Math.Min(area.Work.Right - area.Work.Left, (int)(1440 * GetDpiForWindow(window) / 96));
+      if (width <= originalWidth) return;
+      int centered = bounds.Left - (width - originalWidth) / 2;
+      int x = Math.Max(area.Work.Left, Math.Min(centered, area.Work.Right - width));
+      SetWindowPos(window, IntPtr.Zero, x, bounds.Top, width, bounds.Bottom - bounds.Top, 0x14);
+    } catch (EntryPointNotFoundException) {
+      // Older Windows keeps the host's own initial bounds.
+    } finally {
+      if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
+    }
+  }
   public static bool ShowMain(uint processId) {
     bool shown = false;
     EnumWindows((window, unused) => {
@@ -124,6 +215,7 @@ public static class SakerDesktopWindow {
       GetClassName(window, className, className.Capacity);
       if (title.Length == 0 || !className.ToString().StartsWith("Chrome_WidgetWin_1")) return true;
       ShowWindowAsync(window, 9);
+      WidenInitialWindow(window);
       SetForegroundWindow(window);
       shown = true;
       return false;

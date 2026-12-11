@@ -37,6 +37,54 @@ export function legacyKnowledgeStatus(options = {}) {
   } finally { handle.db.close(); }
 }
 
+export function listLegacyKnowledge(input = {}, options = {}) {
+  const handle = openLegacy(options);
+  const pathValue = (handle?.file || legacyKnowledgePath(options)).replaceAll('\\', '/');
+  if (!handle) return { ok: true, available: false, rows: [], total: 0, nextOffset: null,
+    source: 'legacy', path: pathValue, note: '本机没有可读的旧知识索引。' };
+  try {
+    const query = String(input.query || '').trim();
+    const needle = query.toLocaleLowerCase();
+    const offset = Math.max(0, Number(input.offset) || 0);
+    const limit = Math.max(1, Math.min(100, Number(input.limit) || 30));
+    const docs = handle.db.prepare(`WITH first AS (
+      SELECT source_id,path,MIN(rowid) AS rid FROM knowledge_chunks GROUP BY source_id,path
+    )
+    SELECT d.source_id,d.path,d.sha1,d.chunk_count,d.indexed_at,d.doc_date,d.size,
+      c.title,c.heading,c.start_line,c.end_line,c.kind,c.scope,c.pack_id,c.license,
+      substr(c.body,1,220) AS excerpt
+    FROM knowledge_docs d
+    LEFT JOIN first f ON f.source_id=d.source_id AND f.path=d.path
+    LEFT JOIN knowledge_chunks c ON c.rowid=f.rid
+    ORDER BY d.path`).all();
+    const matched = query ? docs.filter(row =>
+      String(row.path).toLocaleLowerCase().includes(needle)
+      || String(row.title || path.basename(row.path)).toLocaleLowerCase().includes(needle)) : docs;
+    const total = matched.length;
+    const pageDocs = matched.slice(offset, offset + limit);
+    const rows = pageDocs.map(doc => {
+      const title = doc.title || path.basename(doc.path);
+      return {
+        sourceId: doc.source_id, docId: doc.source_id, path: doc.path,
+        ref: 'legacy:' + encode({ kind: 'legacy', sourceId: doc.source_id, path: doc.path,
+          startLine: doc.start_line || 1, endLine: doc.end_line || doc.start_line || 1,
+          sha1: doc.sha1, queryHash: sha(query).slice(0, 16) }),
+        title, section: doc.heading || '正文', sourceKind: 'legacy-local',
+        excerpt: String(doc.excerpt || '').replace(/\s+/g, ' ').trim(),
+        sourceLabel: '内置资料 · ' + doc.path, revision: doc.sha1,
+        sourceDate: doc.doc_date || doc.indexed_at || '', format: doc.kind || '',
+        scope: doc.scope || '', packId: doc.pack_id || '', license: doc.license || '',
+        chunks: Number(doc.chunk_count) || 0, bytes: Number(doc.size) || 0, legacy: true,
+      };
+    });
+    return { ok: true, available: true, rows, total, nextOffset: offset + rows.length < total ? offset + rows.length : null,
+      source: 'legacy', path: pathValue, note: '旧索引只读；按标题或路径浏览，打开后读取已保存片段。' }
+  } catch (error) {
+    return { ok: false, available: false, rows: [], total: 0, nextOffset: null,
+      source: 'legacy', path: pathValue, error: error?.message || String(error) }
+  } finally { handle.db.close() }
+}
+
 export function searchLegacyKnowledge(queryText, input = {}, options = {}) {
   const query = String(queryText || input.query || '').trim();
   const concepts = queryConcepts(query);

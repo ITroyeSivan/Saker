@@ -895,7 +895,7 @@
         "question"
       ],
       "optional": [],
-      "text": "查一下这个技术问题：{{question}}。\n优先看官方文档、原始公告和源码，附链接与适用版本；不同资料说法不一致的地方说明原因。",
+      "text": "查清这个技术问题：{{question}}。\n优先读官方文档、原始公告、源码和可复现实验，给出结论、适用版本、关键限制和一份最小验证步骤；资料冲突时并列来源、版本和日期。不要只罗列链接。",
       "keywords": [
         "资料",
         "原理",
@@ -984,7 +984,7 @@
         "question"
       ],
       "optional": [],
-      "text": "结合这次测试讲一下：{{question}}。\n用实际请求、代码或输出解释为什么这么测、结果说明了什么，以及还可能有哪些原因。给我能继续学习的原始资料。",
+      "text": "结合这次测试讲清：{{question}}。\n只使用本轮已保存的请求、响应、代码、输出和失败记录，指出哪些结论有依据、哪些只是假设。用一条可重放的步骤和一个关键输出说明原因，附原始资料位置；不要补写没有执行过的过程。",
       "keywords": [
         "学习",
         "讲解",
@@ -996,7 +996,7 @@
     {
       "id": "P01",
       "title": "按文档逐项测试",
-      "group": "案例测试",
+      "group": "按清单检查",
       "required": [
         "materials"
       ],
@@ -1014,7 +1014,7 @@
     {
       "id": "competition.solve.v1",
       "title": "根据题面完成本题",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1037,7 +1037,7 @@
     {
       "id": "competition.continue-script.v1",
       "title": "接着现有脚本做",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1058,7 +1058,7 @@
     {
       "id": "competition.web.v1",
       "title": "Web 题",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1081,7 +1081,7 @@
     {
       "id": "competition.pwn.v1",
       "title": "Pwn 题",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1103,7 +1103,7 @@
     {
       "id": "competition.reverse.v1",
       "title": "逆向题",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1124,7 +1124,7 @@
     {
       "id": "competition.crypto.v1",
       "title": "密码题",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1145,7 +1145,7 @@
     {
       "id": "competition.forensics.v1",
       "title": "取证与隐写",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1167,7 +1167,7 @@
     {
       "id": "competition.other.v1",
       "title": "其他题型",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1177,7 +1177,7 @@
       "optional": [
         "focus"
       ],
-      "text": "解题：{{challenge}}。重点：{{focus}}。\n先检查材料和环境，选最有希望的方向验证，保留脚本、结果和答案。",
+      "text": "解题：{{challenge}}。重点：{{focus}}。\n先检查附件、文件类型和环境，判断题型后直接选最有希望的一条路径做验证。尽快跑出可复现的脚本、命令、关键输出和答案；失败的分支保留原因，不要只写思路。",
       "keywords": [
         "比赛",
         "其他",
@@ -1189,7 +1189,7 @@
     {
       "id": "competition.hint.v1",
       "title": "只给提示",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1210,7 +1210,7 @@
     {
       "id": "competition.writeup.v1",
       "title": "整理 Writeup",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],
@@ -1232,7 +1232,7 @@
     {
       "id": "cases.list.v1",
       "title": "只整理案例清单",
-      "group": "案例测试",
+      "group": "按清单检查",
       "scene": [
         "cases"
       ],
@@ -1252,7 +1252,7 @@
     {
       "id": "cases.continue.v1",
       "title": "继续未完成项",
-      "group": "案例测试",
+      "group": "按清单检查",
       "scene": [
         "cases"
       ],
@@ -1272,7 +1272,7 @@
     {
       "id": "cases.retest.v1",
       "title": "重测选中项",
-      "group": "案例测试",
+      "group": "按清单检查",
       "scene": [
         "cases"
       ],
@@ -1294,7 +1294,7 @@
     {
       "id": "cases.summary.v1",
       "title": "整理案例结果",
-      "group": "案例测试",
+      "group": "按清单检查",
       "scene": [
         "cases"
       ],
@@ -1319,7 +1319,7 @@
         "question"
       ],
       "optional": [],
-      "text": "{{question}}",
+      "text": "直接执行这次需求：{{question}}\n先复用本次任务已保存的材料、请求和结果；能安全验证的假设立刻做最小对照或复现，不把猜测写成事实。结束前给出可核对的结果、依据和仍未完成的条件。",
       "keywords": [
         "自定义",
         "其他",
@@ -1405,7 +1405,7 @@
     {
       "id": "cases.conditions.v1",
       "title": "核对项目测试前的账号与条件",
-      "group": "案例测试",
+      "group": "按清单检查",
       "scene": [
         "cases"
       ],
@@ -1428,7 +1428,7 @@
     {
       "id": "competition.offline.v1",
       "title": "在离线环境中完成本题",
-      "group": "比赛模式",
+      "group": "做比赛题",
       "scene": [
         "competition"
       ],

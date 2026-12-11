@@ -51,6 +51,7 @@ for (const file of files) {
       if (/none/.test(value)) continue;
       if (/^0 0 0\b/.test(value)) continue; // 焦点环
       if (/^0 0 \d/.test(value)) continue; // 无偏移状态光晕
+      if (/var\(--sk-shadow-/.test(value)) continue; // 12-04 工作台表面阴影令牌
       if (/inset/.test(value) || /currentColor/.test(value) || /color-mix/.test(value)) continue;
       violations.push({ file: rel, selector: cleaned.slice(0, 50), value: value.slice(0, 60) });
     }

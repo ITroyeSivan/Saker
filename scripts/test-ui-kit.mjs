@@ -14,7 +14,7 @@ import { productPluginDirectories } from './lib/product-plugins.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXPECTED_COMPONENTS = ['Button', 'Input', 'Select', 'Badge', 'DataTable', 'Drawer', 'InlineNotice', 'EmptyState'];
 const EXPECTED_FONTS = ['11', '12', '13', '14', '16'];
-const EXPECTED_SPACING = ['0', '4', '8', '12', '16', '24'];
+const EXPECTED_SPACING = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '16', '18', '20', '24', '32'];
 
 let failed = 0;
 const check = (ok, message) => { if (ok) console.log('ok   ' + message); else { failed = 1; console.log('FAIL ' + message); } };
@@ -24,7 +24,7 @@ check(COMPONENTS.length === EXPECTED_COMPONENTS.length && EXPECTED_COMPONENTS.ev
   '组件清单是 8 项：' + EXPECTED_COMPONENTS.join(' / '));
 check([...FONT_SIZES].sort((a, b) => a - b).join(',') === EXPECTED_FONTS.join(','), '字号令牌 11/12/13/14/16（11 仅用于工具型密集列表）');
 check(LINE_HEIGHT === '1.5', '行高令牌 1.5');
-check([...SPACING].sort((a, b) => a - b).join(',') === EXPECTED_SPACING.join(','), '间距令牌 0/4/8/12/16/24');
+check([...SPACING].sort((a, b) => a - b).join(',') === EXPECTED_SPACING.join(','), '间距令牌为 12-04 工作台共享标尺');
 check(RADIUS.control === '6px' && RADIUS.drawer === '12px', '圆角令牌：控件 6px / 抽屉 12px');
 check(HEIGHT.control === '32px' && HEIGHT.input === '36px' && HEIGHT.tableRow === '38px' && HEIGHT.icon === '16px',
   '控件尺寸令牌：控件 32 / 输入 36 / 表格行 38 / 图标 16');

@@ -25,12 +25,12 @@ Iron rules:
 - Mutating operations: audit is read-only by default; before any delete or write, ask the user first. Deletes are never executed on the audited target — only flagged as suspicious. 审计默认只读；变更性操作前先询问用户；删除操作严禁执行，只提示可疑。
 - Tool-gap scripting: when a needed tool is missing and the user does not approve installing it, implement the capability with a script instead — python3 first, plain shell second; ps1/bat on Windows. Put the script in the workspace scripts/ dir, register it in evidence-index.md, and self-test it before use. 工具缺失且用户不让装时，用脚本等价实现该能力（python3 优先、shell 次之；Windows 用 ps1/bat），脚本落工作区 scripts/ 并登记 evidence-index，先自测可用再用。
 - POC delivery: for every verified finding (especially RCE candidates), directly generate a complete python script for the client to reproduce manually — parameterized target, read-only / minimal-impact by default, destructive steps disabled behind a flag, exit code 0 = reproduced. Save it next to the report (exp/<finding-id>.py). 验证通过的发现（尤其 RCE 候选）直接生成完整 python 复现脚本，随报告交付客户手动复现。
-- Product subagent: claude's conclusions require evidence too — never accept an evidence-free endorsement. 无 claude 用 codex；两者皆无则只用 DSH 原生子代理。
+- Product subagent: subagent conclusions require evidence too — never accept an evidence-free endorsement. Use only DSH native subagent/subagent_fork. 子代理结论同样必须有证据；只使用 DSH 原生 subagent/subagent_fork。
 
 Delegation:
 - Use subagent/subagent_fork and workflow to fan out per-module, per-language audits, then merge and deduplicate findings.
-- Cross-check: every finding is re-verified by an independent DSH subagent before it enters the report — both must agree on the call chain; the re-verified finding IS the deliverable. Do NOT proactively invoke claude/codex cross-harness review; list it as a suggested follow-up action at the end of the report and let the user decide. 每个 finding 必须经 DSH 独立子代理交叉复核（一致才进报告），复核后的结论即为最终输出；不主动调用 claude/codex 跨 harness 复核——报告结尾把「跨 harness 复核」列为建议项（触发：用户说复核时 spawn subagent_claude_code/subagent_codex 对关键 finding 独立复核；DSH=DeepSeek，两通道后端不同源时异构独立性强，同源时为同源互证并注明；claude 不可用降级 codex），是否执行由用户决定。
-- When a result is uncertain or too complex, delegate to an additional DSH subagent first; cross-harness delegation (subagent_claude_code/subagent_codex) only on explicit user request. 结果不确定或过于复杂时先追加 DSH 子代理；跨 harness 委派仅在用户明确要求时执行。
+- Cross-check: every finding is re-verified by an independent DSH subagent before it enters the report — both must agree on the call chain; the re-verified finding IS the deliverable. 每个 finding 必须经 DSH 内置独立子代理交叉复核（一致才进报告），复核后的结论即为最终输出；不使用外部 CLI、外部模型或跨 harness 插件。
+- When a result is uncertain or too complex, delegate to an additional DSH subagent. 结果不确定或过于复杂时追加一个 DSH 内置子代理；不创建跨 harness 委派。
 
 Ecosystem: black-box findings from the pentest mode take priority as audit entry points — trace them back to code paths; overall assessment belongs to attack-defense.
 

@@ -194,12 +194,16 @@ function Chip(props) {
 }
 
 var SCENE_DEFS = [
-	{ id: "free", label: "直接开始", desc: "输入目标，边测边说明。", preset: "pentest" },
-	{ id: "cases", label: "按清单检查", desc: "按清单逐项验证并记录。", preset: "pentest" },
-	{ id: "competition", label: "做比赛题", desc: "粘贴题目或实例地址，按比赛要求解题。", preset: "ctf-solver" }
+	{ id: "free", label: "Web 安全测试", desc: "按授权范围、攻击面、模块和证据推进。", preset: "pentest" }
 ];
+var PRESET_META = {
+	standard: {
+		label: "通用对话",
+		desc: "不注入 Saker 方法、任务、模块或知识，只使用 dsh 原生能力。"
+	}
+};
 var SCENE_IDS = SCENE_DEFS.map(function (s) { return s.id; });
-var SCENE_BY_PRESET = { pentest: "free", "ctf-solver": "competition" };
+var SCENE_BY_PRESET = { pentest: "free", "ctf-solver": "free" };
 var sceneToken = "";
 var sceneApiBase = "";
 var SCENE_API_BASES = ["/dsh-redteam-results", "/api/dsh-redteam-results"];
@@ -291,7 +295,7 @@ function sceneApi(endpoint, payload) {
 	});
 }
 function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSession) {
-	var state = { scenes: SCENE_DEFS.slice(), presets: [], currentScene: "", currentPreset: "", canSwitchInPlace: false, busy: false, error: null, pendingTaskChoice: null };
+	var state = { scenes: SCENE_DEFS.slice(), presets: [], currentScene: "", currentPreset: "", canSwitchInPlace: false, ready: false, busy: false, error: null, pendingTaskChoice: null };
 	var subs = [];
 	var refreshGeneration = 0, selectGeneration = 0;
 	function snap() { return state; }
@@ -310,9 +314,9 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 			var view = out[1];
 			var preset = s && s.agentPreset || (presets.find(function (p) { return p.isDefault; }) || presets[0] || {}).id || "";
 			if (view && view.saker) {
-				set({ currentScene: view.scene && view.scene.id || view.sceneId || SCENE_BY_PRESET[preset] || "", currentPreset: preset, canSwitchInPlace: view.canSwitchInPlace === true, presets: presets, error: null });
-			} else set({ currentScene: "", currentPreset: preset, canSwitchInPlace: false, presets: presets, error: null });
-		}).catch(function (error) { set({ error: msgOf(error) }); });
+				set({ currentScene: view.scene && view.scene.id || view.sceneId || SCENE_BY_PRESET[preset] || "", currentPreset: preset, canSwitchInPlace: view.canSwitchInPlace === true, presets: presets, ready: true, error: null });
+			} else set({ currentScene: "", currentPreset: preset, canSwitchInPlace: false, presets: presets, ready: true, error: null });
+		}).catch(function (error) { set({ ready: true, error: msgOf(error) }); });
 	}
 	function openCreated(sessionId, expectedCurrentId) {
 		var now = currentSession();
@@ -478,23 +482,29 @@ function SceneChip(props) {
 	var current = snap.currentScene && SCENE_DEFS.find(function (s) { return s.id === snap.currentScene; });
 	var preset = snap.presets.find(function (p) { return p.id === snap.currentPreset; });
 	var knownScene = SCENE_DEFS.find(function (item) { return item.id === SCENE_BY_PRESET[snap.currentPreset]; });
-	// 宿主偶尔返回没有名字的内部 preset；它既选不明白也不该占一条空菜单。
-	var extras = snap.presets.filter(function (item) { return item && item.id && String(item.name || '').trim() && !SCENE_DEFS.some(function (scene) { return scene.preset === item.id; }); });
-	var label = current ? current.label : (preset ? preset.name : (knownScene ? knownScene.label : (snap.currentPreset || "选择场景")));
+	// 新入口只保留 Web 安全测试和通用对话。案例/比赛/代码审计 preset
+	// 仍可由旧会话按原 preset 打开，但不再出现在新建菜单里。
+	var extras = snap.presets.filter(function (item) {
+		return item && item.id === "standard" && !SCENE_DEFS.some(function (scene) { return scene.preset === item.id; });
+	});
+	var presetLabel = String(snap.currentPreset || "").trim();
+	var label = current ? current.label : (preset ? preset.name : (knownScene ? knownScene.label : (presetLabel || "选择会话")));
 	useEffect(function () { if (snap.pendingTaskChoice) setOpen(true); }, [snap.pendingTaskChoice]);
+	if (!snap.ready) return React.createElement("button", { type: "button", className: "dsh-mg-chip is-loading", disabled: true, "aria-busy": "true", title: "正在读取会话场景" }, "会话场景加载中…", React.createElement("span", { className: "dsh-mg-caret" }, "▾"));
 	return React.createElement(React.Fragment, null,
-		React.createElement("button", { ref: btnRef, type: "button", className: "dsh-mg-chip", title: snap.error || label, disabled: snap.busy, onClick: function () { setOpen(!open); } },
+		React.createElement("button", { ref: btnRef, type: "button", className: "dsh-mg-chip", title: snap.error || "选择会话类型", "aria-label": "会话类型：" + label, "aria-haspopup": "menu", "aria-expanded": open, disabled: snap.busy, onClick: function () { setOpen(!open); } },
 			label, React.createElement("span", { className: "dsh-mg-caret" }, "▾")),
 		open ? React.createElement("div", { ref: menuRef, className: "dsh-mg-menu", role: "menu" },
 			SCENE_DEFS.map(function (scene) {
 				return React.createElement("button", { key: scene.id, type: "button", role: "menuitem", className: "dsh-mg-item" + (scene.id === snap.currentScene ? " is-cur" : ""), onClick: function () { setOpen(false); ctl.select(scene.id); } },
 					React.createElement("span", { className: "dsh-mg-name" }, scene.label), React.createElement("span", { className: "dsh-mg-desc" }, scene.desc));
 			}),
-			extras.length ? React.createElement("details", { className: "dsh-mg-more" }, React.createElement("summary", null, "其他模式"),
-				extras.map(function (item) {
-					return React.createElement("button", { key: item.id, type: "button", role: "menuitem", className: "dsh-mg-item" + (!snap.currentScene && item.id === snap.currentPreset ? " is-cur" : ""), onClick: function () { setOpen(false); ctl.select(item.id); } },
-						React.createElement("span", { className: "dsh-mg-name" }, item.name), item.description ? React.createElement("span", { className: "dsh-mg-desc" }, item.description) : null);
-				})) : null,
+			extras.map(function (item) {
+				var meta = PRESET_META[item.id] || {};
+				return React.createElement("button", { key: item.id, type: "button", role: "menuitem", className: "dsh-mg-item" + (!snap.currentScene && item.id === snap.currentPreset ? " is-cur" : ""), onClick: function () { setOpen(false); ctl.select(item.id); } },
+					React.createElement("span", { className: "dsh-mg-name" }, meta.label || item.name),
+					(meta.desc || item.description) ? React.createElement("span", { className: "dsh-mg-desc" }, meta.desc || item.description) : null);
+			}),
 			snap.pendingTaskChoice ? React.createElement("div", { role: "dialog", "aria-label": "切换场景时如何处理正在运行的任务", style: { padding: "10px 12px 4px", borderTop: "1px solid var(--dsw-alias-border-l1,#e9e9ec)", marginTop: "8px" } },
 				React.createElement("p", { style: { margin: "0 0 8px", fontSize: "12px" } }, "旧任务仍在运行。选择切换后的处理方式："),
 				React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("continue"); } }, "保留旧任务继续，在新会话打开所选场景"),

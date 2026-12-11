@@ -37,7 +37,7 @@ export function importKnowledgePath(store, sessionId, input = {}) {
 export async function importKnowledgeText(store, sessionId, input = {}) {
   const text = safeText(input.text)
   if (!text) throw new Error('knowledge text required')
-  return importKnowledgeBuffer(store, sessionId, { ...input, title: input.title || '粘贴的资料', path: '', buffer: Buffer.from(text) })
+  return importKnowledgeBuffer(store, sessionId, { ...input, title: input.title || '未命名知识', path: '', buffer: Buffer.from(text) })
 }
 
 export async function importKnowledgeBuffer(store, sessionId, input) {
@@ -50,9 +50,10 @@ export async function importKnowledgeBuffer(store, sessionId, input) {
   if (input.parseDocument !== false && !/\.(?:md|txt|js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|c|cc|cpp|h|hpp|json|yaml|yml|xml|html|css|sh|ps1)$/i.test(input.path || '')) {
     try {
       const parsed = await parseDocumentIsolated(buffer, { displayName: input.title || input.path || 'knowledge' })
-      sections = Array.isArray(parsed.sections) && parsed.sections.length ? parsed.sections : sections
+      sections = Array.isArray(parsed.sections) ? parsed.sections : []
       text = sections.map(section => safeText(section.text)).join('\n')
-      parseState = parsed.unread?.length ? 'partial' : 'ready'
+      parseState = parsed.unread?.length ? 'partial' : sections.length ? 'ready' : 'empty'
+      if (parseState === 'empty') input.parseError = '文档可读取，但没有可提取的正文'
     } catch (error) {
       parseState = 'unreadable'
       text = ''
@@ -63,6 +64,9 @@ export async function importKnowledgeBuffer(store, sessionId, input) {
   const digest = createHash('sha256').update(buffer).digest('hex')
   const projectKey = String(input.projectKey || sessionId)
   const sourceId = String(input.sourceId || 'knowledge-' + digest.slice(0, 16))
+  const visibility = input.visibility === 'global' ? 'global' : 'project'
+  const sourceKind = String(input.sourceKind || 'local')
+  const sourceLabel = String(input.sourceLabel || (sourceKind === 'manual' ? '手动录入' : input.path || '本机文件'))
   const previous = store.db.prepare('SELECT record FROM competition_knowledge WHERE session_id=? AND source_id=? ORDER BY revision DESC LIMIT 1').get(sessionId, sourceId)
   const current = parse(previous)
   const revision = current?.digest === digest && current?.hidden !== true ? current.revision : (current?.revision || 0) + 1
@@ -80,7 +84,8 @@ export async function importKnowledgeBuffer(store, sessionId, input) {
     sourceId, revision, title: String(input.title || input.path || sourceId), path: String(input.path || ''),
     digest, bytes: buffer.length, materialId, parseState, parseError: String(input.parseError || ''),
     license: String(input.license || ''), sourceUrl: String(input.sourceUrl || ''),
-    sectionCount: sections.length, text, hidden: false, createdAt: current?.createdAt || at, updatedAt: at,
+    sourceKind, sourceLabel, visibility, sectionCount: sections.length, text, hidden: false,
+    createdAt: current?.createdAt || at, updatedAt: at,
   }
   store.db.prepare('INSERT INTO competition_knowledge(session_id,source_id,revision,record,updated_at) VALUES(?,?,?,?,?) '
     + 'ON CONFLICT(session_id,source_id,revision) DO UPDATE SET record=excluded.record,updated_at=excluded.updated_at')
@@ -89,14 +94,16 @@ export async function importKnowledgeBuffer(store, sessionId, input) {
   let indexError = ''
   try {
     indexKnowledgeEntry({
-      projectKey, sourceId, sourceKind: 'local',
-      sourceLabel: record.title, sourceUrl: record.sourceUrl, title: record.title,
+      projectKey, sourceId, sourceKind,
+      visibility,
+      scope: visibility === 'global' ? 'public' : projectKey,
+      sourceLabel, sourceUrl: record.sourceUrl, title: record.title,
       location: record.path, text, product: input.product, version: input.version,
       applicability: input.applicability || 'unknown', sourceDate: input.sourceDate,
-      status: parseState === 'ready' ? 'ready' : 'pending-index',
+      status: parseState === 'ready' ? 'ready' : parseState === 'empty' ? 'empty' : 'pending-index',
       metadata: { digest, bytes: buffer.length, revision, parseState, license: record.license },
     })
-    indexState = parseState === 'ready' ? 'ready' : 'pending-index'
+    indexState = parseState === 'ready' ? 'ready' : parseState === 'empty' ? 'empty' : 'pending-index'
   } catch (error) {
     indexError = String(error.message || error)
   }

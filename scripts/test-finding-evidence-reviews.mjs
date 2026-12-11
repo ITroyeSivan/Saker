@@ -179,6 +179,33 @@ try {
     await assert.rejects(dispatch({}, store, 'delivery.bundle', { sessionId: root, expectedSnapshot: preview.snapshot }),
       /内容已变化/)
   })
+
+  await test('P10: 复核历史按 beforeSeq 追加，期间新增不会把上一页尾部带回', () => {
+    const extra = registerFinding(store, root, 'pentest', {
+      title: '翻页游标夹具', severity: 'low', target: endpoint, identity: 'review-user',
+      status: 'pending', evidenceRefs: [],
+    })
+    const insert = (seq) => store.db.prepare(`INSERT INTO finding_evidence_reviews
+      (session_id,finding_id,review_seq,request_id,input_digest,finding_revision,basis_digest,decision,note,refs_json,author,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(root, extra.id, seq, 'cursor-request-' + seq, 'input-' + seq,
+      String(extra.updated_at || extra.updatedAt || ''), 'basis-' + seq, 'insufficient', 'note-' + seq, '[]', 'test',
+      '2026-12-02T00:' + String(seq).padStart(2, '0') + ':00.000Z')
+    for (let seq = 1; seq <= 5; seq += 1) insert(seq)
+    const first = workbenchQuery({}, store, { kind: 'findings.review-history',
+      context: { rootId: root, findingId: extra.id }, page: { limit: 2 } })
+    assert.deepEqual(first.data.map(row => row.reviewSeq), [5, 4])
+    assert.ok(first.page.nextCursor)
+    insert(6)
+    const next = workbenchQuery({}, store, { kind: 'findings.review-history',
+      context: { rootId: root, findingId: extra.id }, page: { limit: 2, cursor: first.page.nextCursor } })
+    assert.deepEqual(next.data.map(row => row.reviewSeq), [3, 2])
+    assert.equal(next.data.some(row => row.reviewSeq >= 4), false)
+    const legacy = workbenchQuery({}, store, { kind: 'findings.review-history',
+      context: { rootId: root, findingId: extra.id },
+      page: { limit: 2, cursor: Buffer.from(JSON.stringify({ offset: 2 }), 'utf8').toString('base64url') } })
+    assert.equal(legacy.staleCursor, true)
+    assert.deepEqual(legacy.data.map(row => row.reviewSeq), [6, 5])
+  })
 } finally {
   store.close()
 }

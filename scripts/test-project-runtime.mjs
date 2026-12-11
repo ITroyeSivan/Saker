@@ -13,7 +13,8 @@ import {
   upsertProjectSource,
 } from '../plugins/dsh-redteam-results/lib/project-store.js';
 import { recordProjectDocumentRead } from '../plugins/dsh-redteam-results/lib/project-progress.js';
-import { projectContinuation, projectTurnDecision, markProjectContinuation, resumeProjectRun, completeProjectRun, projectExecutableChecks, setProjectRunState, synchronizeStoppedProjectRun } from '../plugins/dsh-redteam-results/lib/project-runtime.js';
+import { projectContinuation, projectTurnDecision, markProjectContinuation, resumeProjectRun, completeProjectRun, projectExecutableChecks, setProjectRunState, synchronizeStoppedProjectRun, startProjectTask } from '../plugins/dsh-redteam-results/lib/project-runtime.js';
+import { ensureRoundScope } from '../plugins/dsh-redteam-results/lib/round-attribution.js';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'saker-project-runtime-'));
 process.env.DSH_HOME = home;
@@ -392,6 +393,33 @@ test('模型准入失败未产生停止钩子时，项目仍能同步暂停且�
   assert.equal(readTaskPolicy(store, sid).modelBudgetBlock.code, 'model_calls_exhausted');
   assert.equal(synchronizeStoppedProjectRun(store, sid).controlRev, paused.controlRev, '轮询不重复改变控制版本');
 });
+
+test('project restart archives the previous scope without overwriting manual binding or label', () => {
+  const sid = 'pr-restart-scope';
+  const firstRun = startProjectTask(store, sid, {
+    policy: { question: 'first project round', target: 'https://project-restart.example',
+      projectKey: 'project-source', budget: { minutes: 30, workers: 0 } },
+  });
+  const firstPolicy = readTaskPolicy(store, sid);
+  ensureRoundScope(store, sid, {
+    policy: firstPolicy, startedAt: Number(firstPolicy.startedAt), generation: 1,
+    projectKey: 'manual-project', targetId: 'manual-target', targetKey: 'https://project-restart.example',
+    environmentId: 'qa', label: '人工项目名称', state: 'current', source: 'manual-binding',
+    forceAssociation: true, forceLabel: true, bindingSource: 'manual', labelSource: 'manual',
+  });
+  transitionProjectRun(store, sid, firstRun.runId, 'cancelled', firstRun.controlRev, { reason: 'restart fixture' });
+  startProjectTask(store, sid, {
+    policy: { question: 'second project round', target: 'https://project-restart.example', budget: { minutes: 30, workers: 0 } },
+  });
+  const archived = store.db.prepare(`SELECT state,project_key,target_id,environment_id,label,
+    binding_source,label_source FROM saker_round_scopes WHERE root_id=? AND started_at=?`)
+    .get(sid, Number(firstPolicy.startedAt));
+  assert.deepEqual({ ...archived }, {
+    state: 'archived', project_key: 'manual-project', target_id: 'manual-target',
+    environment_id: 'qa', label: '人工项目名称', binding_source: 'manual', label_source: 'manual',
+  });
+});
+
 store.close();
 fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 console.log(failed ? failed + ' failed' : 'all passed');

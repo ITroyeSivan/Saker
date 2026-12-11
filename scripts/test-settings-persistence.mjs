@@ -242,7 +242,7 @@ function ok(label) { checks += 1; console.log('ok ' + label); }
   assert.equal(legacy.effective.target, 'https://legacy.test');
   assert.equal(legacy.effective.budget.minutes, 12);
   assert.equal(legacy.effective.budget.tokens, 900);
-  assert.equal(legacy.effective.knowledge.enabled, false);
+  assert.equal(legacy.effective.knowledge.enabled, true);
   writeSceneContext(store, 'legacy-competition', 'competition', { presetId: 'ctf-solver' });
   const row = store.db.prepare('SELECT record FROM scene_contexts WHERE session_id=?').get('legacy-competition');
   const record = JSON.parse(row.record);
@@ -257,6 +257,27 @@ function ok(label) { checks += 1; console.log('ok ' + label); }
   assert.match(bad.warnings.join(' '), /损坏|恢复/);
   assert.equal(bad.effective.target, '', 'bad JSON never becomes an expanded empty scope');
   ok('A39 legacy budgets remain readable; old competition knowledge stays scoped and bad records are visible without widening access');
+  store.close();
+}
+
+{
+  const { store } = fresh();
+  const before = settingsView(store, 'knowledge-preference', { host });
+  const saved = saveTaskSettings(store, 'knowledge-preference', request('knowledge-pref-save', before, {
+    knowledge: { enabled: true, strategy: 'knowledge-only' },
+  }), host);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.settingsView.effective.knowledge.enabled, true);
+  assert.equal(saved.settingsView.effective.knowledge.strategy, 'knowledge-only');
+  const readAgain = settingsView(store, 'knowledge-preference', { host });
+  assert.equal(readAgain.settingsRevision, saved.settingsView.settingsRevision, 'reading preference must not write a revision')
+  assert.equal(readAgain.effective.knowledge.enabled, true)
+  const off = saveTaskSettings(store, 'knowledge-preference', request('knowledge-pref-off', readAgain, {
+    knowledge: { enabled: false, strategy: 'web-first' },
+  }), host);
+  assert.equal(off.settingsView.effective.knowledge.enabled, true,
+    'global knowledge remains available for model-selected retrieval');
+  ok('knowledge strategy persists while global knowledge stays model-visible');
   store.close();
 }
 

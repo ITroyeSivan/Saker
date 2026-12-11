@@ -43,13 +43,22 @@ assert.equal(selected.id, saved.id);
 assert.match(selectedWorkflowPrompt(store, sessionId), /登录链路验证.*3步.*自定义/);
 assert.equal(readWorkflowDefinition(store, saved.id, sessionId).nodes.length, 3);
 assert.ok(listWorkflowDefinitions(store, sessionId).some(item => item.id === saved.id && item.source === 'session'));
-for (const id of ['web-default', 'nday-default', 'code-default', 'code-review', 'ctf-single', 'ctf-multi', 'requirements-verify', 'retest'])
+for (const id of ['web-default', 'api-auth-review', 'nday-default', 'patch-review'])
   assert.ok(listWorkflowDefinitions(store, sessionId).some(item => item.id === id), 'missing default workflow ' + id);
-for (const id of ['web-default', 'nday-default', 'code-default', 'code-review', 'ctf-single', 'ctf-multi', 'requirements-verify', 'retest']) {
+for (const id of ['code-default', 'code-review', 'ctf-single', 'ctf-multi', 'requirements-verify', 'retest']) {
+  assert.ok(!listWorkflowDefinitions(store, sessionId).some(item => item.id === id), 'legacy workflow must stay out of the new catalog: ' + id);
+  assert.ok(listWorkflowDefinitions(store, sessionId, { includeLegacyBuiltins: true }).some(item => item.id === id),
+    'legacy workflow must remain readable by id: ' + id);
   const builtin = readWorkflowDefinition(store, id, sessionId);
   assert(builtin && builtin.nodes.length >= 4, 'default workflow must have at least four steps: ' + id);
   assert(compileWorkflow(builtin, { liveTools: [] }).prompt.length > 80, 'default workflow must compile: ' + id);
 }
+for (const id of ['web-default', 'api-auth-review', 'nday-default', 'patch-review']) {
+  const builtin = readWorkflowDefinition(store, id, sessionId);
+  assert(builtin && builtin.nodes.length >= 4, 'primary workflow must have at least four steps: ' + id);
+  assert(compileWorkflow(builtin, { liveTools: [] }).prompt.length > 80, 'primary workflow must compile: ' + id);
+}
+assert.match(readWorkflowDefinition(store, 'patch-review', sessionId).title, /补丁审查/);
 assert.equal(selectedWorkflow(store, 'ctf-no-selection', 'ctf-solver').id, 'ctf-single');
 assert.equal(selectedWorkflow(store, 'code-no-selection', 'code-audit').id, 'code-review');
 const codeReview = readWorkflowDefinition(store, 'code-review', sessionId);
@@ -108,8 +117,24 @@ const rpcDeleted = await results.dispatch(rpcCtx, store, 'workflow.delete', {
   sessionId, scope: 'personal', id: rpcSaved.workflow.id,
 });
 assert.equal(rpcDeleted.ok, true);
-assert.equal(rpcDeleted.selected.id, 'web-default');
+assert.equal(rpcDeleted.selected, null);
+const rpcAfterDelete = await results.dispatch(rpcCtx, store, 'workflow.catalog', { sessionId });
+assert.equal(rpcAfterDelete.selected, null);
+
+const personalV1 = saveWorkflowDefinition(store, { ...definition, title: '个人流程版本' }, { scope: 'personal' })
+assert.equal(personalV1.version, '1')
+assert.throws(() => saveWorkflowDefinition(store, {
+  ...definition, id: personalV1.id, title: '个人流程版本', expectedVersion: 0,
+}, { scope: 'personal' }), error => error.code === 'version-conflict' && error.currentVersion === 1)
+const personalV2 = saveWorkflowDefinition(store, {
+  ...definition, id: personalV1.id, title: '个人流程版本二', expectedVersion: 1,
+  expectedContentHash: personalV1.contentHash,
+}, { scope: 'personal' })
+assert.equal(personalV2.version, '2')
+assert.equal(readWorkflowDefinition(store, personalV2.id, '', '1', { contentHash: 'wrong' }), null)
+assert.equal(readWorkflowDefinition(store, personalV2.id, '', '1', { contentHash: personalV1.contentHash }).title, '个人流程版本')
 
 console.log('ok   custom workflow save/select/compile/tool start all use the same definition');
 console.log('ok   workflow RPC save/catalog/delete keep selection and source explicit');
-console.log('\n2 workflow editor checks passed');
+console.log('ok   personal workflow version/content-hash conflicts stay inside one write transaction');
+console.log('\n3 workflow editor checks passed');

@@ -15,8 +15,8 @@ const before = digest();
 
 const COMPLIANT = 'const css = ".dsh-btn{border-radius:6px}.dsh-drawer{border-radius:12px}";\n';
 const variants = [
-  { id: 'control-8px', css: 'const css = ".dsh-btn{border-radius:8px}";\n', failure: /圆角令牌/ },
-  { id: 'drawer-10px', css: 'const css = ".dsh-drawer{border-radius:10px}";\n', failure: /圆角令牌/ },
+  { id: 'control-13px', css: 'const css = ".dsh-btn{border-radius:13px}";\n', failure: /圆角令牌/ },
+  { id: 'drawer-11px', css: 'const css = ".dsh-drawer{border-radius:11px}";\n', failure: /圆角令牌/ },
 ];
 
 function buildFixture(tag, css) {

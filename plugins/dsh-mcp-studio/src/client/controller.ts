@@ -18,6 +18,7 @@ export interface StudioCardState {
 }
 
 export interface StudioCardActions {
+  savedIds(): ReadonlySet<string>
   addServer(): string
   updateServerDraft(next: ServerDraft): void
   removeServer(id: string): void
@@ -158,6 +159,10 @@ export class StudioController {
   private currentDraft(): StudioDraft {
     if (this.staged !== undefined) return this.staged
     return sectionToDraft(this.scope.getSnapshot().value)
+  }
+
+  savedIds(): ReadonlySet<string> {
+    return new Set(sectionToDraft(this.scope.getSnapshot().value).servers.map(server => server.id))
   }
 
   private projection(): StudioCardState {
@@ -302,6 +307,7 @@ export class StudioController {
   inject(): StudioCardFace {
     return {
       hooks: { studio: this.store },
+      savedIds: () => this.savedIds(),
       addServer: () => this.addServer(),
       updateServerDraft: next => this.updateServerDraft(next),
       removeServer: id => this.removeServer(id),

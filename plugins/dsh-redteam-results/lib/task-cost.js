@@ -28,7 +28,8 @@ function dispatchUsage(store, sessionId, since) {
 export function captureTaskCost(store, session, event) {
   if (!session?.id || !Number.isSafeInteger(event?.seq) || !Number.isFinite(event.time)
     || !['assistant/message', 'assistant/attempt', 'tool/call', 'tool/result',
-      'tool/ptc-dispatch-start', 'tool/ptc-dispatch', 'turn/start', 'turn/end'].includes(event.type)) return;
+      'tool/ptc-dispatch-start', 'tool/ptc-dispatch', 'turn/start', 'turn/end',
+      'web/deepseek-search-llm-request'].includes(event.type)) return;
   const chunks = (event.data?.stream || []).filter(item => item?.type === 'chunk').map(item => item.chunk);
   const usage = event.data?.usage ?? chunks.findLast(item => item?.type === 'usage')?.usage;
   const finish = chunks.findLast(item => item?.type === 'finish')?.reason;
@@ -87,7 +88,14 @@ export function captureTaskCost(store, session, event) {
           : event.type === 'assistant/attempt'
             ? { turn: event.data?.turn ?? null, step: event.data?.step ?? null, callState,
                 streamCount: Array.isArray(event.data?.stream) ? event.data.stream.length : 0, ...usageRecord }
-            : usageRecord;
+            : event.type === 'web/deepseek-search-llm-request'
+              ? {
+                  source: 'deepseek-official-search', eventId: `${session.id}:${event.seq}`,
+                  model: String(event.data?.body?.model ?? ''), maxOutputTokens: Number.isSafeInteger(event.data?.body?.max_tokens)
+                    ? event.data.body.max_tokens : null,
+                  callState: 'recorded-before-dispatch', usage: null, usageUnknown: true,
+                }
+              : usageRecord;
   store.db.prepare('INSERT INTO task_cost_events(session_id,seq,at,kind,record) VALUES(?,?,?,?,?) ON CONFLICT(session_id,seq) DO UPDATE SET record=excluded.record')
     .run(session.id, event.seq, event.time, event.type, JSON.stringify(record));
 }
@@ -158,6 +166,10 @@ export function taskCostOverview(ctx, store, sessionId, since = 0, options = {})
       cursors.set(id, length);
     }
     const all = store.db.prepare('SELECT kind,record,at FROM task_cost_events WHERE session_id=? ORDER BY seq').all(id), saved = all.filter(row=>row.at>=since);
+    const searchRecords = saved.filter(row => row.kind === 'web/deepseek-search-llm-request').map(row => {
+      try { return JSON.parse(row.record) } catch { return { source: 'deepseek-official-search', usageUnknown: true } }
+    });
+    const searchCalls = searchRecords.length;
     const dispatch = dispatchUsage(store, id, since);
     const fallback = dispatch ? saved.filter(row => row.at < dispatch.firstDispatchAt) : saved;
     const messages = fallback.filter(row => row.kind === 'assistant/message').map(row => JSON.parse(row.record));
@@ -177,14 +189,15 @@ export function taskCostOverview(ctx, store, sessionId, since = 0, options = {})
       try { return !reported.has(String(JSON.parse(row.record).callId || '')) } catch { return true }
     }).length;
     return { sessionId: id, role: id === sessionId ? 'main' : 'child', available: !!dispatch || saved.length > 0 || !!(session && (session.eventAt || Array.isArray(session.events))),
-      accountingSource: 'official-session-events', auxiliaryCalls: null,
+      accountingSource: 'official-session-events', auxiliaryCalls: searchCalls || null, searchCalls,
       modelCalls: messages.length + attempts.length, attemptCalls: attempts.length, toolCalls: nativeCalls.length + ptcCalls,
-      unknownUsageCalls: unknownFallback,
+      unknownUsageCalls: unknownFallback + searchCalls,
       intervals,
       ...fallbackUsage, ...(dispatch ? { ...dispatch,
         modelCalls: dispatch.modelCalls + messages.length + attempts.length,
         attemptCalls: dispatch.attemptCalls + attempts.length,
-        unknownUsageCalls: dispatch.unknownUsageCalls + unknownFallback,
+        auxiliaryCalls: (dispatch.auxiliaryCalls ?? 0) + searchCalls,
+        unknownUsageCalls: dispatch.unknownUsageCalls + unknownFallback + searchCalls,
         ...Object.fromEntries(fields.map(key => [key, dispatch[key] !== null || fallbackUsage[key] !== null
           ? (dispatch[key] ?? 0) + (fallbackUsage[key] ?? 0) : null])),
       } : {}) };
@@ -213,13 +226,18 @@ export function taskCostOverview(ctx, store, sessionId, since = 0, options = {})
   }
   const intervals=rows.flatMap(row=>row.intervals).sort((a,b)=>a[0]-b[0]), merged=[];
   for(const interval of intervals){const last=merged.at(-1);if(last&&interval[0]<=last[1])last[1]=Math.max(last[1],interval[1]);else merged.push([...interval]);}
+  const searchCalls = rows.reduce((n, row) => n + (row.searchCalls ?? 0), 0);
   return { source: rows.some(row => row.accountingSource === 'model-dispatch-ledger') ? 'model-dispatch-ledger-with-session-fallback' : 'official-session-events', scope: since ? 'current-round' : 'session-and-owned-children',
     sessions: rows.map(({intervals,...row})=>row), unavailableSessions: rows.filter(row => !row.available).length,
     elapsedModelMs: intervals.length ? merged.reduce((n,[start,end])=>n+Math.max(0,end-start),0) : null,
     modelCalls: rows.reduce((n, row) => n + row.modelCalls, 0), attemptCalls: rows.reduce((n, row) => n + row.attemptCalls, 0), toolCalls: rows.reduce((n, row) => n + row.toolCalls, 0),
     unknownUsageCalls: rows.reduce((n, row) => n + row.unknownUsageCalls, 0),
     auxiliaryCalls: rows.some(row => row.auxiliaryCalls !== null) ? rows.reduce((n, row) => n + (row.auxiliaryCalls ?? 0), 0) : null,
+    searchAuxiliary: searchCalls ? {
+      label: 'DeepSeek 辅助搜索｜本轮', source: 'web/deepseek-search-llm-request',
+      wireAttempts: searchCalls, events: searchCalls, knownTokens: null, unknownEvents: searchCalls, cashCost: 'unknown',
+    } : null,
     ...Object.fromEntries(fields.map(key => [key, rows.some(row => row[key] !== null)
       ? rows.reduce((total, row) => total + (row[key] ?? 0), 0) : null])),
-    limit: 'Token sums include cache. Managed dispatches include retries and auxiliary streams with a session ID; session events are a fallback, never added twice. Unknown usage, streams without task ownership and monetary prices remain unverified.' };
+    limit: 'Token sums include cache. Managed dispatches include retries and auxiliary streams with a session ID; session events are a fallback, never added twice. DeepSeek search request events have no settlement correlation key and remain unknown; streams without task ownership and monetary prices remain unverified.' };
 }

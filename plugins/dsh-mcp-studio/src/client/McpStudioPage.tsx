@@ -18,7 +18,7 @@ const FILTER_CLASS: Record<StatusFilter, string> = {
   disabled: 'dsh-mcs-state--off',
 }
 
-function matchesStatusFilter(state: ServerLive['state'], filter: StatusFilter): boolean {
+function matchesStatusFilter(state: ServerLive['state'] | 'draft', filter: StatusFilter): boolean {
   if (filter === 'all') return true
   if (filter === 'connected') return state === 'connected'
   if (filter === 'disabled') return state === 'disabled'
@@ -136,12 +136,15 @@ export function createStudioPage(face: StudioCardFace, t: Translate, pollStatus:
     }, [state.view.servers, t, openDrawer])
 
     const liveById = useMemo(() => new Map<string, ServerLive>((live?.servers ?? []).map(server => [server.id, server])), [live])
+    const savedIds = useMemo(() => face.savedIds(), [face, state.view.servers])
 
     const visibleServers = useMemo(() => {
       const needle = filterText.trim().toLowerCase()
       return state.view.servers.filter(server => {
         if (statusFilter !== 'all') {
-          const serverState = liveById.get(server.id)?.state ?? (server.enabled ? 'mounting' : 'disabled')
+          const serverState = !savedIds.has(server.id)
+            ? 'draft'
+            : liveById.get(server.id)?.state ?? (server.enabled ? 'mounting' : 'disabled')
           if (!matchesStatusFilter(serverState, statusFilter)) return false
         }
         if (needle === '') return true
@@ -150,7 +153,7 @@ export function createStudioPage(face: StudioCardFace, t: Translate, pollStatus:
           || server.url.toLowerCase().includes(needle)
           || server.argsLine.toLowerCase().includes(needle)
       })
-    }, [state.view.servers, filterText, statusFilter, liveById])
+    }, [state.view.servers, filterText, statusFilter, liveById, savedIds])
 
     const formatTime = (at: number): string => {
       const date = new Date(at)
@@ -343,6 +346,7 @@ export function createStudioPage(face: StudioCardFace, t: Translate, pollStatus:
             <ServerCard
               server={server}
               live={liveById.get(server.id)}
+              draft={!savedIds.has(server.id)}
               open={openIds.has(server.id)}
               onToggle={() => toggle(server.id)}
               t={t}

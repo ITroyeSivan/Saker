@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js';
 import { settingsView, saveTaskSettings } from '../plugins/dsh-redteam-results/lib/task-settings.js';
+import { importKnowledgeText } from '../plugins/dsh-redteam-results/lib/competition-knowledge.js';
+import { listKnowledgeEntries } from '../plugins/dsh-redteam-results/lib/knowledge-index.js';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'saker-knowledge-switch-'));
 process.env.DSH_HOME = home;
@@ -25,7 +27,7 @@ const save = (requestId, patch) => {
 };
 
 try {
-  assert.equal(view().effective.knowledge.enabled, false, 'new sessions default to knowledge off');
+  assert.equal(view().effective.knowledge.enabled, true, 'knowledge is available for the model to choose');
   assert.equal(view().effective.knowledge.strategy, 'web-first');
   assert.equal(fs.existsSync(path.join(home, 'redteam-results', 'knowledge', 'index-v1.db')), false,
     'reading settings does not create or open the knowledge index');
@@ -36,7 +38,8 @@ try {
   assert.equal(view().effective.knowledge.revision, 1);
 
   result = save('disable', { knowledge: { enabled: false } });
-  assert.equal(result.settingsView.effective.knowledge.enabled, false);
+  assert.equal(result.settingsView.effective.knowledge.enabled, true,
+    'legacy persisted off switches do not hide global knowledge from the model');
   assert.equal(result.settingsView.effective.knowledge.strategy, 'knowledge-only',
     'turning the switch off retains the last strategy for later re-enable');
   assert.equal(view().effective.knowledge.revision, 2);
@@ -46,7 +49,23 @@ try {
 
   const attempts = store.db.prepare('SELECT count(*) AS n FROM task_settings_requests').get().n;
   assert.equal(attempts, 2, 'invalid knowledge changes roll back without creating request rows');
-  console.log('ok   knowledge defaults off, persists through unified settings and invalid values roll back');
+  const created = await importKnowledgeText(store, '', {
+    sourceId: 'note-global-1', title: '全局笔记', text: '证据优先\n需要保留原始请求',
+    visibility: 'global', sourceKind: 'manual', projectKey: '__public__',
+  });
+  assert.equal(created.sourceId, 'note-global-1');
+  assert.equal(listKnowledgeEntries('__public__', { visibility: 'global' }).rows.length, 1);
+  assert.equal(listKnowledgeEntries('__public__', { visibility: 'global', query: '原始请求' }).rows.length, 1);
+  await importKnowledgeText(store, '', {
+    sourceId: 'note-global-1', title: '全局笔记（修订）', text: '证据优先\n需要保留原始请求和响应',
+    visibility: 'global', sourceKind: 'manual', projectKey: '__public__',
+  });
+  const revised = listKnowledgeEntries('__public__', { visibility: 'global' }).rows[0];
+  assert.equal(revised.title, '全局笔记（修订）');
+  assert.equal(revised.sourceKind, 'manual');
+  assert.match(revised.excerpt, /证据优先/);
+  assert.match(revised.excerpt, /原始请求和响应/);
+  console.log('ok   global knowledge is always model-visible, editable, searchable and durable');
 } finally {
   store.close();
   fs.rmSync(home, { recursive: true, force: true });

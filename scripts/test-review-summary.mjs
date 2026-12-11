@@ -66,6 +66,10 @@ try {
     owner_pid,owner_runtime,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run('cmd-other-root', digest(JSON.stringify({ rootId: 'summary-b', generation: 0, sessionId: '' })),
       'work.retest', 'x', 'result-unknown', 'failed', '', '另一个根的中断', 0, '', 0, Date.now(), Date.now())
+  store.db.prepare(`INSERT INTO saker_command_records(command_id,context_hash,kind,payload_hash,status,phase,result,error,
+    owner_pid,owner_runtime,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('cmd-summary-session', digest(JSON.stringify({ rootId: 'summary-a', generation: 0, sessionId: 'summary-a' })),
+      'work.retest', 'x', 'result-unknown', 'failed', '', '会话上下文中的中断', 0, '', 0, Date.now(), Date.now() + 1)
 
   await test('I2 摘要只返回最多三组、每组最多两个指针，并优先待复核', () => {
     const result = workbenchQuery({}, store, { kind: 'review.summary', context: { rootId: 'summary-a' } })
@@ -78,8 +82,8 @@ try {
     assert.equal(new Set(flat.map(item => item.kind + ':' + item.id)).size, flat.length, '同一记录只出现一次')
     assert.equal(flat.filter(item => item.kind === 'finding').length >= 1, true)
     assert.equal(flat.some(item => item.kind === 'http' && item.id === 'receipt-summary-a'), true)
-    const unresolved = flat.find(item => item.kind === 'command')
-    assert.equal(unresolved.commandId, 'cmd-summary-unknown')
+    const unresolved = flat.filter(item => item.kind === 'command')
+    assert.equal(unresolved.some(item => item.commandId === 'cmd-summary-unknown'), true)
     assert.equal(flat.some(item => item.commandId === 'cmd-other-root'), false, 'other root commands are not merged')
   })
 
@@ -90,6 +94,16 @@ try {
     assert.equal(result.items.flat().find(item => item.kind === 'command').reasonCode, 'COMMAND_RESULT_UNKNOWN')
     const status = workbenchQuery({}, store, {
       kind: 'command.status', context: { rootId: 'summary-a', generation: 0, sessionId: '', commandId: 'cmd-summary-unknown' },
+    })
+    assert.equal(status.data.status, 'result-unknown')
+  })
+
+  await test('I2 未知操作保留原 commandId 上下文，UI 不丢 sessionId', () => {
+    const result = workbenchQuery({}, store, { kind: 'review.summary', context: { rootId: 'summary-a' } }).data
+    const item = result.items.flat().find(row => row.kind === 'command' && row.commandId === 'cmd-summary-session')
+    assert.deepEqual(item.context, { rootId: 'summary-a', generation: 0, sessionId: 'summary-a' })
+    const status = workbenchQuery({}, store, {
+      kind: 'command.status', context: Object.assign({}, item.context, { commandId: item.commandId }),
     })
     assert.equal(status.data.status, 'result-unknown')
   })

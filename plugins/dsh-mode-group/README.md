@@ -1,10 +1,10 @@
 # dsh-mode-group (模式选择分组)
 
-新建会话屏的模式选择器：**pentest / code-audit / ctf-solver 三个专业模式排在最前**，其余 roster 中可见的模式（如宿主 `standard`，供日常办公会话使用）紧随其后平铺列出。纯客户端表面，无宿主行为。
+新建会话屏只显示 **Web 安全测试** 和 **通用对话** 两种 Saker 工作方式。旧会话仍可按原 preset 打开；案例、比赛和代码审计不再出现在新入口。
 
 ## 能力
 
-- 模式 chip 单层平铺：专业安全模式（pentest / code-audit / ctf-solver）在前，其余可见模式随后；只认专业模式会把 `standard` 挡在 UI 之外，preset 层放行了也依然选不到。
+- 模式 chip 单层平铺：`pentest` 显示为 Web 安全测试，宿主 `standard` 显示为通用对话。
 - 数据与动作走 `connection.api.agentPresets`，语义与原生 seat 一致：选择 = 暂存 + 空白会话即应用；会话列表变化时补投。
 - 视口自适应：悬停预览 + 点击固定，窄屏自动翻转/滚动，无其它界面改动。
 
@@ -15,7 +15,7 @@
 
 ## 相关
 
-模式可见范围由 `dsh-saker` 的 `lib/preset-root.js` 决定（默认 `pentest / code-audit / ctf-solver / standard`，可用 `SAKER_VISIBLE_PRESETS` 追加）。本插件只负责把可见模式展示出来，不做二次筛选。
+模式可见范围仍由 `dsh-saker` 的 `lib/preset-root.js` 决定；本插件只筛选新的创建入口，不删除旧 preset、旧会话或历史数据。
 
 ## 安装与卸载
 

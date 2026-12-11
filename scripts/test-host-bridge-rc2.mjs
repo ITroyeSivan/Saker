@@ -4,6 +4,7 @@ import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context
 import { startTaskPolicy } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import { createSiteWorkers, siteWorkerRows } from '../plugins/dsh-redteam-results/lib/site-workers.js'
 import { createRoleOrchestrator, readRoleInstance } from '../plugins/dsh-redteam-results/lib/role-orchestration.js'
+import { createSubagentRunTracker, releaseHostChild } from '../plugins/dsh-redteam-results/lib/host-bridge.js'
 
 let failed = 0
 async function test(name, fn) {
@@ -112,6 +113,40 @@ await test('a failed exact dispose leaves cleanup-failed and does not pretend th
     await fx.manager.dispose()
     store.close()
   }
+})
+
+await test('release without an observable registry is unconfirmed, while a readable empty registry is settled', async () => {
+  await assert.rejects(() => releaseHostChild({ subagents: {}, agents: {}, shape: 'rc2' }, { childId: 'unobserved' }),
+    /registry is unavailable/)
+  assert.deepEqual(await releaseHostChild({ subagents: {}, agents: { get: () => undefined }, shape: 'rc2' }, { childId: 'absent' }),
+    { released: true, via: 'already-settled' })
+})
+
+await test('release lookup failures never become a false success', async () => {
+  await assert.rejects(() => releaseHostChild({
+    subagents: {}, shape: 'rc2',
+    agents: { get: () => { throw new Error('registry offline') } },
+  }, { childId: 'lookup-failure' }), /lookup failed.*registry offline/)
+})
+
+await test('a late end from run A cannot close run B for the same child', () => {
+  const hooks = new Map()
+  const tracker = createSubagentRunTracker({ on(name, fn) { hooks.set(name, fn) } })
+  try {
+    hooks.get('subagent/start')?.({ id: 'shared-child', runId: 'run-a', parentSessionId: 'root' })
+    hooks.get('subagent/start')?.({ id: 'shared-child', runId: 'run-b', parentSessionId: 'root' })
+    hooks.get('subagent/end')?.({ id: 'shared-child', runId: 'run-a', parentSessionId: 'root', stopReason: 'late-a' })
+    assert.equal(tracker.get('shared-child').endedAt, undefined)
+    assert.equal(tracker.get('shared-child').runId, 'run-b')
+    hooks.get('subagent/end')?.({ id: 'shared-child', runId: 'run-b', parentSessionId: 'other-root', stopReason: 'wrong-parent' })
+    assert.equal(tracker.get('shared-child').endedAt, undefined)
+    hooks.get('subagent/end')?.({ id: 'shared-child', parentSessionId: 'root', stopReason: 'missing-run' })
+    assert.equal(tracker.get('shared-child').endedAt, undefined)
+    hooks.get('subagent/end')?.({ id: 'shared-child', runId: 'run-b', parentSessionId: 'root', stopReason: 'completed-b' })
+    assert.equal(tracker.get('shared-child').runId, 'run-b')
+    assert.equal(tracker.get('shared-child').stopReason, 'completed-b')
+    assert.equal(Number.isSafeInteger(tracker.get('shared-child').endedAt), true)
+  } finally { tracker.dispose() }
 })
 
 if (failed) process.exitCode = 1

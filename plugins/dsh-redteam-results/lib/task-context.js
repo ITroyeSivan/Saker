@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { checkedKey, normalizeCheck } from './checked.js';
 import { activeMethodPackage } from './method-packages.js';
 import { taskScopeAllowsAsset } from './task-scope.js';
+import { attributeTaskContext } from './round-attribution.js';
 const required = (value, label) => {
   if (typeof value !== 'string' || !value.trim() || value.length > 2000 || /[\u0000-\u001f]/.test(value)) throw new Error(label + ' must be a bounded nonempty string');
   return value.trim();
@@ -258,6 +259,7 @@ export function saveTaskContext(store, sessionId, input) {
   }
   store.db.prepare('INSERT INTO task_context (session_id,record,updated_at) VALUES (?,?,?) ON CONFLICT(session_id) DO UPDATE SET record=excluded.record,updated_at=excluded.updated_at')
     .run(sessionId, JSON.stringify(context), new Date().toISOString());
+  attributeTaskContext(store, sessionId, context, previous);
   store.db.exec('COMMIT');
   return context;
   } catch (error) { store.db.exec('ROLLBACK'); throw error; }

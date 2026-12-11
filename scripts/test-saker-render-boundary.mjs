@@ -84,6 +84,12 @@ test('生产接线把整页构建函数放进边界内部', () => {
   assert(!source.includes('h(SakerRenderBoundary, {') || !source.includes('}, pageContent)'))
 })
 
+test('查询层更新提示进入可见页面状态，而不是只留在响应对象', () => {
+  assert(source.includes('function wbQueryNotices(states)'))
+  assert(source.includes('queryNotices.length ? h("div", { className: "saker-wb-notice", role: "status" }'))
+  assert(source.includes('queryNotices.join(" · ")'))
+})
+
 test('构建阶段异常被边界捕获并保留重试与返回', () => {
   const { tree } = mount(() => { throw new Error('SYNTHETIC_RENDER_FAILURE') })
   const rendered = text(tree)
@@ -108,6 +114,24 @@ test('重试重建当前页面且不依赖旧错误状态', () => {
   const recovered = renderNode(React.createElement(Boundary, { onRetry() {} },
     React.createElement(Content, { build() { return React.createElement('div', null, '恢复后的执行表') } })))
   assert.match(text(recovered), /恢复后的执行表/)
+})
+
+test('重试保持错误页，直到当前页查询重新走完加载周期', () => {
+  let retried = 0
+  const boundary = new Boundary({ onRetry() { retried += 1 }, retryBusy: false })
+  boundary.state = { error: new Error('STALE_QUERY_DATA'), retrying: false, sawBusy: false }
+  boundary.retry()
+  assert.equal(retried, 1)
+  assert.equal(boundary.state.retrying, true)
+  assert(boundary.state.error)
+  boundary.props = { onRetry() {}, retryBusy: true }
+  boundary.componentDidUpdate()
+  assert.equal(boundary.state.sawBusy, true)
+  assert(boundary.state.error)
+  boundary.props = { onRetry() {}, retryBusy: false }
+  boundary.componentDidUpdate()
+  assert.equal(boundary.state.error, null)
+  assert.equal(boundary.state.retrying, false)
 })
 
 test('返回动作由外层导航处理，不重放页面动作', () => {

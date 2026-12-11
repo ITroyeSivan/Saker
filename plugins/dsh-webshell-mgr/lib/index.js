@@ -300,6 +300,10 @@ function theStore() {
 	if (store === undefined) store = openStore(DB_PATH);
 	return store;
 }
+export function closeSharedStore() {
+	if (store === undefined) return;
+	try { store.close(); } finally { store = undefined; }
+}
 
 //#region 通用逻辑（路由与工具共用）
 
@@ -936,8 +940,10 @@ function registerTools(ctx) {
 		execute(args, exec) {
 			const g = modeGuard(ctx, exec);
 			if (!g.ok) return Promise.resolve({ ok: false, error: g.error });
-			return dispatch(ctx, theStore(), args.kind.startsWith("tunnel") ? args.kind : "net.action", {
-				connId: args.conn_id, kind: args.kind, port: args.port, listen: args.listen, host: args.host, any: args.any, localPort: args.listen ?? args.port
+			const kind = typeof args.kind === "string" ? args.kind.trim() : "";
+			if (!kind) return Promise.resolve({ ok: false, error: "kind required" });
+			return dispatch(ctx, theStore(), kind.startsWith("tunnel") ? kind : "net.action", {
+				connId: args.conn_id, kind, port: args.port, listen: args.listen, host: args.host, any: args.any, localPort: args.listen ?? args.port
 			}).then((r) => ({ ok: true, ...r })).catch((e) => ({ ok: false, error: e?.message ?? String(e) }));
 		}
 	}));
@@ -1257,6 +1263,7 @@ function apply(ctx, config) {
 			}
 		}
 	}), "dsh-webshell-mgr: web route");
+	ctx.effect(() => () => closeSharedStore(), "dsh-webshell-mgr: sqlite handles");
 	try {
 		ctx.inject?.(["settings", "connection", "systemPrompt"], (web) => {
 			try { registerSettingsLayer(ctx, web, config); }

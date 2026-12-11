@@ -32,6 +32,20 @@ export const DEFAULT_WORKFLOWS = Object.freeze([
     ],
   }),
   normalizeDefinition({
+    id: 'api-auth-review',
+    version: '1',
+    title: 'API 越权核查',
+    description: '先还原业务对象和身份，再用 A→A / A→B 与契约边界验证对象级权限。',
+    mode: 'pentest',
+    nodes: [
+      node('map', '还原业务与对象', '从页面、JS、保存请求和接口文档还原资源、对象 ID、租户和角色关系。保留实际请求；不能只根据路由名猜对象。', ['saker_material', 'saker_browser', 'redteam_execution'], '业务对象、接口、参数和身份清单。'),
+      node('identity', '建立身份对照', '确认两个已授权身份及其可访问对象，保存 A→A 正常基线和身份上下文。不得猜测、伪造或复用他人的真实凭据。', ['redteam_execution', 'saker_browser'], '身份 A/A 与 A/B 的正常对照请求。', 'receipt'),
+      node('contract', '核对接口契约', '比较文档、前端调用和服务端实际接受字段；标出对象级权限、批量、导出和写入边界。', ['saker_test_module', 'saker_material'], '需要验证的权限边界及候选模块。'),
+      node('verify', '最小越权验证', '只改变身份或对象中的一个变量，确认响应正文和实际对象差异；排除共享对象、空列表、软 404 和缓存。', ['redteam_execution', 'saker_test_module'], '可重复的 A→B 请求、响应正文和对象证据。', 'receipt'),
+      node('evidence', '独立复核', '用 evidence-review 核对原件、正常对照、对象归属和影响；只有 confirmed 才升级发现。', ['saker_test_module', 'project_evidence'], '确认、待补证或证伪及下一步。')
+    ],
+  }),
+  normalizeDefinition({
     id: 'code-default',
     version: '1',
     title: '研究组件安全更新',
@@ -42,6 +56,20 @@ export const DEFAULT_WORKFLOWS = Object.freeze([
       node('diff', '阅读相关修复', '围绕目标版本、发行线和功能缩小提交窗口，用 action=research_upstream 读取有限 compare 与调用上下文，关联实际入口、配置和身份；用 saker_component advisory 保存有来源的版本范围与前提。', ['saker_component', 'redteam_research', 'pwsh'], '相关修复、调用位置和可达性判断。'),
       node('reproduce', '复现与相似代码', '在受管环境准备漏洞版/修复版和正常对照；成立后有界检查相关入口，不无限扩变体。', ['semgrep_scan', 'redteam_research'], '本地复现或构建失败原因。'),
       node('target', '回到目标核对', '分别核对部署、功能和入口，用允许的方式验证；本地复现与目标影响分开记录，并用 saker_component evaluate 记录逐目标适用性。', ['saker_component', 'redteam_execution', 'project_evidence'], '目标影响结论与证据。', 'receipt'),
+    ],
+  }),
+  normalizeDefinition({
+    id: 'patch-review',
+    version: '1',
+    title: '补丁审查',
+    description: '从真实 diff、发布说明和调用上下文还原修复语义，再核对现场版本是否真正包含同一修复。',
+    mode: 'pentest',
+    nodes: [
+      node('baseline', '固定基线与差异', '固定上游仓库、提交或版本、发行线和 diff 范围；保存原始 diff、发布说明和受影响文件。提交标题只能作为线索，不能用标题代替 diff。', ['saker_material', 'saker_component', 'redteam_research'], '基线、原始 diff、发布说明和审查范围。'),
+      node('semantics', '判断安全语义', '从 diff 和调用上下文判断修复了哪个信任边界、哪些输入/对象/身份受影响，以及修复前后行为差异；没有读到的路径保留未知。', ['saker_material', 'semgrep_scan', 'redteam_research'], '修复语义、受影响入口、前置条件和未知项。'),
+      node('inclusion', '核对修复包含性', '检查修复是否覆盖所有入口、分支、变体和 backport；列出绕过、遗漏和只修部分路径的情况。', ['saker_material', 'semgrep_scan', 'redteam_execution'], '包含性矩阵：已修、未修和未知。'),
+      node('deployed', '核对现场版本', '用组件身份、部署版本、发布说明和入口证据核对现场是否包含同一修复；版本不可确认时保留 unknown，不把“已发布”当成“已部署”。', ['saker_component', 'redteam_research'], '现场版本、包含性和缺口。'),
+      node('evidence', '复核与交付', '把 diff、修复语义、包含性和现场证据分开复核；结论只能落到 confirmed、pending、contradicted 或 unknown，并附最小补证。', ['saker_test_module', 'project_evidence'], '带原始 diff 和现场证据的结论。'),
     ],
   }),
   normalizeDefinition({
@@ -110,6 +138,13 @@ export const DEFAULT_WORKFLOWS = Object.freeze([
       node('record', '记录本次结论', '把仍可复现、本次未复现或无法确认写进新版本，引用本次回执，不改写旧结论。', ['redteam_finding_update', 'project_evidence'], '带证据的新复测版本。'),
     ],
   }),
+])
+
+export const PRIMARY_WORKFLOW_IDS = Object.freeze([
+  'web-default',
+  'api-auth-review',
+  'nday-default',
+  'patch-review',
 ])
 
 export function workflowById(id) {

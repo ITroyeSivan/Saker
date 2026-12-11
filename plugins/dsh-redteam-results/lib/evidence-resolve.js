@@ -71,16 +71,27 @@ function receiptState(store, entry) {
     return {
       id: entry.id, ownerSessionId: entry.ownerSessionId,
       requestId: text(receipt.requestId), requestRevision: text(receipt.requestRevision),
-      status: receipt.status ?? null, outcome: receipt.outcome || '',
+      status: receipt.statusCode ?? null, outcome: receipt.outcome || '',
       completedAt: receipt.completedAt || '',
       current: receipt.current === true, integrityValid: receipt.integrityValid === true,
-      integrityReason: receipt.currentReason || '', readable: true,
+      statusCode: receipt.statusCode ?? null, statusState: receipt.statusState || 'unrecorded',
+      statusValue: receipt.statusValue ?? 'unrecorded', receiptCheck: receipt.receiptCheck || 'unchecked',
+      receiptCheckReason: receipt.receiptCheckReason || '',
+      requestVersionState: receipt.requestVersionState || 'unchecked',
+      requestVersionReason: receipt.requestVersionReason || '',
+      capturedBytes: receipt.capturedBytes ?? null, responseBytes: receipt.responseBytes ?? null,
+      partialResponse: receipt.partialResponse === true, previewTruncated: receipt.previewTruncated === true,
+      integrityReason: receipt.receiptCheckReason || receipt.currentReason || '', readable: true,
     }
   } catch (error) {
     return {
       id: entry.id, ownerSessionId: entry.ownerSessionId, status: null, outcome: '',
       requestId: '', requestRevision: '',
       completedAt: '', current: false, integrityValid: false,
+      statusCode: null, statusState: 'unrecorded', statusValue: 'unrecorded',
+      receiptCheck: 'unchecked', receiptCheckReason: error?.message || 'receipt unreadable',
+      requestVersionState: 'unchecked', requestVersionReason: '',
+      capturedBytes: null, responseBytes: null, partialResponse: false, previewTruncated: false,
       integrityReason: error?.message || 'receipt unreadable', readable: false,
     }
   }

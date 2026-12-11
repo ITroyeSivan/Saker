@@ -2,6 +2,7 @@
 // 未知写入时发生；同一进度重复接续达到阈值后暂停，不再反复发“继续”。
 import { taskTransaction, writeTaskPolicy } from './task-policy-record.js';
 import { readTaskPolicy, taskPolicyStatus, startTaskPolicy, hasUnreleasedWorker, setTaskActionLimits } from './task-policy.js';
+import { ensureRoundScope } from './round-attribution.js';
 import {
   activeProjectRun, readProjectRun, listProjectChecks, listProjectActions,
   readProjectCheck, transitionProjectRun, projectCheckEvidenceProblems,
@@ -79,7 +80,7 @@ export function startProjectTask(store, sessionId, input = {}) {
     const existing = activeProjectRun(store, sessionId);
     if (existing) return { ...existing, existing: true };
     const previous = readTaskPolicy(store, sessionId);
-    if (previous && previous.scenario !== 'project') throw new Error('当前会话已有其他任务；案例测试请新建会话');
+    if (previous && previous.scenario !== 'project') throw new Error('当前会话已有其他任务；按清单检查请新建会话');
     if (previous && hasUnreleasedWorker(store, sessionId)) throw new Error('先确认上一轮助手已释放');
     let defaults = {};
     if (previous) {
@@ -90,6 +91,12 @@ export function startProjectTask(store, sessionId, input = {}) {
         .map(key => [key, previous[key]]));
       defaults.budget = budget;
       if (!defaults.target) delete defaults.target;
+      const generation = Number(store.db.prepare('SELECT COUNT(*) AS n FROM task_rounds WHERE session_id=?').get(sessionId)?.n || 0) + 1;
+      ensureRoundScope(store, sessionId, {
+        policy: previous, startedAt: Number(previous.startedAt), generation,
+        state: 'archived', source: 'project-restart',
+        label: previous.primaryTarget || previous.target,
+      });
       store.db.prepare('INSERT INTO task_rounds(session_id,started_at,record) VALUES(?,?,?)')
         .run(sessionId, previous.startedAt, JSON.stringify({ ...previous, endedAt: previous.finishedAt || Date.now(), source: 'project-restart' }));
       store.db.prepare('DELETE FROM task_policy WHERE session_id=?').run(sessionId);
@@ -502,7 +509,7 @@ function continuationMessage(run, executable, checks) {
   const current = executable[0];
   const done = checks.filter(check => check.executionState === 'ended').length;
   const blocked = checks.filter(check => check.verdict === 'blocked').length;
-  return '继续案例测试：当前检查「' + current.requirement + '」'
+  return '继续按清单检查：当前检查「' + current.requirement + '」'
     + (current.sourceLocation ? '（来源：' + current.sourceLocation + '）' : '')
     + '。已结束 ' + done + ' 项，可执行 ' + executable.length + ' 项，缺条件 ' + blocked + ' 项。'
     + '程序已绑定当前项；直接完成实际读取或执行，在正常答复中说明观察和缺口。'
@@ -581,8 +588,8 @@ export function projectTurnDecision(store, sessionId) {
         + (first.sectionId && first.sectionId !== '#source' ? ' ' + first.sectionId : '')
       : '来源快照';
     const text = sourceProgress.needsRead > 0
-      ? '继续案例测试：读取来源 ' + where + '，在正常答复中说明它与当前检查的关系和缺口。程序保存实际读取事实。'
-      : '继续案例测试：仍有来源区域待核对，例如 ' + where + '。请继续实际读取并在答复中说明结论；不要为登记另调用管理工具。';
+      ? '继续按清单检查：读取来源 ' + where + '，在正常答复中说明它与当前检查的关系和缺口。程序保存实际读取事实。'
+      : '继续按清单检查：仍有来源区域待核对，例如 ' + where + '。请继续实际读取并在答复中说明结论；不要为登记另调用管理工具。';
     return {
       action: 'continue', run,
       continuation: { runId: run.runId, controlRev: run.controlRev, fingerprint, attempts, text },
@@ -610,7 +617,7 @@ export function projectTurnDecision(store, sessionId) {
       action: 'continue', run,
       continuation: {
         runId: run.runId, controlRev: run.controlRev, fingerprint, attempts,
-        text: '继续案例测试：当前检查「' + current.requirement + '」'
+        text: '继续按清单检查：当前检查「' + current.requirement + '」'
           + (current.sourceLocation ? '（来源：' + current.sourceLocation + '）' : '')
           + '。程序已绑定当前项；直接读取相关原文并完成当前检查，在正常答复中说明观察和缺口。'
           + '缺条件项写清缺口，不要阻塞独立项，也不要为登记另调用管理工具。',

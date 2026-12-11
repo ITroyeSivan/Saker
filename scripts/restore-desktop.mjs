@@ -5,13 +5,20 @@
 // `backups/desktop-pre-restore-<时间>`，所以回退本身也可以再回退。
 // 回退前会跑档案自检：配置副本必须逐字节对得上记录，数据副本必须认得出格式。
 //
-// 用法: node scripts/restore-desktop.mjs --backup "<home>/backups/desktop-...>" [--home "<.dsh>"] [--apply]
+// 用法: node scripts/restore-desktop.mjs --backup "<home>/backups/desktop-...>"
+//       [--home "<.dsh>"] [--desktop-dir "<official host>"] [--user-data-dir "<daily profile>"] [--apply]
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { inspectDesktopBackup, restoreDesktopProfile } from './lib/desktop-backup.mjs'
 import { desktopProcesses } from './lib/desktop-process.mjs'
+import {
+  inspectPhysicalDesktopShortcut,
+  readDesktopLaunchConfiguration,
+  refreshDesktopShortcut,
+} from './lib/desktop-shortcut.mjs'
+import { shouldRefreshDailyShortcut } from './lib/desktop-shortcut-policy.mjs'
 
 const argv = process.argv.slice(2)
 const value = (flag) => { const i = argv.indexOf(flag); return i < 0 ? undefined : argv[i + 1] }
@@ -23,14 +30,19 @@ for (let i = 0; i < argv.length; i++) {
 }
 
 const home = resolve(value('--home') ?? process.env.DSH_HOME ?? join(homedir(), '.dsh'))
-const workspace = resolve(value('--workspace') ?? process.cwd())
-const launchConfigPath = join(workspace, '_ref', 'tools', 'saker-desktop-launch.json')
-let launchConfig = {}
-if (existsSync(launchConfigPath)) {
-  try { launchConfig = JSON.parse(readFileSync(launchConfigPath, 'utf8').replace(/^\uFEFF/, '')) } catch { launchConfig = {} }
-}
-const desktopDirectory = value('--desktop-dir') ?? launchConfig.desktopDirectory
-const userDataDirectory = value('--user-data-dir') ?? launchConfig.userDataDirectory
+const requestedWorkspace = value('--workspace')
+let shortcutConfigPath
+try { shortcutConfigPath = inspectPhysicalDesktopShortcut().settingsPath } catch { /* Explicit paths may still be provided. */ }
+const launchConfig = readDesktopLaunchConfiguration({
+  home,
+  workspace: requestedWorkspace ?? process.cwd(),
+  shortcutConfigPath,
+}).config
+const workspace = resolve(requestedWorkspace ?? launchConfig.workspace ?? process.cwd())
+const desktopSetting = value('--desktop-dir') ?? launchConfig.desktopDirectory
+const desktopDirectory = desktopSetting ? resolve(desktopSetting) : undefined
+const userDataSetting = value('--user-data-dir') ?? launchConfig.userDataDirectory
+const userDataDirectory = userDataSetting ? resolve(userDataSetting) : undefined
 let backup = value('--backup')
 if (!backup) {
   // 不写备份目录时，列出这台机器上最近的一次，避免让人去翻目录名。
@@ -61,6 +73,7 @@ const productBundles = bundles.filter((name) => name.startsWith('@dsh-external/'
 console.log(`匹配构建：${Object.keys(plan.plan.rebuild.dependencies).length} 个依赖；已启用 ${productBundles.length} 个 Saker 包`
   + (bundles.length > productBundles.length ? `（另有 ${bundles.length - productBundles.length} 个宿主 bundle）` : ''))
 const profileDir = plan.plan.profile
+const restoredProfileName = inspection.record.profileName ?? 'desktop'
 const localBuildProblems = []
 for (const [name, spec] of Object.entries(plan.plan.rebuild.dependencies)) {
   if (!name.startsWith('@dsh-external/') && name !== 'dsh-saker') continue
@@ -85,6 +98,11 @@ if (localBuildProblems.length) {
   console.error('回退构建不完整，已拒绝写入；原配置、数据和当前构建未改变。')
   process.exit(1)
 }
+const shortcutPolicy = shouldRefreshDailyShortcut({ home })
+if (restoredProfileName === 'desktop' && shortcutPolicy.refresh && !desktopDirectory) {
+  console.error(`日常回退必须同时刷新桌面入口；请用 --desktop-dir 指定回退后匹配的官方宿主（当前日常 DSH_HOME：${shortcutPolicy.home}）。`)
+  process.exit(1)
+}
 
 // 应用还在跑的时候盖配置会被它重新写回去，所以这里直接拒绝。
 // 0.2.1 使用随机端口，不能再靠固定端口；按可执行文件 + 日常 userData 归属判断。
@@ -104,4 +122,12 @@ if (!desktopDirectory && !userDataDirectory) {
 const result = restoreDesktopProfile({ home, directory: backup, apply: true })
 console.log(`已回退配置${result.plan.data.length ? `与 ${result.plan.data.length} 处数据` : ''}。`)
 console.log(`回退前的配置已存到：${result.safety}`)
+if (restoredProfileName !== 'desktop') {
+  console.log(`Daily Desktop shortcut preserved while restoring the ${restoredProfileName} profile.`)
+} else if (!shortcutPolicy.refresh) {
+  console.log(`Daily shortcut left unchanged: restored ${shortcutPolicy.home}, not the daily home ${shortcutPolicy.dailyHome}.`)
+} else {
+  const shortcut = refreshDesktopShortcut({ desktopDirectory, userDataDirectory, workspace, home })
+  console.log(`Desktop shortcut refreshed: ${shortcut.shortcut}`)
+}
 console.log('重新打开 Desktop 前，请用备份记录里的依赖版本装回匹配构建。')

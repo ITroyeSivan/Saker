@@ -31,7 +31,13 @@ export function createSubagentRunTracker(ctx) {
   const end = info => {
     if (!info?.id) return;
     const current = byChild.get(String(info.id));
-    if (current) byChild.set(String(info.id), { ...current, endedAt: Date.now(), stopReason: info.stopReason || '' });
+    if (!current || current.endedAt) return;
+    // A late end for an earlier run must not close the run that replaced it.
+    // Without a run identity there is no evidence that this end belongs to the
+    // current child record, so keep the record active and unknown.
+    if (!info.runId || !current.runId || String(info.runId) !== current.runId) return;
+    if (info.parentSessionId && current.parentSessionId && String(info.parentSessionId) !== current.parentSessionId) return;
+    byChild.set(String(info.id), { ...current, endedAt: Date.now(), stopReason: info.stopReason || '' });
   };
   const offStart = ctx?.on?.('subagent/start', start);
   const offEnd = ctx?.on?.('subagent/end', end);
@@ -96,8 +102,29 @@ export async function startHostActivation(runtime, spec) {
  */
 export async function releaseHostChild(runtime, { activation, childId, parent, timeoutMs = 2500 } = {}) {
   if (!childId) throw new Error('childId is required for release');
-  const live = () => runtime.agents?.get?.(childId);
-  if (!live() && !activation) return { released: true, via: 'already-settled' };
+  const live = () => {
+    if (!runtime.agents || typeof runtime.agents.get !== 'function')
+      throw new Error('native child registry is unavailable; release is unconfirmed');
+    try {
+      return runtime.agents.get(childId);
+    } catch (error) {
+      throw new Error(`native child registry lookup failed; release is unconfirmed: ${error?.message || error}`);
+    }
+  };
+  let current;
+  try {
+    current = live();
+  } catch (error) {
+    // A handle still lets us stop the child, but without the registry its
+    // departure cannot be confirmed and must not be reported as released.
+    if (!activation) throw error;
+    if (activation.dispose) await activation.dispose();
+    else if (runtime.shape === 'rc1' && typeof runtime.subagents.drainChildren === 'function') {
+      await runtime.subagents.drainChildren(parent, [childId]);
+    }
+    throw error;
+  }
+  if (!current && !activation) return { released: true, via: 'already-settled' };
   if (activation?.dispose) {
     await activation.dispose();
   } else if (runtime.shape === 'rc1' && typeof runtime.subagents.drainChildren === 'function') {

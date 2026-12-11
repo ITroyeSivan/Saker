@@ -12,6 +12,7 @@ export interface StudioCardState {
     errors: DraftError[];
 }
 export interface StudioCardActions {
+    savedIds(): ReadonlySet<string>;
     addServer(): string;
     updateServerDraft(next: ServerDraft): void;
     removeServer(id: string): void;
@@ -42,6 +43,7 @@ export declare class StudioController {
     constructor(scope: SettingsScope);
     getStore(): WritableStore<StudioCardState>;
     private currentDraft;
+    savedIds(): ReadonlySet<string>;
     private projection;
     private publish;
     /** Adds a blank row and returns its id (the page expands only these). */

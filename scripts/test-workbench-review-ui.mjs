@@ -24,10 +24,12 @@ await test('概览页使用 review.summary，且只在任务概览启用', () =>
 await test('复核摘要条目使用动词入口打开已有详情或查询 command.status', () => {
   assert(source.includes('function openReviewItem(item)'))
   assert(source.includes('kind: "command.status"'))
+  assert(source.includes('var commandContext = item.context ||'))
+  assert(source.includes('sessionId: item.sessionId || item.rootId || rootId'))
   assert(source.includes('"查看操作记录"'))
   assert(source.includes('"查看回执"'))
   assert(source.includes('item.evidenceHint || "看依据"'))
-  assert(source.includes('setDetailTab("evidence")'))
+  assert(source.includes('pushRef({ kind: "finding", id: item.id, rootId: item.rootId || rootId, summary: item.title || item.id }, "evidence")'))
 })
 
 await test('发现详情接入 finding.evidence-review.save 和复核历史', () => {
@@ -45,7 +47,7 @@ await test('发现详情接入 finding.evidence-review.save 和复核历史', ()
 await test('执行记录默认保留原列表，并可切到 usage.round', () => {
   assert(source.includes('useStatе("records")') === false, 'do not use a Cyrillic-lookalike identifier')
   assert(source.includes('useState("records")'))
-  assert(source.includes('useWorkbenchQuery("usage.round", { rootId: rootId }'))
+  assert(source.includes('useWorkbenchQuery("usage.round", { rootId: rootId, roundId: taskRoundId }'))
   assert(source.includes('executionView === "usage"'))
   assert(source.includes('"模型用量"'))
   assert(source.includes('"执行记录"'))

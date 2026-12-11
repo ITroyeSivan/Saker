@@ -1,66 +1,161 @@
+<div align="center">
+
 # Saker
 
-**DeepSeek Harness Desktop 的个人安全审查工作台。** 在 dsh 会话中整理材料和问题，在 Saker 工作台里核对原件、记录判断、查看覆盖与用量，再预览交付报告。聊天上下文、原始记录和审查结论都能回到同一个任务。
+**DeepSeek Harness Desktop 的安全测试工作台**
 
-[日常工作流](#一次审查怎么做) · [设计思路](#设计思路) · [使用环境](#使用环境) · [0.9.41 更新说明](docs/release-v0.9.41.md)
+![Version](https://img.shields.io/badge/version-0.9.90-6D5DF6)
+![Host](https://img.shields.io/badge/dsh%20Desktop-0.2.2--rc.5-2563EB)
+![Platform](https://img.shields.io/badge/platform-Windows-111827)
+![License](https://img.shields.io/badge/license-MIT-0F766E)
 
-![Saker 0.9.41 的空白会话，原生输入框上方保留一条快捷栏](docs/media/main-session.png)
+</div>
 
-*新会话从原生输入框开始。测试流程、模块、指令模板和附件在同一条快捷栏中。*
+[![Saker 总览](docs/media/overview-20261210.png)](docs/media/overview-20261210.png)
+
+Saker 是 DeepSeek Harness Desktop 的插件，用来做 Web 安全测试。它把一轮测试的目标、方法、模块、角色、请求、发现和资产关系留在任务里；会话结束、上下文压缩或换人接手后，这些记录仍按当时的版本打开。
+
+会话、模型、权限、工作区和 MCP 由 dsh 管理。新会话选择 Saker 后填写目标即可开始；选择通用对话则只使用 dsh 原生能力，不加载 Saker 方法。
 
 ## 为什么做 Saker
 
-安全审查经常跨越几次会话。昨天看到的异常，今天需要重新核对它来自哪份材料、对应哪个版本、还有哪些条件没确认。Saker 把这部分工作留在桌面端，下一次打开任务时仍能沿原来的记录继续复核。
+安全测试做到后面，真正麻烦的是几天后还能不能解释清楚：
 
-| 你已有的材料 | 可以从哪里开始 | 最后留下什么 |
-| --- | --- | --- |
-| 一份代码、一段已保存的请求或日志 | 在 dsh 会话中附上材料，说明希望核对的问题 | 原始材料、来源与版本，以及待复核的判断 |
-| 一份环境说明和检查表 | 导入 Word、Excel 或文本，用原要求组织检查项 | 逐项结果、缺少的前置条件、相关记录 |
-| 一条还没确认的发现 | 在“发现与证据”打开详情，按引用查看原件和历史 | 人工复核说明、更正记录、可预览的交付报告 |
+- 当时用的是哪个方法，选了哪些模块？
+- 这条发现对应哪份请求、哪个身份、哪个版本？
+- 哪些接口已经测过，哪些还没测，哪些被什么条件挡住？
+- 人有没有复核过，哪次判断被推翻？
 
-## 一次审查怎么做
+聊天记录会丢失，临时文件会散落在不同目录，模型的上下文也会被压缩。Saker 把这些东西写进任务，对话关掉后仍能按版本打开。
 
-### 1. 在 dsh 里建立上下文
+## Saker 怎么做
 
-直接在空白会话描述问题，也可以先添加源码、已有报文或项目文档。指令模板可以选用、编辑和另存，内容进入原生输入框后由你发送。任务设置里可以检查本次范围、身份引用、资料开关和运行上限。
+### 发现回到原件
 
-![使用虚构项目说明演示本地检查资料的导入面板](docs/media/project-documents.png)
+攻击图把材料、请求、回执、检查、发现和复核按引用关系连起来。点一个发现，可以一路打开它引用的请求、响应和检查；返回时节点、缩放和视野不变。历史轮只读当时的材料、请求和发现，不用当前轮的数据顶替。
 
-*导入时保留原要求和材料来源。缺少账号、环境或其他条件的检查项可以单独记录原因。*
+没有原件、没有独立复现的结论只进待核对队列，不会自动变成“已验证”。
 
-### 2. 从发现追到证据，从覆盖图找到缺口
+[![攻击图](docs/media/attack-graph-20261210.png)](docs/media/attack-graph-20261210.png)
 
-dsh 侧栏的 **Saker** 打开工作台。概览显示当前任务和待办。任务内可切换概览、执行记录、测试路径、发现、资产与文件；“隔天复核摘要”提供待核结论和原件入口。
+### 资产图看的是缺口
 
-- **测试路径**用实际保存的引用连接发现、原始记录和已有关联的回执，支持搜索和聚焦。
-- **资产覆盖**按资产与接口查看已测、未测和受阻。缺少已知分母时，界面保留原始计数。
-- **原件详情**显示归属和版本。历史请求可按保存时的版本打开，材料变动、失效和缺件有各自的状态提示。打开已保存原件是只读操作。
+资产图把主机、服务、接口和检查放在同一张图里，已测、未测和受阻分开标记。它不把“资产数量”当覆盖，也不在没有已知分母时给出覆盖率。
 
-![Saker 工作台的资产覆盖视图，节点为合成样例，已知分母显示为零](docs/media/workbench-coverage.png)
+从接口节点可以打开对应的请求和回执；从回执可以回到原节点。图和表使用同一份执行记录，不维护两套结论。
 
-*资产覆盖页使用演示数据。它回答“检查了哪些入口”，测试路径回答“这条发现引用了什么”。*
+[![资产图](docs/media/asset-graph-20261210.png)](docs/media/asset-graph-20261210.png)
 
-### 3. 复核、对账，再交付
+### 角色按障碍定义
 
-在发现详情的 **验证记录** 中，依据原件写下“依据足以支持”“依据不足”或“更正先前判断”。已有判断可回看，原件变化时界面会标出当前依据已失效。报告先预览再下载，记录变化后需要刷新预览；常见凭据字段在导出中会脱敏。
+角色按当前障碍定义，职责、目标、工具范围和交付要求都可以改。角色有版本、实例、工作项、消息、停止和释放状态；根任务管范围、并发、预算和回收。
 
-**执行记录 → 模型用量**可以逐轮查看已观察到的传输、已结算用量、缓存和未知项。任务额度和实际可观察用量各有口径。审查中值得复用的内容可整理成知识草稿，确认来源和适用条件后由用户保存。
+需要并行处理不同障碍时才创建角色，不需要时主代理自己完成。
 
-## 设计思路
+### 方法管流程，模块管测试
 
-- **宿主提供会话，Saker 管理审查记录。** 以 dsh 的原生会话、模型设置、工作区和工具连接为入口。Saker 补上项目要求、证据归属、回执、复核和报告，把日常对话区与需要集中查看的记录分开。 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-- **借鉴 ARTEX 的信息分层。** 任务、执行、发现和资产是几种不同的阅读问题。Saker 把测试路径与覆盖分成两个视图，两者都能沿已保存的记录回到详情。 [ARTEX](https://github.com/ITroyeSivan/ARTEX)
-- **借鉴 sapper-v2 复盘里的交接与记忆。** Saker 把可复核的历史落实为原件引用、版本、归属和人工判断。早期假设可以更正，后续读者可以查到更正前的依据。 [SapperLens 对 sapper-v2 的独立复盘](https://github.com/inwpu/SapperLens/blob/eebd7ce31c5d6620f1e760b80de774484568c94b/README.md)
-- **把控制和计量留在程序里。** 范围、权限、停止及限额由宿主与插件检查。检查历史记录、切换证据和预览报告是只读操作，用量未知时保留未知状态。
+「Web 安全测试」方法规定一次测试怎么推进：授权与目标、信息收集、JS/API 分析、攻击面、最小验证、证据复核和停止条件。
 
-## 使用环境
+模块给出具体测试合同：输入、前置能力、正常对照、测试矩阵、证据、误报排除和完成条件。方法不写 payload，模块不重复流程。两者都有版本，旧引用按 ID 和版本回读。
 
-当前文档对应 **Saker 0.9.41**。可见验收范围为 Windows 上的官方 **dsh Desktop 0.2.2-rc.1**。安装维护脚本使用 **Node.js 24.9+**。正式 profile 的插件包存放在自身的持久目录，原有会话、模型设置、个人模板和 MCP 配置由宿主继续使用。 [官方 Desktop 版本](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.1)
+当前目录有 54 个模块，按当前事实选择，不一次加载全部正文。
 
-Saker 面向自有或明确授权的安全审查。反馈时请提供版本、操作步骤和已脱敏的截图或日志。 [使用边界](docs/boundaries.md) · [问题反馈](https://github.com/ITroyeSivan/Saker/issues) · [MIT 许可证](LICENSE) · [第三方说明](THIRD_PARTY_NOTICES.md)
+## 知识库
 
-## 参考与致谢
+知识库保存个人笔记、导入文档和只读内置资料。模型按需查询，引用保留来源、修订、日期和适用条件。
 
-- [ARTEX](https://github.com/ITroyeSivan/ARTEX)：借鉴任务、执行、发现和资产的信息分层，以及测试路径与覆盖分开的阅读方式。
-- [sapper-v2](https://github.com/N1nEmAn/sapper-v2)：借鉴复盘中的交接、记忆与可追溯判断；可结合 [SapperLens 的独立复盘](https://github.com/inwpu/SapperLens/blob/eebd7ce31c5d6620f1e760b80de774484568c94b/README.md) 阅读。
-- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)：提供原生会话、模型、工作区与桌面插件基础。
+命中公告、复核记录或内置资料，只说明存在相关材料；漏洞是否成立仍要看当前轮的原件和复现。知识与证据分开保存。
+
+## 一次任务怎么走
+
+1. 新建会话，选择 **Web 安全测试**，填写目标、授权范围、已有材料和要确认的问题。
+2. 模型读取当前事实，选择方法和模块；请求、响应和工具结果写入当前轮次。
+3. 在工作台查看执行记录、测试路径、发现和资产覆盖。
+4. 发现引用原件；没有原件或没有独立复现的结论进入待核对队列。
+5. 人工复核后预览报告，再导出。
+
+需要普通对话时选择 **通用对话**。该模式不注入 Saker 方法，也不会自动创建测试任务。
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/work-mode-20261210.png" alt="工作方式菜单"></td>
+    <td width="50%"><img src="docs/media/prompt-sheet-20261210.png" alt="提示词模板浮层"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Web 安全测试 / 通用对话</sub></td>
+    <td align="center"><sub>提示词模板在输入框上方打开</sub></td>
+  </tr>
+</table>
+
+## 安装
+
+当前版本 **0.9.90**。
+
+需要 Windows、官方 DeepSeek Harness Desktop **0.2.2-rc.5** 和 Node.js **24.9+**。
+
+1. 下载并解压 `Saker-0.9.90-desktop.zip`。
+2. 打开一次官方 Desktop，完成模型配置，然后完全退出。
+3. 在解压目录执行：
+
+```powershell
+node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek Harness" --check
+node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek Harness"
+```
+
+安装完成后，从桌面快捷方式 **Saker (dsh Desktop)** 启动。
+
+完整安装、升级和回退说明见 [docs/getting-started.md](docs/getting-started.md)。
+
+## 工具与权限
+
+Saker 沿用 dsh 的工具权限和 MCP 接入方式。MCP 工具默认走代理入口：
+
+```text
+mcp_search → 查找 server / tool / 参数
+mcp_call   → 调用选中的工具
+```
+
+目标请求、浏览器、扫描器和 MCP 动作受任务范围、网络开关、只读模式和额度限制；base64、URL 编码等不访问目标的工具单独放行。
+
+`0.9.90` 的发布包中，模型实际收到 40 个工具；MCP 目录共 187 项，可按需检索和调用。
+
+## 边界
+
+Saker 只用于自有系统、靶场或获得明确授权的安全测试。
+
+任务范围、速率、只读和停止条件应在开始前设置。没有证据的发现进入待核对队列；未测、受阻和未知项保留在结果中，不会自动标记为已完成。
+
+相关文档：[使用边界](docs/boundaries.md) · [安全模型](docs/host-capabilities.md)
+
+## 开发
+
+```powershell
+pnpm install
+node scripts/build-client.mjs
+node scripts/run-all-tests.mjs
+```
+
+发布包构建：
+
+```powershell
+node scripts/pack-all.mjs
+node scripts/pack-desktop-release.mjs
+```
+
+目录说明：[架构](docs/architecture.md) · [开发说明](docs/development.md)
+
+## 版本
+
+更新日志：[0.9.90](docs/release-v0.9.90.md)
+
+问题反馈：[GitHub Issues](https://github.com/ITroyeSivan/Saker/issues)
+
+## 参考
+
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)：宿主、会话、模型和插件运行时。
+- [ARTEX](https://github.com/ITroyeSivan/ARTEX)：任务、执行、发现和资产的信息组织参考。
+- [sapper-v2](https://github.com/N1nEmAn/sapper-v2) / [SapperLens](https://github.com/inwpu/SapperLens/blob/eebd7ce31c5d6620f1e760b80de774484568c94b/README.md)：复盘、交接和可追溯判断的参考。
+
+## License
+
+[MIT](LICENSE)

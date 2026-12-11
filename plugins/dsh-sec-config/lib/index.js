@@ -249,6 +249,25 @@ const SEC_MANAGED_IDS = {
   burp: 'srv-sec-burp',
   yakit: 'srv-sec-yakit',
 }
+const SEC_MANAGED_ID_SET = new Set(Object.values(SEC_MANAGED_IDS))
+
+/**
+ * Update only fields owned by the bridge. Operator-edited fields (enabled,
+ * headers, timeout, exposure, promoted tools) stay exactly as the user left
+ * them. `_missingProxy` is a build-time hint and never enters settings.
+ */
+function mergeManagedServer(existing, entry) {
+  const { _missingProxy: _drop, ...managed } = entry || {}
+  return {
+    ...(existing || {}),
+    id: managed.id,
+    name: managed.name,
+    transport: managed.transport,
+    command: managed.command,
+    argsLine: managed.argsLine,
+    url: managed.url,
+  }
+}
 
 const toolShape = {}
 for (const key of TOOL_KEYS) toolShape[key] = z.string().default('')
@@ -1265,7 +1284,44 @@ function createModelProxyController(logger) {
   }
 }
 
-async function syncMcpServers(settings, services) {
+function readMcpStudioSettingsStrict(settings) {
+  if (!settings) throw new Error('settings service unavailable')
+  if (typeof settings.describe === 'function') {
+    let rows
+    try {
+      rows = settings.describe()
+    } catch (error) {
+      throw new Error(`mcp-studio settings read failed: ${error && error.message ? error.message : String(error)}`)
+    }
+    const row = Array.isArray(rows) ? rows.find(candidate => candidate?.ns === MCP_STUDIO_NAMESPACE) : null
+    if (!row) throw new Error(`mcp-studio namespace not registered yet: ${MCP_STUDIO_NAMESPACE}`)
+    const revision = Number(row.revision)
+    if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('mcp-studio settings revision unavailable')
+    const value = row.value === undefined || row.value === null ? {} : row.value
+    if (typeof value !== 'object' || Array.isArray(value)) throw new Error('mcp-studio settings value is invalid')
+    return { value, revision }
+  }
+  if (typeof settings.get === 'function') {
+    let value
+    try {
+      value = settings.get(MCP_STUDIO_NAMESPACE)
+    } catch (error) {
+      throw new Error(`mcp-studio settings read failed: ${error && error.message ? error.message : String(error)}`)
+    }
+    if (value === undefined) throw new Error(`mcp-studio namespace not registered yet: ${MCP_STUDIO_NAMESPACE}`)
+    if (value === null) value = {}
+    if (typeof value !== 'object' || Array.isArray(value)) throw new Error('mcp-studio settings value is invalid')
+    return { value, revision: undefined }
+  }
+  throw new Error('settings service exposes neither describe() nor get()')
+}
+
+function isMcpRevisionConflict(error) {
+  const message = error && typeof error.message === 'string' ? error.message : String(error || '')
+  return /revision|conflict|changed|stale|concurrent/i.test(message)
+}
+
+export async function syncMcpServers(settings, services) {
   const wanted = new Map()
   const missingProxy = []
   const section = { services: services || {} }
@@ -1278,41 +1334,85 @@ async function syncMcpServers(settings, services) {
       }
     }
   }
-  let current
-  try {
-    current = readSettingsSection(settings, MCP_STUDIO_NAMESPACE)
-  } catch (err) {
-    throw new Error(`mcp-studio namespace not registered yet: ${err && err.message ? err.message : String(err)}`)
-  }
-  const list = current && Array.isArray(current.servers) ? current.servers : []
-  const consumed = new Set()
-  const merged = []
-  for (const srv of list) {
-    if (!srv || typeof srv !== 'object') continue
-    if (srv.name === 'burp' || srv.name === 'yakit') {
-      consumed.add(srv.name)
-      const entry = wanted.get(srv.name)
-      if (entry) {
-        // Preserve any operator-edited fields we don't manage (e.g. custom headers)
-        const { _missingProxy: _drop, ...cleanEntry } = entry
-        merged.push(cleanEntry)
+  const merge = (list) => {
+    const byId = new Map()
+    const byName = new Map()
+    for (const srv of list) {
+      if (!srv || typeof srv !== 'object') continue
+      if (typeof srv.id === 'string' && srv.id) byId.set(srv.id, srv)
+      if (typeof srv.name === 'string' && srv.name) {
+        if (!byName.has(srv.name)) byName.set(srv.name, [])
+        byName.get(srv.name).push(srv)
       }
-      // else: services cleared the URL → drop the managed server row
-    } else {
+    }
+    const conflicts = []
+    const consumed = new Set()
+    const merged = []
+    for (const srv of list) {
+      if (!srv || typeof srv !== 'object') continue
+      const managedName = Object.keys(SEC_MANAGED_IDS).find(name => SEC_MANAGED_IDS[name] === srv.id)
+      if (managedName) {
+        const entry = wanted.get(managedName)
+        if (entry) {
+          const manualSame = (byName.get(managedName) || []).find(item => item.id !== srv.id)
+          if (manualSame) {
+            conflicts.push({ name: managedName, existingId: String(manualSame.id || ''), managedId: SEC_MANAGED_IDS[managedName] })
+            merged.push(srv)
+          } else {
+            merged.push(mergeManagedServer(srv, entry))
+            consumed.add(managedName)
+          }
+        }
+        // A cleared service URL removes only the bridge-owned row.
+        continue
+      }
+      if (srv.name === 'burp' || srv.name === 'yakit') {
+        // A same-name row without the bridge-owned id belongs to the operator.
+        // Never rename, replace, enable, or delete it.
+        const entry = wanted.get(srv.name)
+        if (entry) conflicts.push({ name: srv.name, existingId: String(srv.id || ''), managedId: SEC_MANAGED_IDS[srv.name] })
+      }
       merged.push(srv)
     }
-  }
-  for (const [name, entry] of wanted) {
-    if (!consumed.has(name)) {
+    for (const [name, entry] of wanted) {
+      if (consumed.has(name)) continue
+      const sameName = byName.get(name) || []
+      if (sameName.length) {
+        // The operator's same-name row is kept above; report the conflict and
+        // do not create a duplicate managed row.
+        if (!conflicts.some(item => item.name === name)) {
+          conflicts.push({ name, existingId: String(sameName[0]?.id || ''), managedId: SEC_MANAGED_IDS[name] })
+        }
+        continue
+      }
       const { _missingProxy: _drop, ...cleanEntry } = entry
       merged.push(cleanEntry)
     }
+    merged.sort((a, b) => String(a.name).localeCompare(String(b.name)))
+    return { merged, conflicts }
   }
-  merged.sort((a, b) => String(a.name).localeCompare(String(b.name)))
-  await settings.update(MCP_STUDIO_NAMESPACE, { servers: merged })
+  if (typeof settings.mutate !== 'function') throw new Error('settings.mutate unavailable; cannot merge MCP servers safely')
+  let merged = []
+  let conflicts = []
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const current = readMcpStudioSettingsStrict(settings)
+    const list = Array.isArray(current.value.servers) ? current.value.servers : []
+    const result = merge(list)
+    merged = result.merged
+    conflicts = result.conflicts
+    merged.sort((a, b) => String(a.name).localeCompare(String(b.name)))
+    try {
+      await mutateSettingsWithLockRecovery(settings, MCP_STUDIO_NAMESPACE,
+        [{ op: 'set', path: ['servers'], value: merged }], current.revision)
+      break
+    } catch (error) {
+      if (!isMcpRevisionConflict(error) || attempt === 2) throw error
+    }
+  }
   return {
     synced: Array.from(wanted.keys()),
     missingProxy,
+    conflicts,
     servers: merged,
   }
 }

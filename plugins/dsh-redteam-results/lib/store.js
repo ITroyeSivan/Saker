@@ -14,7 +14,9 @@ import { METHOD_PACKAGE_SCHEMA } from './method-packages.js';
 import { METHOD_CLASSIFICATION_SCHEMA } from './method-classification.js';
 import { RESEARCH_SCHEMA } from './research.js';
 import { EXECUTION_RECEIPT_SCHEMA } from './execution-receipts.js';
+import { migrateExecutionReceiptIndex } from './execution-receipt-index.js';
 import { FINDING_EVIDENCE_REVIEW_SCHEMA } from './finding-evidence-reviews.js';
+import { FINDING_NOTES_SCHEMA } from './finding-notes.js';
 import { attachDeliveryEvidence } from './delivery-evidence.js';
 import { EFFECT_VERIFICATION_SCHEMA } from './effect-verifications.js';
 import { EFFECT_JOB_SCHEMA } from './effect-jobs.js';
@@ -34,6 +36,12 @@ import { INTERACTION_RECORD_SCHEMA } from './server-side-access.js';
 import { BROWSER_RECEIPT_SCHEMA } from './browser-execution.js';
 import { ROLE_ORCHESTRATION_SCHEMA } from './role-orchestration.js';
 import { WORKBENCH_SCHEMA } from './workbench-schema.js';
+import { ANALYSIS_METHOD_SCHEMA } from './analysis-methods.js';
+import { resumePendingPurgeFiles } from './purge-files.js';
+import {
+	backfillRoundAttributions, backfillRoundObjectIndexes, installRoundAttributionTriggers,
+	repairRoundScopeAssociations,
+} from './round-attribution.js';
 
 const SEVERITIES = ["critical", "high", "medium", "low"];
 const STATUSES = ["pending", "code-reviewed", "suspect", "verified", "false-positive", "fixed"];
@@ -91,6 +99,7 @@ ${METHOD_CLASSIFICATION_SCHEMA}
 ${RESEARCH_SCHEMA}
 ${EXECUTION_RECEIPT_SCHEMA}
 ${FINDING_EVIDENCE_REVIEW_SCHEMA}
+${FINDING_NOTES_SCHEMA}
 ${EFFECT_VERIFICATION_SCHEMA}
 ${EFFECT_JOB_SCHEMA}
 ${SITE_WORKER_SCHEMA}
@@ -111,6 +120,7 @@ ${INTERACTION_RECORD_SCHEMA}
 ${BROWSER_RECEIPT_SCHEMA}
 ${ROLE_ORCHESTRATION_SCHEMA}
 ${WORKBENCH_SCHEMA}
+${ANALYSIS_METHOD_SCHEMA}
 CREATE TABLE IF NOT EXISTS task_rounds (
  session_id TEXT NOT NULL, started_at INTEGER NOT NULL, record TEXT NOT NULL,
  PRIMARY KEY(session_id,started_at)
@@ -346,7 +356,7 @@ const MIGRATION_COLUMNS = [
 ];
 
 /** 库结构版本。写入 `PRAGMA user_version`，供后续迁移按版本排序与回退。 */
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 12;
 
 /**
  * 库比本构建新时的拒绝错误。
@@ -469,6 +479,8 @@ export function openStore(dbPath) {
 		throw new SchemaTooNewError(dbPath, storedVersion, SCHEMA_VERSION);
 	}
 	db.exec(schema());
+	const receiptIndexMigration = migrateExecutionReceiptIndex(db);
+	applyColumnMigration(db, 'prompt_user_templates', 'archived', 'INTEGER NOT NULL DEFAULT 0');
 	// Existing work leases predate owner liveness tracking. An expired lease
 	// with an unknown owner must not be silently taken over by a second worker.
 	applyColumnMigration(db, 'work_leases', 'owner_pid', 'INTEGER NOT NULL DEFAULT 0');
@@ -496,19 +508,32 @@ export function openStore(dbPath) {
 	}
 	applyColumnMigration(db, 'task_policy', 'parent_session');
 	applyColumnMigration(db, 'task_policy', 'task_kind');
+	applyColumnMigration(db, 'saker_round_scopes', 'binding_source');
+	applyColumnMigration(db, 'saker_round_scopes', 'label_source');
+	applyColumnMigration(db, 'saker_round_scopes', 'binding_revision', 'INTEGER NOT NULL DEFAULT 0');
+	applyColumnMigration(db, 'saker_round_scopes', 'label_revision', 'INTEGER NOT NULL DEFAULT 0');
+	applyColumnMigration(db, 'saker_round_scopes', 'binding_command_id');
+	applyColumnMigration(db, 'saker_round_scopes', 'label_command_id');
+	applyColumnMigration(db, 'saker_round_scopes', 'snapshot_revision');
+	applyColumnMigration(db, 'saker_round_objects', 'sort_at');
+	applyColumnMigration(db, 'saker_round_objects', 'display_status');
+	applyColumnMigration(db, 'saker_round_objects', 'display_mode');
+	applyColumnMigration(db, 'saker_round_objects', 'display_severity');
+	applyColumnMigration(db, 'saker_round_objects', 'search_text');
+	applyColumnMigration(db, 'saker_round_objects', 'primary_text');
 	applyColumnMigration(db, 'knowledge_curations', 'intent_key');
 	applyColumnMigration(db, 'knowledge_curations', 'retry_of');
 	db.exec("UPDATE task_policy SET parent_session=COALESCE(json_extract(record,'$.parentSession'),''), task_kind=CASE WHEN json_extract(record,'$.purposeTask')=1 THEN 'purpose' ELSE '' END WHERE json_valid(record) AND parent_session=''");
 	db.exec('CREATE INDEX IF NOT EXISTS idx_task_policy_parent ON task_policy(parent_session,task_kind)');
 	const migration = { added: 0, existing: 0 };
 	for (const col of MIGRATION_COLUMNS) migration[applyColumnMigration(db, 'findings', col)] += 1;
-	if (storedVersion !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 	// 旧库升级：counters 从既有 findings 初始化（INSERT OR IGNORE——已有计数不回退）
 	db.exec("INSERT OR IGNORE INTO counters (session_id, mode, last_seq) SELECT session_id, mode, MAX(seq) FROM findings GROUP BY session_id, mode");
-	return {
+	const store = {
 	dbPath,
 	schemaVersion: SCHEMA_VERSION,
 	migration,
+	receiptIndexMigration,
 	db,
 	insert: db.prepare(`INSERT INTO findings (${COLS}) VALUES (${"?,".repeat(N_COLS - 1)}?)`),
 	get: db.prepare(`SELECT ${COLS} FROM findings WHERE session_id = ? AND id = ?`),
@@ -526,6 +551,39 @@ export function openStore(dbPath) {
 	metaSet: db.prepare("INSERT INTO session_meta (session_id, target_label, version, scope, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET target_label=excluded.target_label, version=excluded.version, scope=excluded.scope, updated_at=excluded.updated_at"),
 	close: () => { try { db.close(); } catch { /* 已关闭 */ } }
 	};
+	if (storedVersion < SCHEMA_VERSION) {
+		db.exec('BEGIN IMMEDIATE');
+		try {
+			installRoundAttributionTriggers(store);
+			backfillRoundAttributions(store);
+			backfillRoundObjectIndexes(store);
+			repairRoundScopeAssociations(store);
+			const scopeCount = Number(db.prepare('SELECT COUNT(*) AS n FROM saker_round_scopes').get()?.n || 0);
+			const objectCount = Number(db.prepare('SELECT COUNT(*) AS n FROM saker_round_objects').get()?.n || 0);
+			db.prepare(`INSERT INTO saker_schema_migrations(
+				migration_id,from_version,to_version,revision,applied_at,details
+			) VALUES(?,?,?,?,?,?) ON CONFLICT(migration_id) DO UPDATE SET
+				from_version=excluded.from_version,to_version=excluded.to_version,
+				revision=excluded.revision,applied_at=excluded.applied_at,details=excluded.details`).run(
+				'round_scope_repair_v1', storedVersion, SCHEMA_VERSION,
+				'round-scope-repair-v1', new Date().toISOString(),
+				JSON.stringify({ scopeCount, objectCount }),
+			);
+			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+			db.exec('COMMIT');
+		}
+		catch (error) {
+			try { db.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+			store.roundAttributionError = String(error?.message || error);
+			try { db.close(); } catch { /* migration failed before the handle could be returned */ }
+			throw error;
+		}
+	}
+	// Permanent-purge receipts survive restarts. Retry managed-file recycling
+	// after the database is fully open; a locked file stays queued for the next
+	// launch or an explicit retry from the data-management page.
+	try { resumePendingPurgeFiles(store); } catch { /* the receipt stays pending */ }
+	return store;
 	}
 
 const nowIso = () => new Date().toISOString();

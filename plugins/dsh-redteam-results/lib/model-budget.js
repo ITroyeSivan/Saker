@@ -6,6 +6,14 @@ import { join } from 'node:path';
 import { writeTaskPolicy, childAllowedTools } from './task-policy-record.js';
 import { registerModelTransport, MODEL_TRANSPORT_SUPPORT, filterProviderTools } from './model-transport.js';
 import { startCompetitionBudget } from './scene-context.js';
+import { analysisMethodSelection } from './analysis-methods.js';
+const rawToolAllowed = name => String(name || '') === 'saker_material'
+  || !/^(?:saker_|redteam_|project_|competition_)/.test(String(name || ''));
+const filterRawProviderTools = json => {
+  if (!json || !Array.isArray(json.tools)) return json;
+  const allowed = json.tools.map(tool => tool?.name ?? tool?.function?.name).filter(rawToolAllowed);
+  return filterProviderTools(json, allowed);
+};
 export const MODEL_BUDGET_SCHEMA = `CREATE TABLE IF NOT EXISTS task_model_calls (
  id TEXT PRIMARY KEY, root_session TEXT NOT NULL, round_at INTEGER NOT NULL,
  session_id TEXT NOT NULL, state TEXT NOT NULL, record TEXT NOT NULL);
@@ -503,10 +511,24 @@ export function registerModelAdmission(ctx,getStore,{countInput,providerBaseUrl}
     if(ownerSession)active.set(activeId,{sessionId:ownerSession,completion});
     try {
     const store=getStore();
+    const explicitRaw = ownerSession
+      ? ['raw', 'chat-only'].includes(analysisMethodSelection(store, ownerSession).selection.mode)
+      : false;
     const owner=ownerSession?modelBudgetOwner(store,ownerSession):null;
-    if(!owner){yield*next();return;}
+    if(!owner){
+      if(explicitRaw){
+        const rawScope={
+          filterTools:filterRawProviderTools,
+          dispatch:async(facts,send)=>send(),
+        };
+        for await(const chunk of transport.iterate(rawScope,next))yield chunk;
+      } else {
+        yield*next();
+      }
+      return;
+    }
     let counter;
-    const readOnly=isReadOnlyExplanation(options);
+    const readOnly=isReadOnlyExplanation(options) || explicitRaw;
     const admissionOptions=readOnly ? { ...options, readOnly:true, purpose:'read-only-qa' } : options;
     if(!readOnly && stopped(owner)){
       yield {type:'finish',reason:{kind:'error',failure:{code:'TASK_MODEL_BUDGET',message:stoppedResult().message}}};return;
@@ -523,7 +545,7 @@ export function registerModelAdmission(ctx,getStore,{countInput,providerBaseUrl}
       if(options.signal?.aborted){cancelModelReservation(store,admitted.id);return;}
       if(!dispatchModelCall(store,admitted.id)){yield {type:'finish',reason:{kind:'error',failure:{code:'TASK_MODEL_BUDGET',message:'任务已停止，本次生成未发出。'}}};return;}
       dispatched=true;currentDispatched=true;
-      const allowedTools=readOnly ? [] : childAllowedTools(store,ownerSession);
+      const allowedTools=explicitRaw ? null : readOnly ? [] : childAllowedTools(store,ownerSession);
       const wireScope={dispatch:async(facts,send)=>{
         if(options.signal?.aborted)options.signal.throwIfAborted();
         if(facts.signal?.aborted)facts.signal.throwIfAborted();
@@ -544,7 +566,7 @@ export function registerModelAdmission(ctx,getStore,{countInput,providerBaseUrl}
         const wireId=currentId,response=await send();
         if(response.ok) successfulWires++;
         if(currentId===wireId)currentResponseOk=response.ok;return response;
-      },filterTools:Array.isArray(allowedTools)?json=>filterProviderTools(json,allowedTools):undefined};
+      },filterTools:explicitRaw ? filterRawProviderTools : Array.isArray(allowedTools)?json=>filterProviderTools(json,allowedTools):undefined};
       for await(const chunk of transport.iterate(wireScope,next)){
         if(chunk.type==='usage')usage=chunk.usage;
         if(chunk.type==='finish')finish=chunk.reason;

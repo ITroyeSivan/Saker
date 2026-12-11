@@ -267,9 +267,11 @@ await test('queued role is a durable request with the actual generation and no f
   try {
     startTaskPolicy(store, 'role-gen2', { mode: 'regular', budget: { workers: 1 } })
     updateTaskProgress(store, 'role-gen2', { cancelled: true })
+    const firstPolicy = JSON.parse(store.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get('role-gen2').record)
     const continued = await workbenchCommand({}, store, {
       commandId: 'cmd-role-gen2', kind: 'root.continue',
-      context: { rootId: 'role-gen2', sessionId: 'role-gen2', generation: 1 },
+      context: { rootId: 'role-gen2', sessionId: 'role-gen2', generation: 1,
+        roundId: `role-gen2:${firstPolicy.startedAt}`, startedAt: firstPolicy.startedAt },
       payload: { reason: 'generation two' },
     })
     assert.equal(continued.result.generation, 2)
@@ -605,6 +607,27 @@ await test('M02：详情与角色快照五类状态均纯读，释放对账只�
     assert.equal(staleResult.result.changed, 0)
     assert.equal(staleResult.result.skipped[0].reason, 'generation-mismatch')
     assert.equal(readRoleInstance(store, 'role-read-stale', staleStart.childId).state, 'active')
+
+    await test('P6: personal and session roles with the same ID keep separate versions and owners', async () => {
+      const owner = 'role-owner-regression'
+      startTaskPolicy(store, owner, { mode: 'regular', target: 'https://role-owner.example', budget: { workers: 0 } })
+      createRoleSpec(store, owner, { roleId: 'role-shared-owner', title: '会话角色', objective: '会话目标',
+        responsibilities: '会话职责', deliverable: '会话交付', scope: 'root', source: 'user' })
+      createRoleSpec(store, 'workspace-draft', { roleId: 'role-shared-owner', title: '个人角色', objective: '个人目标',
+        responsibilities: '个人职责', deliverable: '个人交付', scope: 'global', source: 'user' })
+      const listed = workbenchQuery({}, store, { kind: 'roles.list', filter: { text: '角色' }, page: { limit: 100 } })
+      const sameId = listed.data.filter(row => row.roleId === 'role-shared-owner')
+      assert.equal(sameId.length, 2)
+      assert.deepEqual([...new Set(sameId.map(row => row.ownerSession))].sort(), ['global', owner].sort())
+      assert.equal(sameId.every(row => Array.isArray(row.versions) && row.versions.length === 1), true)
+      const v2 = createRoleSpec(store, 'workspace-draft', { roleId: 'role-shared-owner', title: '个人角色 v2',
+        objective: '个人目标 v2', responsibilities: '个人职责', deliverable: '个人交付',
+        scope: 'global', source: 'user', expectedVersion: 1 })
+      assert.equal(v2.role.version, 2)
+      assert.throws(() => createRoleSpec(store, 'workspace-draft', { roleId: 'role-shared-owner', title: '旧稿',
+        objective: '旧目标', responsibilities: '旧职责', deliverable: '旧交付',
+        scope: 'global', source: 'user', expectedVersion: 1 }), error => error.code === 'version-conflict')
+    })
   } finally {
     for (const manager of managers) await manager.dispose()
     store.close()

@@ -10,7 +10,7 @@ import { validateTemplate } from './prompt-templates.js';
 
 export const PROMPT_LIBRARY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS prompt_user_templates (
- id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL, updated_at TEXT NOT NULL);
+ id TEXT PRIMARY KEY, revision INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0, record TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS prompt_drafts (
  session_id TEXT NOT NULL, template_id TEXT NOT NULL, revision INTEGER NOT NULL,
  record TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(session_id, template_id));
@@ -23,19 +23,25 @@ const bounded = (value, label, max) => {
 };
 
 function row(store, id) {
-  const found = store.db.prepare('SELECT revision,record FROM prompt_user_templates WHERE id=?').get(id);
-  return found ? { revision: found.revision, ...JSON.parse(found.record) } : null;
+  const found = store.db.prepare('SELECT revision,archived,record FROM prompt_user_templates WHERE id=?').get(id);
+  return found ? { revision: found.revision, archived: Number(found.archived) === 1, ...JSON.parse(found.record) } : null;
 }
 
 /** 分页列出用户模板；PAGE=30 只是加载数量，没有总数上限。 */
-export function listUserTemplates(store, { offset = 0, limit = PAGE } = {}) {
+export function listUserTemplates(store, { offset = 0, limit = PAGE, includeArchived = false } = {}) {
   if (!Number.isInteger(offset) || offset < 0) throw new Error('offset 无效');
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('limit 无效');
-  const total = store.db.prepare('SELECT count(*) AS n FROM prompt_user_templates').get().n;
-  const rows = store.db.prepare('SELECT revision,record,updated_at FROM prompt_user_templates ORDER BY updated_at DESC, id LIMIT ? OFFSET ?').all(limit, offset);
+  const where = includeArchived ? '' : ' WHERE archived=0';
+  const total = store.db.prepare(`SELECT count(*) AS n FROM prompt_user_templates${where}`).get().n;
+  const rows = store.db.prepare(`SELECT revision,archived,record,updated_at FROM prompt_user_templates${where} ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`).all(limit, offset);
   return { total, offset, limit, more: Math.max(0, total - offset - rows.length),
     // 同名允许并存，所以列表要给出更新时间来区分（v6 第 3.3 节第 10 条）。
-    templates: rows.map(r => ({ ...JSON.parse(r.record), revision: r.revision, updatedAt: r.updated_at, builtin: false, readOnly: false })) };
+    templates: rows.map(r => ({ ...JSON.parse(r.record), revision: r.revision, archived: Number(r.archived) === 1,
+      updatedAt: r.updated_at, builtin: false, readOnly: false })) };
+}
+
+export function readUserTemplate(store, id) {
+  return row(store, id);
 }
 
 /** 新建或更新用户模板。同名允许并存；按 ID + expectedRevision 做 CAS。 */
@@ -58,6 +64,18 @@ export function upsertUserTemplate(store, input) {
   store.db.prepare('INSERT INTO prompt_user_templates(id,revision,record,updated_at) VALUES(?,?,?,?)')
     .run(record.id, revision, JSON.stringify(next), new Date().toISOString());
   return { ...next, revision };
+}
+
+export function archiveUserTemplate(store, id, expectedRevision) {
+  const current = row(store, id);
+  if (!current) throw new Error('模板不存在');
+  if (!Number.isInteger(expectedRevision) || expectedRevision !== current.revision) {
+    throw Object.assign(new Error('其他窗口已修改该模板，请刷新后重试'), { code: 'prompt-template-conflict', details: { server: current } });
+  }
+  const revision = current.revision + 1;
+  store.db.prepare('UPDATE prompt_user_templates SET revision=?,archived=1,updated_at=? WHERE id=?')
+    .run(revision, new Date().toISOString(), id);
+  return { id, archived: true, revision };
 }
 
 export function deleteUserTemplate(store, id, expectedRevision) {

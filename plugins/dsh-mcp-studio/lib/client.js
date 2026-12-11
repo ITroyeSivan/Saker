@@ -331,21 +331,24 @@ var stateLabel = {
   mounting: "stateMounting",
   unreachable: "stateUnreachable",
   error: "stateError",
-  disabled: "stateDisabled"
+  disabled: "stateDisabled",
+  draft: "stateDraft"
 };
 var stateClass = {
   connected: "dsh-mcs-dot--ok",
   mounting: "dsh-mcs-dot--busy",
   unreachable: "",
   error: "dsh-mcs-dot--err",
-  disabled: ""
+  disabled: "",
+  draft: ""
 };
 var stateTextClass = {
   connected: "dsh-mcs-state--ok",
   mounting: "dsh-mcs-state--busy",
   unreachable: "dsh-mcs-state--off",
   error: "dsh-mcs-state--err",
-  disabled: "dsh-mcs-state--off"
+  disabled: "dsh-mcs-state--off",
+  draft: "dsh-mcs-state--off"
 };
 function ToolPopover(props) {
   const { t } = props;
@@ -472,7 +475,7 @@ function ServerCard(props) {
     };
   }, [toolsOpen, reposition]);
   const transportInvalid = parseTransportInput(transportText) === void 0 && transportText.trim() !== "";
-  const state = live === void 0 ? server.enabled ? "mounting" : "disabled" : live.state;
+  const state = props.draft === true ? "draft" : live === void 0 ? server.enabled ? "mounting" : "disabled" : live.state;
   const summary = server.transport === "stdio" ? `${server.command}${server.argsLine.trim() === "" ? "" : ` ${server.argsLine.trim()}`}` : server.url;
   const toolCount = live?.toolCount ?? 0;
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: props.open ? "dsh-mcs-card is-open" : server.enabled ? "dsh-mcs-card" : "dsh-mcs-card is-off", children: [
@@ -494,53 +497,61 @@ function ServerCard(props) {
         },
         children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: `dsh-mcs-dot ${stateClass[state]}` }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsh-mcs-name", children: server.name === "" ? t("unnamedServer") : server.name }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: server.transport === "stdio" ? "dsh-mcs-chip" : "dsh-mcs-chip dsh-mcs-chip--http", children: server.transport === "stdio" ? "stdio" : "http" }),
-          live?.exposure === "proxy" && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsh-mcs-chip", title: t("exposureProxyBadgeHint"), children: "proxy" }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsh-mcs-identity", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsh-mcs-name", children: server.name === "" ? t("unnamedServer") : server.name }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsh-mcs-badges", children: [
+              /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: server.transport === "stdio" ? "dsh-mcs-chip" : "dsh-mcs-chip dsh-mcs-chip--http", children: server.transport === "stdio" ? "stdio" : "http" }),
+              live?.exposure === "proxy" && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsh-mcs-chip", title: t("exposureProxyBadgeHint"), children: "proxy" })
+            ] })
+          ] }),
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "dsh-mcs-cmd", title: summary, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("code", { children: summary }) }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: `dsh-mcs-state ${stateTextClass[state]}`, children: t(stateLabel[state]) }),
-          state === "connected" && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
-            "button",
-            {
-              ref: (node) => {
-                badgeRef.current = node;
-              },
-              type: "button",
-              className: "dsh-mcs-toolscount dsh-mcs-toolscount--btn",
-              title: t("toolsPreviewHint"),
-              onClick: (event) => {
-                event.stopPropagation();
-                setToolsOpen((open) => !open);
-              },
-              children: [
-                toolCount,
-                " ",
-                t("toolsUnit")
-              ]
-            }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ToggleSwitch, { checked: server.enabled, label: t("serverEnabled"), onChange: (enabled) => set({ enabled }) }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
-            "button",
-            {
-              type: "button",
-              className: confirmRemove ? "dsh-mcs-iconbtn dsh-mcs-iconbtn--danger" : "dsh-mcs-iconbtn",
-              title: confirmRemove ? t("confirmRemoveServer") : t("removeServer"),
-              "aria-label": confirmRemove ? t("confirmRemoveServer") : t("removeServer"),
-              onClick: (event) => {
-                event.stopPropagation();
-                if (!confirmRemove) {
-                  setConfirmRemove(true);
-                  window.setTimeout(() => setConfirmRemove(false), 3e3);
-                  return;
-                }
-                setConfirmRemove(false);
-                props.onRemove();
-              },
-              children: "\xD7"
-            }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dsh-mcs-chevron", "aria-hidden": true, tabIndex: -1, children: "\u25B6" })
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsh-mcs-signal", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: `dsh-mcs-state ${stateTextClass[state]}`, children: t(stateLabel[state]) }),
+            state === "connected" && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
+              "button",
+              {
+                ref: (node) => {
+                  badgeRef.current = node;
+                },
+                type: "button",
+                className: "dsh-mcs-toolscount dsh-mcs-toolscount--btn",
+                title: t("toolsPreviewHint"),
+                onClick: (event) => {
+                  event.stopPropagation();
+                  setToolsOpen((open) => !open);
+                },
+                children: [
+                  toolCount,
+                  " ",
+                  t("toolsUnit")
+                ]
+              }
+            )
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "dsh-mcs-actions", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(ToggleSwitch, { checked: server.enabled, label: t("serverEnabled"), onChange: (enabled) => set({ enabled }) }),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+              "button",
+              {
+                type: "button",
+                className: confirmRemove ? "dsh-mcs-iconbtn dsh-mcs-iconbtn--danger" : "dsh-mcs-iconbtn",
+                title: confirmRemove ? t("confirmRemoveServer") : t("removeServer"),
+                "aria-label": confirmRemove ? t("confirmRemoveServer") : t("removeServer"),
+                onClick: (event) => {
+                  event.stopPropagation();
+                  if (!confirmRemove) {
+                    setConfirmRemove(true);
+                    window.setTimeout(() => setConfirmRemove(false), 3e3);
+                    return;
+                  }
+                  setConfirmRemove(false);
+                  props.onRemove();
+                },
+                children: "\xD7"
+              }
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "dsh-mcs-chevron", "aria-hidden": true, tabIndex: -1, children: "\u25B6" })
+          ] })
         ]
       }
     ),
@@ -869,17 +880,18 @@ function createStudioPage(face, t, pollStatus, diagnose, clearExecutions, refres
       );
     }, [state.view.servers, t, openDrawer]);
     const liveById = (0, import_react3.useMemo)(() => new Map((live?.servers ?? []).map((server) => [server.id, server])), [live]);
+    const savedIds = (0, import_react3.useMemo)(() => face.savedIds(), [face, state.view.servers]);
     const visibleServers = (0, import_react3.useMemo)(() => {
       const needle = filterText.trim().toLowerCase();
       return state.view.servers.filter((server) => {
         if (statusFilter !== "all") {
-          const serverState = liveById.get(server.id)?.state ?? (server.enabled ? "mounting" : "disabled");
+          const serverState = !savedIds.has(server.id) ? "draft" : liveById.get(server.id)?.state ?? (server.enabled ? "mounting" : "disabled");
           if (!matchesStatusFilter(serverState, statusFilter)) return false;
         }
         if (needle === "") return true;
         return server.name.toLowerCase().includes(needle) || server.command.toLowerCase().includes(needle) || server.url.toLowerCase().includes(needle) || server.argsLine.toLowerCase().includes(needle);
       });
-    }, [state.view.servers, filterText, statusFilter, liveById]);
+    }, [state.view.servers, filterText, statusFilter, liveById, savedIds]);
     const formatTime = (at) => {
       const date = new Date(at);
       const pad = (value) => String(value).padStart(2, "0");
@@ -1045,6 +1057,7 @@ function createStudioPage(face, t, pollStatus, diagnose, clearExecutions, refres
             {
               server,
               live: liveById.get(server.id),
+              draft: !savedIds.has(server.id),
               open: openIds.has(server.id),
               onToggle: () => toggle(server.id),
               t,
@@ -1292,6 +1305,9 @@ var StudioController = class {
     if (this.staged !== void 0) return this.staged;
     return sectionToDraft(this.scope.getSnapshot().value);
   }
+  savedIds() {
+    return new Set(sectionToDraft(this.scope.getSnapshot().value).servers.map((server) => server.id));
+  }
   projection() {
     const snapshot = this.scope.getSnapshot();
     const staged = this.staged;
@@ -1424,6 +1440,7 @@ var StudioController = class {
   inject() {
     return {
       hooks: { studio: this.store },
+      savedIds: () => this.savedIds(),
       addServer: () => this.addServer(),
       updateServerDraft: (next) => this.updateServerDraft(next),
       removeServer: (id) => this.removeServer(id),
@@ -1607,6 +1624,7 @@ var en = {
   stateUnreachable: "not connected",
   stateError: "failed",
   stateDisabled: "disabled",
+  stateDraft: "draft",
   toolsUnit: "tools",
   toolsPreviewHint: "View tools",
   fillTemplate: "Template",
@@ -1718,6 +1736,7 @@ var zh = {
   stateUnreachable: "\u672A\u8FDE\u63A5",
   stateError: "\u8FDE\u63A5\u5931\u8D25",
   stateDisabled: "\u5DF2\u7981\u7528",
+  stateDraft: "\u672A\u4FDD\u5B58",
   toolsUnit: "\u4E2A\u5DE5\u5177",
   toolsPreviewHint: "\u67E5\u770B\u5DE5\u5177",
   fillTemplate: "\u586B\u5165\u6A21\u677F",
@@ -1761,7 +1780,7 @@ var UI_KIT_CSS = "/* 5.7 \u5171\u4EAB\u7EC4\u4EF6\u5C42\uFF1AButton / Input / Se
 var STYLE_ID = "dsh-mcp-studio-styles";
 var CSS_TEXT = String.raw`
 .dsh-mcs,.dsh-mcs *{box-sizing:border-box}
-.dsh-mcs{display:flex;min-height:100%;flex-direction:column;gap:16px;padding:20px clamp(16px,3vw,40px) 44px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,system-ui);font-size:var(--dsh-content-font-size,14px)}
+.dsh-mcs{display:flex;min-height:100%;flex-direction:column;gap:16px;padding:20px clamp(16px,3vw,40px) 44px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,system-ui);font-size:var(--dsh-content-font-size,14px);container-type:inline-size}
 
 /* ---- header ---- */
 .dsh-mcs-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
@@ -1802,6 +1821,10 @@ var CSS_TEXT = String.raw`
 .dsh-mcs-dot--busy{background:var(--dsw-alias-state-warn-primary,#b8860b)}
 .dsh-mcs-dot--err{background:var(--dsw-alias-state-error-primary)}
 @keyframes dsh-mcs-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--dsw-alias-state-success-primary) 45%,transparent)}70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.dsh-mcs-identity{display:flex;min-width:0;align-items:center;gap:8px}
+.dsh-mcs-badges{display:flex;flex:none;align-items:center;gap:6px}
+.dsh-mcs-signal{display:flex;flex:none;align-items:center;gap:8px}
+.dsh-mcs-actions{display:flex;flex:none;align-items:center;gap:8px;margin-left:2px}
 .dsh-mcs-name{font-size:inherit;font-weight:700;line-height:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 .dsh-mcs-chip{flex:none;display:inline-block;padding:1px 6px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;color:var(--dsw-alias-label-tertiary);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:700;line-height:15px;text-transform:uppercase;letter-spacing:.08em}
 .dsh-mcs-chip--http{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 35%,var(--dsw-alias-border-l2))}
@@ -1937,6 +1960,22 @@ var CSS_TEXT = String.raw`
 .dsh-mcs-tool{transition:background .12s}
 .dsh-mcs-tool:hover{background:var(--dsh-alias-interactive-bg-hover)}
 .dsh-mcs-name,.dsh-mcs-cmd code{cursor:default}
+
+@container (max-width:680px){
+  .dsh-mcs-card-head{
+    display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+    grid-template-areas:"dot identity actions" "dot cmd cmd" "dot signal signal";
+    align-items:start;row-gap:6px;column-gap:8px
+  }
+  .dsh-mcs-dot{grid-area:dot;margin-top:6px}
+  .dsh-mcs-identity{grid-area:identity;flex-wrap:wrap;align-items:flex-start;min-width:0}
+  .dsh-mcs-name{max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+  .dsh-mcs-badges{flex-wrap:wrap}
+  .dsh-mcs-cmd{grid-area:cmd;min-width:0;width:100%}
+  .dsh-mcs-cmd code{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;word-break:break-word}
+  .dsh-mcs-signal{grid-area:signal;flex-wrap:wrap;margin-top:2px}
+  .dsh-mcs-actions{grid-area:actions;justify-self:end;margin-left:0}
+}
 
 `;
 function installStyles() {

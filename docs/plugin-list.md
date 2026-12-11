@@ -1,21 +1,21 @@
 # 插件清单
 
 Saker 当前包含 10 个独立插件及一个根模式包。运行 `node scripts/pack-all.mjs` 打包，再在官方桌面端插件页面安装并启用；需要脚本安装时使用 `scripts/install-desktop.mjs`。旧 `install-all` 网页安装流程已弃用。
-本版不发布 `dsh-attack-atlas`、`dsh-campaign-memory`、`dsh-webshell-mgr`、`dsh-method-stack`、`dsh-route-boost`、`dsh-knowledge-hub`、`dsh-nday-hunter`、`dsh-ctf-observer`、`dsh-refusal-guard`、`dsh-sec-enforce`。统一清单禁止这些插件打包、安装和激活；旧 profile 升级时由官方插件管理移除。`dsh-refusal-guard` 因会把缺少文档/账号的正常说明误判为拒答并自动重试而退出默认路径，旧审计文件不删除。`dsh-sec-enforce` 的硬守卫已并入根包统一 guard，旧 `enforce-log.md` 保留只读。比赛模式由当前 Saker 插件承载，不再启用旧 CTF 观察器；hunter 只保留 FOFA、Hunter、Quake 资产查询、平台配置和授权资产写入。
+本版不发布 `dsh-attack-atlas`、`dsh-campaign-memory`、`dsh-webshell-mgr`、`dsh-method-stack`、`dsh-route-boost`、`dsh-knowledge-hub`、`dsh-nday-hunter`、`dsh-ctf-observer`、`dsh-refusal-guard`、`dsh-sec-enforce`。统一清单禁止这些插件打包、安装和激活；旧 profile 升级时由官方插件管理移除。`dsh-refusal-guard` 因会把缺少文档/账号的正常说明误判为拒答并自动重试而退出默认路径，旧审计文件不删除。`dsh-sec-enforce` 的硬守卫已并入根包统一 guard，旧 `enforce-log.md` 保留只读。旧案例、比赛和代码审计会话仍可只读打开，但不再提供新建入口；hunter 只保留 FOFA、Hunter、Quake 资产查询、平台配置和授权资产写入。
 
 每个插件目录都有独立 README 说明配置、边界与验证方式。配置方式见各插件 README。
 
 | 位置 | 插件 | 版本 | 做什么 |
 |---|---|---|---|
-| 界面与配置 | `dsh-mode-group` | 1.1.10 | 新会话统一展示自由测试、比赛模式与案例测试入口，并在切换正在运行的任务时要求明确处理 |
-| 界面与配置 | `dsh-sec-config` | 1.3.40 | 管理本机工具路径与服务配置，提供工具探测、模型接入代理和端点切换 |
-| 界面与配置 | `dsh-mcp-studio` | 1.2.16 | 管理 MCP 服务、连接状态与工具；支持直接或代理接入、列表刷新与调用记录；代理调用自动解析 JSON 字符串参数 |
-| 界面与配置 | `dsh-skill-browse` | 1.1.19 | 浏览、导入和卸载用户技能，复制宿主引用；卸载内容可恢复 |
+| 界面与配置 | `dsh-mode-group` | 1.1.13 | 新会话只展示 Web 安全测试与通用对话；旧 preset、旧会话和历史记录保持可读 |
+| 界面与配置 | `dsh-sec-config` | 1.3.41 | 管理本机工具路径与服务配置，提供工具探测、模型接入代理和端点切换 |
+| 界面与配置 | `dsh-mcp-studio` | 1.2.18 | 管理 MCP 服务、连接状态与工具；支持直接或代理接入、列表刷新与调用记录；代理调用自动解析 JSON 字符串参数 |
+| 界面与配置 | `dsh-skill-browse` | 1.1.20 | 浏览、导入和卸载用户技能，复制宿主引用；卸载内容可恢复 |
 | 工具 | `dsh-scanner-tools` | 1.2.6 | 封装本机扫描与爬取工具，按需加载；导入已有资产导出结果；新增 TLS 握手/证书探测 |
 | 工具 | `dsh-semgrep-audit` | 1.0.13 | 提供本地 Semgrep 扫描能力；代码审计独立模式已退出新任务菜单 |
 | 工具 | `dsh-hunter` | 1.6.3 | 聚合 FOFA、Hunter、Quake 查询，提供资产平台 API 和授权资产写入 |
 | 工具 | `dsh-tool-scope` | 0.3.10 | 按任务场景加载或隐藏工具，缩小模型每轮需要读取的工具列表 |
-| 记录 | `dsh-redteam-results` | 1.4.34 | 管理自由测试、比赛模式、案例测试、执行证据、统一设置、按需知识检索、方法选择与编辑、动态角色/工作/通信交接、完整安全工作台、原始请求导入、组件身份与版本适用性、公开上游研究、安全变化链路、任务详情结果与恢复材料包 |
+| 记录 | `dsh-redteam-results` | 1.4.90 | 管理 Web 安全测试与通用对话、方法/模块/流程、按需知识、工具能力、证据复核、发现与交付；旧案例、比赛和清单记录只读兼容 |
 | 记录 | `dsh-trace-vault` | 0.3.12 | 记录工具调用、错误和中断，区分执行失败与目标访问受阻 |
 
 每个插件目录都有独立README，说明配置、边界和验证方式。完整目录见 [`plugins/`](../plugins/)。

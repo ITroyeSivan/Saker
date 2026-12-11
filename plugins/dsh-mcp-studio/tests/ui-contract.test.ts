@@ -36,6 +36,19 @@ test('ui-contract: 卡片头名字不设 min-width、也不设为不可收缩', 
   assert.ok(/text-overflow:ellipsis/.test(rule), '名字仍需省略号作为过长时的降级')
 })
 
+test('ui-contract: 窄内容区把服务器名称、端点和状态分行显示', () => {
+  const card = read('src/client/ServerCard.tsx')
+  const styles = read('src/client/styles.ts')
+  assert.match(card, /className="dsh-mcs-identity"/)
+  assert.match(card, /className="dsh-mcs-badges"/)
+  assert.match(card, /className="dsh-mcs-signal"/)
+  assert.match(card, /className="dsh-mcs-actions"/)
+  assert.match(styles, /container-type:inline-size/)
+  assert.match(styles, /@container \(max-width:680px\)/)
+  assert.match(styles, /grid-template-areas:"dot identity actions" "dot cmd cmd" "dot signal signal"/)
+  assert.match(styles, /\.dsh-mcs-cmd code\{white-space:normal;[^}]*overflow-wrap:anywhere/)
+})
+
 // #5：工具条脏态标记是 .dsh-mcs-toolbar 的第一个子元素，而工具条 flex-wrap:wrap。
 // 内容宽 482px，干净态 6 个按钮合计 455px 刚好放下；加上 81px 的脏态标记后 536 > 482，
 // 于是「保存」被挤到第二行、孤立左对齐（实测 (x,y) 从 (1052,255) 跳到 (1132,293)）。
@@ -59,4 +72,16 @@ test('ui-contract: 删除服务器必须先进入确认态，不能单击即删'
   assert.match(card, /const \[confirmRemove, setConfirmRemove\]/, '卡片缺少确认态')
   assert.match(card, /if \(!confirmRemove\)/, '首次点击必须只进入确认态')
   assert.match(card, /confirmRemove \? t\('confirmRemoveServer'\)/, '确认态必须提示再次点击')
+})
+
+test('ui-contract: 新空白行显示未保存，而不是启动中', () => {
+  const card = read('src/client/ServerCard.tsx')
+  const page = read('src/client/McpStudioPage.tsx')
+  const controller = read('src/client/controller.ts')
+  const locales = read('src/client/locales.ts')
+  assert.match(card, /props\.draft === true \? 'draft'/)
+  assert.match(card, /stateDraft/)
+  assert.match(page, /draft=\{!savedIds\.has\(server\.id\)\}/)
+  assert.match(controller, /savedIds\(\): ReadonlySet<string>/)
+  assert.match(locales, /stateDraft: '未保存'/)
 })

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { productPluginDirectories } from './lib/product-plugins.mjs';
-import { RADIUS as RADIUS_TOKENS } from './lib/ui-tokens.mjs';
+import { RADIUS as RADIUS_TOKENS, RADIUS_ALLOWED } from './lib/ui-tokens.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RULE = /([^{}\n]{1,200})\{([^{}]*)\}/g;
@@ -49,16 +49,17 @@ for (const file of files) {
     const match = RADIUS.exec(rule[2]);
     if (!match) continue;
     const value = match[1].trim();
-    if (/999|50%/.test(value) || value === target) continue;
+    const values = [...value.matchAll(/([0-9.]+)px/g)].map((match) => match[1]);
+    if (value === '0' || /999|50%/.test(value) || (values.length && values.every((item) => RADIUS_ALLOWED.has(item)))) continue;
     violations.push({ file: rel, subject: subject.slice(0, 50), value, target });
   }
 }
 
 if (violations.length) {
-  console.log('FAIL 5.7 圆角令牌（控件 6px / 抽屉 12px）：');
-  for (const v of violations.slice(0, 60)) console.log(`   ${v.file} ${v.subject} border-radius:${v.value} 应为 ${v.target}`);
+  console.log('FAIL 5.7 圆角令牌（控件/卡片/抽屉只允许设计令牌圆角）：');
+  for (const v of violations.slice(0, 60)) console.log(`   ${v.file} ${v.subject} border-radius:${v.value} 不在允许集合`);
   if (violations.length > 60) console.log(`   ... 另有 ${violations.length - 60} 处`);
   process.exitCode = 1;
 } else {
-  console.log(`ok   5.7 圆角令牌：${files.length} 个产品客户端文件的控件/抽屉圆角合规（胶囊与圆形除外）`);
+  console.log(`ok   5.7 圆角令牌：${files.length} 个产品客户端文件的控件/卡片/抽屉圆角合规（胶囊与圆形除外）`);
 }

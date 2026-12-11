@@ -6,4 +6,8 @@ for (let i = 0; i < args.length; i += 2) {
   values[args[i]] = args[i + 1]
 }
 if (!values['--desktop-dir']) throw new Error('--desktop-dir is required')
-console.log(JSON.stringify(refreshDesktopShortcut({ desktopDirectory: values['--desktop-dir'], userDataDirectory: values['--user-data-dir'], workspace: values['--workspace'] }), null, 2))
+console.log(JSON.stringify(refreshDesktopShortcut({
+  desktopDirectory: values['--desktop-dir'],
+  userDataDirectory: values['--user-data-dir'],
+  workspace: values['--workspace'],
+}), null, 2))

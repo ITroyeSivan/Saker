@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,7 @@ import { startTaskPolicy, readTaskPolicy, taskPolicyStatus, updateTaskProgress }
 import { modelBudgetOverview, modelRequestDigest, reserveModelCall, dispatchModelCall, settleModelCall,
   cancelModelReservation, recoverModelRuntime, normalizedModelUsage, registerModelAdmission, authorizeModelWire,
   isReadOnlyExplanation } from '../plugins/dsh-redteam-results/lib/model-budget.js';
+import { selectAnalysisMethod } from '../plugins/dsh-redteam-results/lib/analysis-methods.js';
 let failures=0;
 async function test(label,body){try{await body();console.log('ok '+label);}catch(error){failures++;console.error('FAIL '+label+': '+error.stack);}}
 const options={sessionId:'main',provider:'fixture',model:'exact-fixture',maxTokens:10,messages:[{role:'user',content:[{type:'text',text:'test'}]}]};
@@ -32,6 +34,39 @@ if(isMainThread) await test('read-only explanation is admitted without tools and
     const readOnly=reserveModelCall(store,'main',{...options,readOnly:true});assert(readOnly.ok);
     assert.equal(modelBudgetOverview(store,'main').chargedCalls,1);
   }finally{store.close();}
+});
+if(isMainThread) await test('taskless raw mode keeps native tools but strips Saker automation',async()=>{
+  const store=openStore(':memory:');
+  selectAnalysisMethod(store,'chat-only',{mode:'chat-only',expectedRevision:0});
+  let hook;
+  const received=[];
+  const server=http.createServer(async(request,response)=>{
+    const chunks=[];for await(const chunk of request)chunks.push(chunk);
+    received.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+    response.writeHead(401,{'content-type':'application/json'});
+    response.end('{"error":{"message":"fixture"}}');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const registration=registerModelAdmission({on(name,handler){if(name==='llm/stream')hook=handler;return()=>{};}},()=>store);
+  try{
+    assert.equal(typeof hook,'function');
+    const stream=hook({sessionId:'chat-only',provider:'fixture',model:'fixture',messages:[{role:'user',content:'read only'}]},async function*(){
+      await fetch(`http://127.0.0.1:${server.address().port}/v1/chat/completions`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
+        model:'fixture',messages:[{role:'user',content:'read only'}],
+        tools:[{type:'function',function:{name:'saker_material'}},{type:'function',function:{name:'pwsh'}},{type:'function',function:{name:'saker_workflow'}}],
+      })});
+      yield {type:'finish',reason:{kind:'stop'}};
+    });
+    for await(const _chunk of stream){/* consume */}
+    assert.equal(received.length,1);
+    assert.deepEqual(received[0].tools.map(tool=>tool.function.name),['saker_material','pwsh']);
+    assert.equal(store.db.prepare("SELECT count(*) AS n FROM task_policy WHERE session_id='chat-only'").get().n,0);
+    assert.equal(store.db.prepare("SELECT count(*) AS n FROM task_model_calls WHERE session_id='chat-only'").get().n,0);
+  }finally{
+    await registration.dispose();
+    store.close();
+    await new Promise(resolve=>server.close(resolve));
+  }
 });
 function start(store,budget={},id='main'){startTaskPolicy(store,id,{mode:'regular',target:'http://127.0.0.1',budget:{toolCalls:10,workers:0,...budget}});}
 function child(store){const parent=readTaskPolicy(store,'main');store.db.prepare('INSERT INTO site_workers(parent_session,child_id,site,record) VALUES(?,?,?,?)').run('main','child','http://127.0.0.1','{}');

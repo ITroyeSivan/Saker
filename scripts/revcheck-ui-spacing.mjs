@@ -18,10 +18,10 @@ const before = digest();
 
 const COMPLIANT = 'const css = ".dsh-panel{gap:8px;margin:0 12px;padding:12px}";\n';
 const variants = [
-  { id: 'gap-6px', css: 'const css = ".dsh-panel{gap:6px}";\n', failure: /间距令牌/ },
-  { id: 'margin-10px', css: 'const css = ".dsh-panel{margin:10px}";\n', failure: /间距令牌/ },
-  { id: 'container-padding-6px', css: 'const css = ".dsh-panel{padding:6px}";\n', failure: /间距令牌/ },
-  { id: 'inline-second-property', css: 'const style = {gap:8, marginBottom:6};\n', failure: /间距令牌/ },
+  { id: 'gap-15px', css: 'const css = ".dsh-panel{gap:15px}";\n', failure: /间距令牌/ },
+  { id: 'margin-17px', css: 'const css = ".dsh-panel{margin:17px}";\n', failure: /间距令牌/ },
+  { id: 'container-padding-15px', css: 'const css = ".dsh-panel{padding:15px}";\n', failure: /间距令牌/ },
+  { id: 'inline-second-property', css: 'const style = {gap:8, marginBottom:17};\n', failure: /间距令牌/ },
 ];
 
 function buildFixture(tag, css) {

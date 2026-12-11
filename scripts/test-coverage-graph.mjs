@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
-import { startTaskPolicy } from '../plugins/dsh-redteam-results/lib/task-policy.js'
+import { archiveTaskRound, startTaskPolicy, updateTaskProgress } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js'
 import { workbenchQuery } from '../plugins/dsh-redteam-results/lib/workbench.js'
 
@@ -58,6 +58,114 @@ await test('无资产表时覆盖图用真实回执推导 host→endpoint', () =
     assert.ok(cover.nodes.some(node => node.kind === 'asset' && node.title === 'example.com'))
     assert.ok(cover.nodes.some(node => node.kind === 'endpoint'))
     assert.ok(cover.edges.some(edge => edge.kind === 'exposes'))
+  } finally { store.db.close() }
+})
+
+await test('资产图从已存地址进入，未归档的不同来源保持独立', () => {
+  const store = openStore(':memory:')
+  try {
+    for (const id of ['record-a', 'record-b', 'empty-session', 'receipt-only']) {
+      startTaskPolicy(store, id, { mode: 'regular', target: 'https://example.test', budget: { workers: 0 } })
+    }
+    for (const id of ['record-a', 'record-b']) {
+      saveTaskContext(store, id, {
+        assets: [{ id: 'asset-1', url: 'https://example.test', inScope: true }],
+        requests: [{ id: 'saved-request', revision: 'r1', authContext: 'anonymous', endpoint: 'https://example.test/' + id,
+          request: 'GET /' + id + ' HTTP/1.1\r\nHost: example.test\r\n\r\n' }],
+      })
+    }
+    store.db.prepare('INSERT INTO execution_receipts(session_id,id,record) VALUES(?,?,?)').run(
+      'receipt-only', 'stored-receipt', JSON.stringify({ request: 'GET /saved HTTP/1.1\r\n',
+        endpoint: 'https://receipt.test/saved', status: 200 }),
+    )
+    const view = (filter = {}, context = {}) => workbenchQuery({}, store, { kind: 'assets.map', context, filter })
+    const all = view()
+    assert.equal(all.page.total, 3)
+    assert.equal(new Set(all.data.assets.map(asset => asset.id)).size, 3)
+    assert.ok(all.data.assets.every(asset => asset.host.endsWith('.test')))
+    assert.equal(view({ text: 'empty-session' }).page.total, 0)
+    const exact = view({ text: '/record-b' })
+    assert.equal(exact.page.total, 1)
+    const request = exact.data.graph.nodes.find(node => node.kind === 'endpoint')
+    assert.equal(request.title, 'GET /record-b')
+    assert.deepEqual(request.sourceRefs.map(ref => ref.rootId), ['record-b'])
+    assert.equal(exact.data.graph.edges.length, 1)
+    const saved = view({ text: 'receipt.test' })
+    assert.ok(saved.data.graph.nodes.some(node => node.sourceRefs.some(ref => ref.id === 'stored-receipt'
+      && ref.kind === 'receipt' && ref.rootId === 'receipt-only')))
+    const scoped = view({}, { rootId: 'record-a' })
+    assert.equal(scoped.page.total, 1)
+    assert.ok(scoped.data.graph.nodes.every(node => node.sourceRefs.every(ref => ref.rootId === 'record-a')))
+  } finally { store.db.close() }
+})
+
+await test('同网址复用任务时，资产图保留历史环境，未归属回执单独展示', () => {
+  const store = openStore(':memory:')
+  try {
+    const rootId = 'reused-root'
+    const origin = 'https://records.test'
+    const start = (environmentId, now) => startTaskPolicy(store, rootId, {
+      mode: 'regular', target: origin, projectKey: 'review-project', environmentId, budget: { workers: 0 },
+    }, now)
+    const save = (path, revision) => saveTaskContext(store, rootId, {
+      assets: [{ id: 'asset-1', url: origin, inScope: true }],
+      requests: [{ id: 'request-1', revision, authContext: 'anonymous', endpoint: origin + path }],
+    })
+    const insert = store.db.prepare('INSERT INTO execution_receipts(session_id,id,record) VALUES(?,?,?)')
+    const receipt = (id, path, revision) => insert.run(rootId, id, JSON.stringify({
+      endpoint: origin + path, request: 'GET ' + path + ' HTTP/1.1\r\n', status: 200,
+      ...(revision ? { requestId: 'request-1', requestRevision: revision } : {}),
+    }))
+    const old = start('staging', 1_000)
+    save('/previous', 'r1')
+    receipt('old-receipt', '/previous', 'r1')
+    updateTaskProgress(store, rootId, { cancelled: true })
+    archiveTaskRound(store, rootId, 'desktop-user', 2_000)
+    start('local', 3_000)
+    save('/current', 'r2')
+    receipt('new-receipt', '/current', 'r2')
+    receipt('loose-receipt', '/unassigned')
+    const query = (context = {}) => workbenchQuery({}, store, { kind: 'assets.map', context })
+    const assets = query().data.assets
+    assert.deepEqual(assets.map(row => row.environmentId).sort(), ['', 'local', 'staging'])
+    const inspect = env => query({ assetKey: assets.find(row => row.environmentId === env).id }).data.graph
+    const references = graph => graph.nodes.flatMap(node => node.sourceRefs)
+    assert.ok(references(inspect('staging')).some(ref => ref.id === 'old-receipt' && ref.roundId === rootId + ':1000'))
+    assert.ok(references(inspect('local')).some(ref => ref.id === 'new-receipt' && !ref.roundId))
+    assert.ok(references(inspect('')).some(ref => ref.id === 'loose-receipt' && !ref.roundId))
+    assert.ok(!references(inspect('local')).some(ref => ['old-receipt', 'loose-receipt'].includes(ref.id)))
+    const oldGraph = query({ rootId, roundId: rootId + ':' + old.startedAt }).data.graph
+    assert.deepEqual(references(oldGraph).filter(ref => ref.kind === 'receipt').map(ref => ref.id), ['old-receipt'])
+  } finally { store.db.close() }
+})
+
+await test('覆盖图只连接真实来源、身份及请求版本', () => {
+  const store = openStore(':memory:')
+  try {
+    const rootId = 'review-scope'
+    const origin = 'https://records.test'
+    const endpoint = origin + '/reports'
+    startTaskPolicy(store, rootId, { mode: 'regular', target: origin, budget: { workers: 0 } })
+    saveTaskContext(store, rootId, {
+      assets: [{ id: 'reports', url: origin + '/report' }, { id: 'main', url: origin }],
+      requests: [
+        { id: 'saved', revision: 'r1', endpoint, authContext: 'review-a' },
+        { id: 'saved', revision: 'r2', endpoint, authContext: 'review-a' },
+        { id: 'other-identity', revision: 'r3', endpoint, authContext: 'review-b' },
+        { id: 'other-origin', revision: 'r1', endpoint: 'https://records.test.other/reports', authContext: 'review-a' },
+      ],
+    })
+    const insert = store.db.prepare('INSERT INTO checked_items(session_id,context_key,record,updated_at) VALUES(?,?,?,?)')
+    for (const [id, requestRevision] of [['exact-check', 'r2'], ['ambiguous-check', '']]) {
+      insert.run(rootId, id, JSON.stringify({ id, endpoint, requestRevision, authContext: 'review-a', status: 'not-tested' }), new Date().toISOString())
+    }
+    const graph = workbenchQuery({}, store, { kind: 'assets.coverage', context: { rootId } }).data[0]
+    assert.equal(new Set(graph.nodes.map(node => node.id)).size, graph.nodes.length)
+    const current = graph.nodes.find(node => node.requestId === 'saved' && node.revision === 'r2')
+    assert.ok(current)
+    assert.deepEqual(graph.edges.filter(edge => edge.kind === 'tested-by'), [{ from: current.id, to: 'exact-check', kind: 'tested-by' }])
+    assert.ok(graph.edges.some(edge => edge.from === 'main' && edge.to === current.id))
+    assert.ok(!graph.edges.some(edge => edge.from === 'reports' || edge.to === 'other-origin'))
   } finally { store.db.close() }
 })
 

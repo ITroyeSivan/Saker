@@ -262,7 +262,7 @@ export function competitionPromptState(store, sessionId) {
   return {
     active, summary, prompt, promptPreview,
     state: 'Saker competition state\n'
-      + '当前场景=比赛模式；题目=' + (active?.title || '尚未登记') + '；challengeId=' + (active?.challengeId || '')
+      + '当前场景=做比赛题；题目=' + (active?.title || '尚未登记') + '；challengeId=' + (active?.challengeId || '')
       + '；题目状态=' + (active?.state || 'none') + '；题目数=' + summary.challenges
       + '；待提交=' + summary.pendingAnswers + '；已通过=' + summary.acceptedAnswers,
     promptLine: promptPreview

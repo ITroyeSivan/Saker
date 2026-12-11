@@ -20,7 +20,10 @@ const variants=[
 try{
   for(const variant of variants){
     assert.equal(source.split(variant.from).length-1,1,variant.id+': exact mutation anchor');
-    const module=join(directory,variant.id+'.mjs');writeFileSync(module,source.replace(variant.from,variant.to));
+    const module=join(directory,variant.id+'.mjs');
+    const analysisMethodsUrl=pathToFileURL(join(root,'plugins/dsh-redteam-results/lib/analysis-methods.js')).href;
+    writeFileSync(module,source.replace(variant.from,variant.to)
+      .replace("from './analysis-methods.js'",`from ${JSON.stringify(analysisMethodsUrl)}`));
     writeFileSync(join(directory,'package.json'),JSON.stringify({type:'module'}));
     writeFileSync(join(directory,'model-transport.js'),transportSource);
     for (const name of ['task-policy-record.js','row-record.js','scene-context.js']) writeFileSync(join(directory,name),readFileSync(join(root,'plugins/dsh-redteam-results/lib',name),'utf8'));

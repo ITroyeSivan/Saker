@@ -14,7 +14,7 @@ import { LINE_HEIGHT } from './lib/ui-tokens.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RULE = /([^{}\n]{1,200})\{([^{}]*)\}/g;
 const REPORT_TAGS = new Set(['body', 'h1', 'h2', 'h3', 'pre', 'table', 'td', 'th', '.page', '.meta', '.card', '.sev']);
-const KEEP = /statnum|stat>strong|stat>span|iconbtn/;
+const KEEP = /statnum|stat>strong|stat>span|iconbtn|brand-name|metrictext|token-total/;
 
 function selectorParts(selector) {
   const tail = selector.slice(selector.lastIndexOf('{') + 1).trim();
@@ -42,8 +42,8 @@ for (const file of files) {
   for (const rule of source.matchAll(RULE)) {
     const selector = rule[1];
     if (excluded(selector)) continue;
-    const { subject } = selectorParts(selector);
-    if (KEEP.test(subject)) continue;
+    const { subject, cleaned } = selectorParts(selector);
+    if (KEEP.test(subject) || KEEP.test(cleaned)) continue;
     for (const pattern of [/line-height\s*:\s*([^;}]+)/g, /lineHeight\s*:\s*([^,;}]+)/g]) {
       for (const match of rule[2].matchAll(pattern)) {
         const value = match[1].trim();

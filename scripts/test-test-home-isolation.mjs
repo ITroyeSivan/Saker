@@ -7,7 +7,8 @@ import { spawnSync } from 'node:child_process'
 import { runInNewContext } from 'node:vm'
 
 const runnerSource = readFileSync(new URL('./run-all-tests.mjs', import.meta.url), 'utf8')
-const exitStatement = runnerSource.trim().split('\n').at(-1)
+const exitStatement = runnerSource.split('\n').find(line => line.includes('process.exit(fail || failures.length'))?.trim()
+assert(exitStatement, 'regression runner exit statement must be discoverable')
 for (const [fail, failures, expected] of [[0, [], 0], [0, [{ status: 1 }], 1], [1, [], 1]]) {
   let exitCode
   runInNewContext(exitStatement, { fail, failures, process: { exit: value => { exitCode = value } } })

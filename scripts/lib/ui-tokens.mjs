@@ -16,6 +16,7 @@ export const RADIUS = Object.freeze({
   drawer: `${UI_KIT.radius.drawer}px`,
   pill: `${UI_KIT.radius.pill}px`,
 });
+export const RADIUS_ALLOWED = new Set(UI_KIT.radius.allowed.map(String));
 export const HEIGHT = Object.freeze({
   control: `${UI_KIT.height.control}px`,
   input: `${UI_KIT.height.input}px`,

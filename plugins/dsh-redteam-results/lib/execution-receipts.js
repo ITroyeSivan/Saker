@@ -12,11 +12,13 @@ import { acquireTargetSlot } from './request-pacing.js';
 import { resolveTaskIdentity, identityDenial, identityRequestHeaders } from './identity-binding.js';
 import { taskScopeIncludesUrl } from './task-scope.js';
 import { requestCredentialHeaders } from './request-import.js';
+import { EXECUTION_RECEIPT_INDEX_SCHEMA } from './execution-receipt-index.js';
 
 export const EXECUTION_RECEIPT_SCHEMA = `CREATE TABLE IF NOT EXISTS execution_receipts (
  session_id TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL,
  PRIMARY KEY(session_id,id)
-);`;
+);
+${EXECUTION_RECEIPT_INDEX_SCHEMA}`;
 const digest = value => createHash('sha256').update(value).digest('hex');
 // A receipt is current when it still belongs to the same request revision,
 // identity and integrity-checked response. Age alone never invalidates it:
@@ -284,6 +286,7 @@ export async function executeRecordedRequest(store, sessionId, input, jobStep, s
     requestBasis: basis(row, parsed.wireRequest), startedAt, completedAt: new Date().toISOString(), elapsedMs: Math.ceil(performance.now() - started),
     requestAttempts: 1, redirectFollowed: false, request: parsed.wireRequest, requestSha256: digest(parsed.wireRequest), ...result,
     impactVerified: false, evidenceLimit: 'Host captured execution only; recorded identity labels and impact still require independent verification.' };
+  stampExecutionReceiptCheck(record);
   store.db.exec('BEGIN IMMEDIATE');
   try {
     store.db.prepare('INSERT INTO execution_receipts (session_id,id,record) VALUES (?,?,?)').run(sessionId, record.id, JSON.stringify(record));
@@ -338,8 +341,8 @@ export async function executeDirectRequest(store, sessionId, input, signal) {
     // explicit URL supplied by the caller; never infer a wider scope.
     startTaskPolicy(store, sessionId, {
       mode: 'regular',
-      question: '自由测试：' + endpoint.origin,
-      userRequest: '自由测试：' + endpoint.origin,
+      question: '自由会话：' + endpoint.origin,
+      userRequest: '自由会话：' + endpoint.origin,
       target: endpoint.origin,
       budget: {},
     })
@@ -416,26 +419,196 @@ export async function executeDirectRequest(store, sessionId, input, signal) {
     evidenceLimit: 'Request and response were captured automatically. Status/body alone do not prove vulnerability impact.',
   }
 }
+
+export const EXECUTION_PREVIEW_CHAR_LIMIT = 8192
+export const EXECUTION_RECEIPT_CHECK_VERSION = 1
+
+function receiptStatusCode(record) {
+  const value = Number(record?.status)
+  return Number.isInteger(value) && value >= 100 && value <= 599 ? value : null
+}
+
+export function executionReceiptStatus(record) {
+  const statusCode = receiptStatusCode(record)
+  if (statusCode !== null) return { statusCode, statusState: 'recorded', statusValue: statusCode }
+  if (['timeout', 'transport-error', 'interrupted'].includes(String(record?.outcome || ''))) {
+    return { statusCode: null, statusState: 'no-response', statusValue: 'no-response' }
+  }
+  return { statusCode: null, statusState: 'unrecorded', statusValue: 'unrecorded' }
+}
+
+function receiptByteCount(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function receiptDigestRecorded(value) {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+function receiptOriginalReadiness(record) {
+  const status = executionReceiptStatus(record)
+  const requestRecorded = typeof record?.request === 'string'
+  const headRecorded = typeof record?.responseHead === 'string'
+  const bodyRecorded = typeof record?.responseBodyBase64 === 'string'
+  const responseExpected = status.statusState === 'recorded'
+    || ['response', 'redirect-not-followed', 'response-limit'].includes(String(record?.outcome || ''))
+    || headRecorded || bodyRecorded
+  if (!requestRecorded || (responseExpected && (!headRecorded || !bodyRecorded))) {
+    return { receiptCheck: 'missing', receiptCheckReason: 'receipt original bytes missing' }
+  }
+  if (status.statusState === 'no-response') {
+    return { receiptCheck: 'unchecked', receiptCheckReason: 'no response received; byte check not performed' }
+  }
+  if (!receiptDigestRecorded(record.requestSha256) || !receiptDigestRecorded(record.responseSha256)) {
+    return { receiptCheck: 'unchecked', receiptCheckReason: 'receipt digests not recorded' }
+  }
+  if (!headRecorded || !bodyRecorded) {
+    return { receiptCheck: 'unchecked', receiptCheckReason: 'response original not received; byte check not performed' }
+  }
+  return null
+}
+
+export function executionReceiptCheck(record, { body: suppliedBody } = {}) {
+  const readiness = receiptOriginalReadiness(record)
+  if (readiness) return readiness
+  try {
+    const body = Buffer.isBuffer(suppliedBody) ? suppliedBody : Buffer.from(record.responseBodyBase64, 'base64')
+    if (body.toString('base64') !== record.responseBodyBase64) throw new Error('receipt response bytes are not canonical base64')
+    if (digest(record.request) !== record.requestSha256) throw new Error('receipt request bytes failed integrity validation')
+    if (digest(Buffer.concat([Buffer.from(record.responseHead), body])) !== record.responseSha256)
+      throw new Error('receipt response bytes failed integrity validation')
+    const responseStatus = /^HTTP\/\S+ (\d{3})\b/.exec(record.responseHead)
+    // Deliberately compare the persisted numeric field, not a coerced string.
+    // This is the same strict metadata check used by the original reader.
+    if ((responseStatus ? Number(responseStatus[1]) : null) !== record.status)
+      throw new Error('receipt status differs from saved response head')
+    if (!Number.isSafeInteger(record.capturedBytes) || record.capturedBytes !== body.length)
+      throw new Error('receipt captured byte count differs from saved response body')
+    if (!Number.isSafeInteger(record.responseBytes) || record.responseBytes < body.length)
+      throw new Error('receipt response byte count differs from saved response body')
+    return { receiptCheck: 'passed', receiptCheckReason: '' }
+  } catch (error) {
+    return { receiptCheck: 'failed', receiptCheckReason: error?.message || 'receipt byte check failed' }
+  }
+}
+
+function storedReceiptCheck(record) {
+  const value = record?.receiptCheck
+  if (record?.receiptCheckVersion !== EXECUTION_RECEIPT_CHECK_VERSION
+    || !['passed', 'failed', 'missing', 'unchecked'].includes(value)) return null
+  return {
+    receiptCheck: value,
+    receiptCheckReason: value === 'passed' ? '' : String(record.receiptCheckReason || ''),
+  }
+}
+
+export function executionReceiptVersion(store, sessionId, record, { context } = {}) {
+  try {
+    if (!receiptDigestRecorded(record?.requestBasis))
+      return { requestVersionState: 'unchecked', requestVersionReason: 'receipt request basis not recorded' }
+    if (record.source === 'host-project-http-execution') {
+      if (record.projectRunId === undefined || record.projectCheckId === undefined
+        || typeof record.request !== 'string')
+        return { requestVersionState: 'unchecked', requestVersionReason: 'project receipt request basis incomplete' }
+      const matches = digest(JSON.stringify(['project', record.projectRunId, record.projectCheckId, record.request]))
+        === record.requestBasis
+      return matches
+        ? { requestVersionState: 'current', requestVersionReason: '' }
+        : { requestVersionState: 'historical', requestVersionReason: 'project request basis changed' }
+    }
+    if (!record.requestId || !record.requestRevision)
+      return { requestVersionState: 'unchecked', requestVersionReason: 'receipt request version not recorded' }
+    const currentContext = context === undefined ? readTaskContext(store, sessionId) : context
+    const currentRows = (currentContext?.requests || [])
+      .filter(row => String(row.id) === String(record.requestId)
+        && String(row.revision) === String(record.requestRevision))
+    if (currentRows.length === 1) {
+      let canonical = ''
+      try { canonical = parseRequest(currentRows[0]).wireRequest } catch { canonical = '' }
+      const matches = (canonical !== '' && basis(currentRows[0], canonical) === record.requestBasis)
+        || basis(currentRows[0]) === record.requestBasis
+      return matches
+        ? { requestVersionState: 'current', requestVersionReason: '' }
+        : { requestVersionState: 'historical', requestVersionReason: 'receipt request revision changed' }
+    }
+    let archived = null
+    try {
+      archived = store.db.prepare(`SELECT 1 AS found FROM task_context_records
+        WHERE session_id=? AND kind='requests' AND record_id=? AND version=?`)
+        .get(sessionId, record.requestId, record.requestRevision)
+    } catch { archived = null }
+    if (archived) return { requestVersionState: 'historical', requestVersionReason: 'receipt belongs to a historical request version' }
+    return { requestVersionState: 'unchecked', requestVersionReason: 'current request version not found' }
+  } catch {
+    return { requestVersionState: 'unchecked', requestVersionReason: 'request version could not be checked' }
+  }
+}
+
+export function executionReceiptProjection(store, sessionId, record, options = {}) {
+  const status = executionReceiptStatus(record)
+  const receiptCheck = options.receiptCheck || executionReceiptCheck(record, { body: options.body })
+  const requestVersion = executionReceiptVersion(store, sessionId, record, options)
+  const capturedBytes = receiptByteCount(record?.capturedBytes)
+  const responseBytes = receiptByteCount(record?.responseBytes)
+  const partialResponse = capturedBytes !== null && responseBytes !== null && responseBytes > capturedBytes
+  let previewTruncated = null
+  if (Buffer.isBuffer(options.body)) {
+    previewTruncated = options.body.toString('utf8').length > EXECUTION_PREVIEW_CHAR_LIMIT
+  } else if (typeof record?.responseBodyBase64 === 'string') {
+    try {
+      previewTruncated = Buffer.from(record.responseBodyBase64, 'base64').toString('utf8').length
+        > EXECUTION_PREVIEW_CHAR_LIMIT
+    } catch { previewTruncated = null }
+  }
+  return {
+    ...status,
+    ...receiptCheck,
+    capturedBytes, responseBytes, partialResponse, previewTruncated,
+    previewLimit: EXECUTION_PREVIEW_CHAR_LIMIT,
+    ...requestVersion,
+  }
+}
+
+export function executionReceiptListProjection(store, sessionId, record, options = {}) {
+  const status = executionReceiptStatus(record)
+  const requestVersion = executionReceiptVersion(store, sessionId, record, options)
+  const capturedBytes = receiptByteCount(record?.capturedBytes)
+  const responseBytes = receiptByteCount(record?.responseBytes)
+  const partialResponse = capturedBytes !== null && responseBytes !== null && responseBytes > capturedBytes
+  const missing = receiptOriginalReadiness(record)
+  const receiptCheck = missing || storedReceiptCheck(record)
+    || { receiptCheck: 'unchecked', receiptCheckReason: 'receipt has not been verified for this list; open detail to check the original' }
+  return {
+    ...status,
+    ...receiptCheck,
+    capturedBytes, responseBytes, partialResponse, previewTruncated: null,
+    previewLimit: EXECUTION_PREVIEW_CHAR_LIMIT,
+    ...requestVersion,
+  }
+}
+
+export function stampExecutionReceiptCheck(record, options = {}) {
+  const check = executionReceiptCheck(record, options)
+  record.receiptCheckVersion = EXECUTION_RECEIPT_CHECK_VERSION
+  record.receiptCheck = check.receiptCheck
+  record.receiptCheckReason = check.receiptCheckReason || ''
+  return record
+}
+
 export function readExecutionReceipt(store, sessionId, id) {
   const record = store.db.prepare('SELECT record FROM execution_receipts WHERE session_id=? AND id=?').get(sessionId, id);
   if (!record) throw new Error('execution receipt not found in current session');
   const result = JSON.parse(record.record);
-  let current = false, integrityValid = false, currentReason = '';
+  let current = false, currentReason = '';
+  let body = null;
+  if (typeof result.responseBodyBase64 === 'string') body = Buffer.from(result.responseBodyBase64, 'base64');
+  const receiptCheck = executionReceiptCheck(result, { body });
+  if (receiptCheck.receiptCheck !== 'passed') {
+    currentReason = receiptCheck.receiptCheckReason;
+    return { ...result, current: false, integrityValid: false, currentReason,
+      ...executionReceiptProjection(store, sessionId, result, { body, receiptCheck }) };
+  }
   try {
-    // Validate saved bytes before exposing them as evidence. A digest detects
-    // damaged/replaced content; it does not authenticate a rewritten database.
-    if (typeof result.request !== 'string' || typeof result.responseHead !== 'string'
-      || typeof result.responseBodyBase64 !== 'string') throw new Error('receipt original bytes missing');
-    const body = Buffer.from(result.responseBodyBase64, 'base64');
-    if (body.toString('base64') !== result.responseBodyBase64
-      || digest(result.request) !== result.requestSha256
-      || digest(Buffer.concat([Buffer.from(result.responseHead), body])) !== result.responseSha256)
-      throw new Error('receipt original bytes failed integrity validation');
-    const status = /^HTTP\/\S+ (\d{3})\b/.exec(result.responseHead);
-    if ((status ? Number(status[1]) : null) !== result.status
-      || result.capturedBytes !== body.length || !Number.isSafeInteger(result.responseBytes)
-      || result.responseBytes < body.length) throw new Error('receipt metadata differs from captured bytes');
-    integrityValid = true;
     if (result.source === 'host-project-http-execution') {
       // 项目回执不绑定实战研究方向；按自身 run/check 与请求原文核对是否仍匹配。
       current = digest(JSON.stringify(['project', result.projectRunId, result.projectCheckId, result.request])) === result.requestBasis;
@@ -449,8 +622,14 @@ export function readExecutionReceipt(store, sessionId, id) {
       current = (canonical !== '' && basis(currentRow, canonical) === result.requestBasis) || basis(currentRow) === result.requestBasis;
       if (!current) currentReason = 'receipt request revision changed';
     }
-  } catch (error) { currentReason = error.message; /* Historical bytes remain readable, never silently repaired. */ }
-  return { ...result, current, integrityValid, currentReason };
+  } catch (error) {
+    currentReason = error.message;
+  }
+  return { ...result, current, integrityValid: true, currentReason,
+    ...executionReceiptProjection(store, sessionId, result, {
+      body,
+      receiptCheck: { receiptCheck: 'passed', receiptCheckReason: '' },
+    }) };
 }
 export function executionReceiptSummary(record) {
   const { request, responseHead, responseBodyBase64, requestBasis, ...summary } = record;

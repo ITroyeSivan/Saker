@@ -79,18 +79,26 @@ function reviewRowView(row, headSeq, basisDigest) {
   }
 }
 
-function encodeCursor(offset) {
-  return Buffer.from(JSON.stringify({ offset }), 'utf8').toString('base64url')
+function encodeCursor(value) {
+  return Buffer.from(JSON.stringify({ v: 2, ...value }), 'utf8').toString('base64url')
 }
-function decodeCursor(cursor) {
-  if (!cursor) return 0
+function decodeCursor(cursor, binding = {}) {
+  if (!cursor) return { beforeSeq: null, legacy: false, invalid: false }
   try {
     const value = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'))
-    return Number.isSafeInteger(value.offset) && value.offset >= 0 ? value.offset : 0
-  } catch { return 0 }
+    const valid = value.v === 2
+      && Number.isSafeInteger(value.beforeSeq) && value.beforeSeq > 0
+      && String(value.rootId || '') === String(binding.rootId || '')
+      && String(value.findingId || '') === String(binding.findingId || '')
+      && String(value.roundId || '') === String(binding.roundId || '')
+    if (valid) return { beforeSeq: value.beforeSeq, legacy: false, invalid: false }
+    // Offset cursors were the previous contract. They cannot be reused after
+    // an append/rewrite, so callers must restart at the newest page.
+    return { beforeSeq: null, legacy: Number.isSafeInteger(value.offset), invalid: !Number.isSafeInteger(value.offset) }
+  } catch { return { beforeSeq: null, legacy: false, invalid: true } }
 }
 
-export function readFindingEvidenceReviews(store, rootId, finding, resolvedRefs = null, { historyLimit = 10 } = {}) {
+export function readFindingEvidenceReviews(store, rootId, finding, resolvedRefs = null, { historyLimit = 10, roundId = '' } = {}) {
   const basis = reviewBasisDigest(finding, resolvedFor(store, rootId, finding, resolvedRefs))
   const rows = store.db.prepare(`SELECT * FROM finding_evidence_reviews WHERE session_id=? AND finding_id=?
     ORDER BY review_seq DESC`).all(rootId, String(finding.id || ''))
@@ -105,7 +113,9 @@ export function readFindingEvidenceReviews(store, rootId, finding, resolvedRefs 
     basisDigest: basis.basisDigest,
     reviewHead: head,
     reviewHistory: views.slice(0, take),
-    reviewHistoryCursor: rows.length > take ? encodeCursor(take) : null,
+    reviewHistoryCursor: rows.length > take ? encodeCursor({
+      beforeSeq: views[take - 1].reviewSeq, rootId: String(rootId), findingId: String(finding.id || ''), roundId: String(roundId || ''),
+    }) : null,
     reviewTotal: rows.length,
     reviewCounts: counts,
     headState: !head ? 'none' : head.current ? 'current' : 'stale',
@@ -114,7 +124,7 @@ export function readFindingEvidenceReviews(store, rootId, finding, resolvedRefs 
   }
 }
 
-export function listFindingEvidenceReviews(store, rootId, findingId, { cursor = '', limit = 20 } = {}) {
+export function listFindingEvidenceReviews(store, rootId, findingId, { cursor = '', limit = 20, roundId = '' } = {}) {
   const id = String(findingId || '')
   const root = String(rootId || '')
   if (!id || !root) throw Object.assign(new Error('缺少 rootId 或 findingId'), { code: 'MISSING_PREREQUISITE' })
@@ -125,15 +135,24 @@ export function listFindingEvidenceReviews(store, rootId, findingId, { cursor = 
     ORDER BY review_seq DESC`).all(root, id)
   const headSeq = rows.length ? rows[0].review_seq : null
   const take = Math.max(1, Math.min(50, Number(limit) || 20))
-  const offset = decodeCursor(cursor)
-  const page = rows.slice(offset, offset + take).map(row => reviewRowView(row, headSeq, basis.basisDigest))
+  const decoded = decodeCursor(cursor, { rootId: root, findingId: id, roundId })
+  const staleCursor = !!cursor && (decoded.legacy || decoded.invalid)
+  const source = decoded.beforeSeq
+    ? rows.filter(row => Number(row.review_seq) < decoded.beforeSeq)
+    : rows
+  const pageRows = source.slice(0, take)
+  const page = pageRows.map(row => reviewRowView(row, headSeq, basis.basisDigest))
+  const hasMore = source.length > pageRows.length
   return {
     ok: true,
     data: page,
     basisDigest: basis.basisDigest,
     findingRevision: basis.findingRevision,
-    page: { nextCursor: offset + page.length < rows.length ? encodeCursor(offset + page.length) : null,
-      hasMore: offset + page.length < rows.length, total: rows.length, totalKnown: true },
+    page: { nextCursor: hasMore ? encodeCursor({
+      beforeSeq: pageRows[pageRows.length - 1].review_seq, rootId: root, findingId: id, roundId,
+    }) : null, hasMore, total: rows.length, totalKnown: true },
+    staleCursor,
+    notices: staleCursor ? ['旧偏移游标不可继续使用，已回到最新一批复核记录并替换列表'] : [],
   }
 }
 

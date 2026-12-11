@@ -1,8 +1,8 @@
 // dsh-sec-config — web client.
 // Registers a "安全配置" settings section: local tool paths, service endpoints
-// (Burp/Yakit), DNSLog, API keys, and an operator password-change form. All
-// settings edits go through the plugin's loopback RPC; password change POSTs
-// to /auth/change-password (master-key authorized).
+// (Burp/Yakit), DNSLog, API keys, and local security policy. All settings edits
+// go through the plugin's loopback RPC; the official Desktop has no legacy
+// web login route, so this page does not render a password-change form.
 window.__ModuleLoader__.load({ id: '@dsh-external/dsh-sec-config', factory: (require) => {
 var module = { exports: {} }; var exports = module.exports;
 'use strict';
@@ -421,7 +421,17 @@ function ConfigForm(props) {
     setMountingName(name);
     rpc(props.connection, 'settings/mutate', { ops: [{ op: 'set', path: ['services'], value: nextServices }] })
       .then(function (r) { return r && r.ok ? rpc(props.connection, 'mount-services', {}) : null; })
-      .then(function () {
+      .then(function (m) {
+        var value = m && m.value ? m.value : m;
+        var conflicts = value && Array.isArray(value.conflicts) ? value.conflicts : [];
+        var missing = value && Array.isArray(value.missingProxy) ? value.missingProxy : [];
+        if (conflicts.length) {
+          setMsg('MCP 工作台已有同名手动服务器（' + conflicts.map(function (item) { return item.name; }).join('、') + '），未覆盖；请到 MCP 工作台处理。');
+        } else if (missing.length) {
+          setMsg('已同步，但 Burp 代理文件缺失：' + missing.join('、') + '；请先补齐代理文件。');
+        } else if (value && value.synced && value.synced.length) {
+          setMsg('已同步到 MCP 工作台：' + value.synced.join('、'));
+        }
         setMountingName(null);
         setTimeout(refreshStatus, 600);
         setTimeout(refreshStatus, 1800);
@@ -495,46 +505,6 @@ function ConfigForm(props) {
     React.createElement('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
       React.createElement('button', { type: 'button', disabled: busy, style: btnStyle(true), onClick: save }, busy ? '保存中…' : '保存配置'),
       msg ? React.createElement('span', { style: msgStyle(msg === '已保存') }, msg) : null));
-}
-
-function PasswordForm(props) {
-  var [masterKey, setMasterKey] = useState('');
-  var [newPassword, setNewPassword] = useState('');
-  var [confirm, setConfirm] = useState('');
-  var [busy, setBusy] = useState(false);
-  var [msg, setMsg] = useState('');
-  var [ok, setOk] = useState(false);
-
-  function submit() {
-    setBusy(true); setMsg(''); setOk(false);
-    fetch('/auth/change-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ masterKey: masterKey, newPassword: newPassword, confirm: confirm }).toString(),
-    }).then(function (r) { return r.json().catch(function () { return {}; }); }).then(function (data) {
-      setBusy(false);
-      if (data && data.ok) {
-        setOk(true);
-        setMsg('密码已修改，所有会话已失效，请重新登录。');
-        setTimeout(function () { window.location.href = '/login.html'; }, 2500);
-      } else {
-        setMsg('修改失败：' + ((data && data.error) || '未知错误'));
-      }
-    }).catch(function (e) { setBusy(false); setMsg('请求失败：' + String(e && e.message || e)); });
-  }
-
-  return React.createElement('div', null,
-    React.createElement('div', { style: groupTitleStyle() }, '修改登录密码'),
-    React.createElement('div', { style: { fontSize: 12, color: 'var(--dsw-alias-label-tertiary,#6e6e73)', marginBottom: 8 } }, '需要管理密钥（首次启动时打印在终端日志，仅显示一次）；修改后所有已登录会话立即失效。'),
-    React.createElement('label', { style: labelStyle() }, '管理密钥'),
-    React.createElement(Input, { type: 'password', value: masterKey, onChange: setMasterKey }),
-    React.createElement('label', { style: labelStyle() }, '新密码（至少 8 位）'),
-    React.createElement(Input, { type: 'password', value: newPassword, onChange: setNewPassword }),
-    React.createElement('label', { style: labelStyle() }, '确认新密码'),
-    React.createElement(Input, { type: 'password', value: confirm, onChange: setConfirm }),
-    React.createElement('div', { style: { marginTop: 12 } },
-      React.createElement('button', { type: 'button', disabled: busy, style: btnStyle(true), onClick: submit }, busy ? '提交中…' : '修改密码'),
-      msg ? React.createElement('div', { style: msgStyle(ok) }, msg) : null));
 }
 
 // One row of a service-endpoint field plus its MCP 工作台 badge + apply button.
@@ -1049,9 +1019,7 @@ function Page(props) {
     React.createElement('hr', { style: { border: 'none', borderTop: '1px solid var(--dsw-alias-border-l1,#e4e4e7)', margin: '24px 0' } }),
     React.createElement(EndpointProfiles, { connection: props.connection, onChanged: function () { setRev(function (n) { return n + 1; }); } }),
     React.createElement('hr', { style: { border: 'none', borderTop: '1px solid var(--dsw-alias-border-l1,#e4e4e7)', margin: '24px 0' } }),
-    React.createElement(EgressPolicy, { connection: props.connection }),
-    React.createElement('hr', { style: { border: 'none', borderTop: '1px solid var(--dsw-alias-border-l1,#e4e4e7)', margin: '24px 0' } }),
-    React.createElement(PasswordForm, { connection: props.connection }));
+    React.createElement(EgressPolicy, { connection: props.connection }));
 }
 
 function apply(ctx) {

@@ -386,6 +386,31 @@ const skillsRoot = path.join(HOME, "skills");
 	for (const d of [t1, t2, t3]) fs.rmSync(d, { recursive: true, force: true });
 }
 
+// ── 13. 随包技能文案必须对应当前三模式/浏览器通道 ─────────────────────────
+{
+	const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+	const skillFiles = [];
+	for (const name of fs.readdirSync(path.join(repoRoot, "shared", "skills"))) {
+		const file = path.join(repoRoot, "shared", "skills", name, "SKILL.md");
+		if (fs.existsSync(file)) skillFiles.push(file);
+	}
+	for (const preset of fs.readdirSync(path.join(repoRoot, "preset"))) {
+		const dir = path.join(repoRoot, "preset", preset, "skills");
+		if (!fs.existsSync(dir)) continue;
+		for (const name of fs.readdirSync(dir)) {
+			const file = path.join(dir, name, "SKILL.md");
+			if (fs.existsSync(file)) skillFiles.push(file);
+		}
+	}
+	const oldTerms = /双预设|claude|codex CLI|subagent_claude|chrome-devtools-mcp|playwright-mcp|Stagehand|stagehand_/;
+	const offenders = skillFiles.filter((file) => oldTerms.test(fs.readFileSync(file, "utf8")));
+	ok("随包技能不再引用旧双预设/外部 CLI/旧浏览器 MCP", offenders.length === 0, offenders.join(","));
+	const browser = fs.readFileSync(path.join(repoRoot, "shared", "skills", "browser-recon", "SKILL.md"), "utf8");
+	ok("browser-recon 使用 Chrome for Testing + CDP", /Chrome for Testing \+ CDP/.test(browser));
+	const review = fs.readFileSync(path.join(repoRoot, "shared", "skills", "independent-review", "SKILL.md"), "utf8");
+	ok("independent-review 仅使用 DSH 内置子代理", /DSH 内置子代理/.test(review) && /外部 CLI 协作和跨 harness 双签已退役/.test(review));
+}
+
 fs.rmSync(HOME, { recursive: true, force: true });
 fs.rmSync(OUTSIDE, { recursive: true, force: true });
 console.log(fail === 0 ? `\nall ${pass} tests passed` : `\n${fail} FAILED, ${pass} passed`);

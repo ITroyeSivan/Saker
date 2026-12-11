@@ -97,7 +97,8 @@ try {
     const ui=harness('ResultsView',{fixedArea:'findings'});await ui.mount();await ui.flush();
     assert(ui.calls.some(call=>call.endpoint==='counts.session'&&call.payload.sessionId==='current'),'发现页只读本会话计数');
     assert(!ui.calls.some(call=>call.endpoint==='counts.all'),'发现页不读全库计数');
-    assert.equal(ui.state[3].pentest,1);assert.equal(ui.state[3]['code-audit'],0);
+    const counts=ui.state.find(value=>value&&typeof value==='object'&&Object.hasOwn(value,'pentest'));
+    assert(counts,'counts state must be updated');assert.equal(counts.pentest,1);assert.equal(counts['code-audit'],0);
     assert.equal(ui.find(n=>n.type?.name==='ModePage').props.scope,'session');
   });
   await test('all-session counts are only requested when history is explicitly selected',async()=>{
@@ -115,9 +116,10 @@ try {
     await ui.mount();await ui.flush();
     assert.equal(pending.length,2,'重复刷新会产生更新的 revision');
     pending[1].resolve({counts:{pentest:2}});await flush();
-    assert.equal(ui.state[3].pentest,2);
+    const latestCounts=()=>ui.state.find(value=>value&&typeof value==='object'&&Object.hasOwn(value,'pentest'));
+    assert.equal(latestCounts().pentest,2);
     pending[0].resolve({counts:{pentest:1}});await flush();
-    assert.equal(ui.state[3].pentest,2,'迟到的旧响应不得覆盖最新计数');
+    assert.equal(latestCounts().pentest,2,'迟到的旧响应不得覆盖最新计数');
   });
   await test('the 测试资料 tab lists current website inputs from the real store and never starts a model or task call',async()=>{
     saveTaskContext(store,'current',{assets:[{id:'a1',url:'https://current.invalid/',inScope:true,reachable:true,source:'manual'}],

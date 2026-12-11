@@ -83,7 +83,7 @@ assert.equal(latest.zip, `${currentName}.zip`, 'LATEST.json must point to the cu
 assert.equal(sha256(join(releases, latest.zip)), latest.zipSha256, 'LATEST ZIP digest must match disk');
 const checksumText = readFileSync(join(releases, latest.checksum), 'utf8').trim().split(/\s+/)[0];
 assert.equal(checksumText.toUpperCase(), latest.zipSha256.toUpperCase(), 'ZIP .sha256 file must match LATEST.json');
-for (const helper of ['desktop-process.mjs', 'desktop-shortcut-policy.mjs', 'desktop-backup.mjs', 'product-plugins.mjs'])
+for (const helper of ['desktop-process.mjs', 'desktop-shortcut-policy.mjs', 'desktop-backup.mjs', 'desktop-rollback.mjs', 'product-plugins.mjs'])
   assert(existsSync(join(currentDir, 'scripts', 'lib', helper)), `release is missing install helper: ${helper}`);
 console.log(`ok ${dirs.length} release directories verified, ${checked} artifacts match their recorded sha256`);
 console.log(`ok current release ${currentName}: buildId=${buildInfo.buildId} zipSha256=${latest.zipSha256}`);

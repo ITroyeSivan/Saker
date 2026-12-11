@@ -4,6 +4,7 @@ import type { DiagnoseReport, ServerDraft, ServerLive, Translate } from './contr
 export declare function ServerCard(props: {
     server: ServerDraft;
     live: ServerLive | undefined;
+    draft?: boolean;
     open: boolean;
     onToggle(): void;
     t: Translate;

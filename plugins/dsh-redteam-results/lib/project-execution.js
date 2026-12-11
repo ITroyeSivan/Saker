@@ -12,6 +12,7 @@ import { redactHeaders, redactText } from './redaction.js';
 import { readTaskContext } from './task-context.js';
 import { responseBodyText } from './response-body.js';
 import { taskScopeIncludesUrl } from './task-scope.js';
+import { stampExecutionReceiptCheck } from './execution-receipts.js';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const authHeaderRevision = headers => digest(JSON.stringify(Object.entries(headers || {})
@@ -303,6 +304,7 @@ export async function executeProjectHttp(store, sessionId, runId, checkId, input
   };
   const decoded = responseBodyText(record);
   if (!decoded.available) { record.bodyUnavailable = true; record.complete = false; record.bodyReadError = decoded.text; }
+  stampExecutionReceiptCheck(record);
   store.db.prepare('INSERT INTO execution_receipts (session_id,id,record) VALUES (?,?,?)').run(sessionId, record.id, JSON.stringify(record));
   await finishProjectAction(store, sessionId, runId, begun.action.actionId, {
     executionState: 'completed', requestRef: record.id,

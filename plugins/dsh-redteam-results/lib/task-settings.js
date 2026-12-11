@@ -83,7 +83,7 @@ export function readSettingsMeta(store, sessionId) {
   };
   return {
     sessionId: root, rootSessionId: root, revision: 0, roundSequence: 0,
-    knowledgeRevision: 0, knowledgeEnabled: false, referenceStrategy: DEFAULT_REFERENCE_STRATEGY,
+    knowledgeRevision: 0, knowledgeEnabled: true, referenceStrategy: DEFAULT_REFERENCE_STRATEGY,
     schemaVersion: SETTINGS_SCHEMA_VERSION, updatedAt: '', virtual: true,
   };
 }
@@ -91,7 +91,7 @@ function ensureMeta(store, sessionId, initial = {}) {
   const current = readSettingsMeta(store, sessionId);
   if (!current.virtual) return current;
   const at = nowIso();
-  const enabled = initial.knowledgeEnabled === true ? 1 : 0;
+  const enabled = initial.knowledgeEnabled !== false ? 1 : 0;
   const strategy = REFERENCE_STRATEGIES.includes(initial.referenceStrategy)
     ? initial.referenceStrategy : DEFAULT_REFERENCE_STRATEGY;
   store.db.prepare(`INSERT INTO task_settings_meta
@@ -406,7 +406,7 @@ export function settingsView(store, sessionId, options = {}) {
     };
   }
   let knowledge = {
-    enabled: meta.knowledgeEnabled,
+    enabled: true,
     strategy: meta.referenceStrategy,
     revision: meta.knowledgeRevision,
   };
@@ -645,7 +645,7 @@ function applyCompetition(store, sessionId, meta, scene, patch, host) {
       delete next.budget.roundStartedAt;
     }
   }
-  if (patch.direction !== undefined) throw new Error('该设置不适用于比赛模式');
+  if (patch.direction !== undefined) throw new Error('该设置不适用于做比赛题');
   const changed = stableJson(next) !== before;
   if (changed) {
     const record = {
@@ -675,7 +675,7 @@ function assertCapabilities(patch, capabilities, sceneId) {
   if (patch.budget?.modelCalls !== undefined && patch.budget.modelCalls !== null && !capabilities.supports.modelCalls)
     throw new Error('当前宿主没有模型请求准入能力，不能保存模型调用上限');
   if (sceneId === 'competition' && patch.budget?.unmeteredToolCalls !== undefined)
-    throw new Error('比赛模式不支持未计量通道上限');
+    throw new Error('做比赛题不支持未计量通道上限');
 }
 function changeList(before, after) {
   const out = [];

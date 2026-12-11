@@ -10,6 +10,8 @@ var SAKER_UI_KIT_CSS = "/* 5.7 共享组件层：Button / Input / Select / Badge
 /* SAKER-UI-KIT:END */
 var React = require("react");
 var useState = React.useState, useEffect = React.useEffect, useCallback = React.useCallback, useRef = React.useRef;
+var sakerFrame = typeof requestAnimationFrame === "function" ? requestAnimationFrame
+	: function (callback) { return setTimeout(callback, 0); };
 
 var dshCsrf = {};
 // 0.2.1 把插件自注册路由挂在 /api 前缀下；0.2.0 仍是根路径。
@@ -1605,7 +1607,7 @@ var CHAT_COOPERATION = {auto:'自行推进','confirm-data-change':'改动网站�
 var CHAT_COOPERATION_HINT = {auto:'在已确认的范围和操作权限内继续；缺账号或关键信息时集中询问。','confirm-data-change':'读取和分析继续；提交、修改或删除业务数据前先确认当前操作及预计影响。','confirm-step':'先说明本步骤要检查什么，确认后执行该步骤内必要调用；不为每条请求重复弹窗。'};
 var CHAT_REPORTING = {end:'任务结束时',notable:'发现问题或需要帮助时',step:'每完成一个检查步骤时'};
 function ChatIcon(props) {
-  var paths={direction:'M4 6h12M4 12h8M4 18h4',module:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',users:'M14 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M8 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 20v-2a4 4 0 0 0-3-3.87M16 2.13a4 4 0 0 1 0 7.75',chat:'M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9H13a8.48 8.48 0 0 1 8 8v.5',prompt:'M4 4h16v16H4zM8 8h8M8 12h8M8 16h4',settings:'M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4',more:'M5 12h.01M12 12h.01M19 12h.01',flow:'M4 5h6v4H4zM14 5h6v4h-6zM9 15h6v4H9zM7 9v3h10V9M12 12v3',globe:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3',code:'M9 18l-6-6 6-6M15 6l6 6-6 6',flag:'M5 21V4M5 5h11l-1.5 4L16 13H5'};
+  var paths={direction:'M4 6h12M4 12h8M4 18h4',module:'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',users:'M14 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M8 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 20v-2a4 4 0 0 0-3-3.87M16 2.13a4 4 0 0 1 0 7.75',chat:'M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9H13a8.48 8.48 0 0 1 8 8v.5',prompt:'M4 4h16v16H4zM8 8h8M8 12h8M8 16h4',settings:'M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4',more:'M5 12h.01M12 12h.01M19 12h.01',flow:'M4 5h6v4H4zM14 5h6v4h-6zM9 15h6v4H9zM7 9v3h10V9M12 12v3',globe:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3',code:'M9 18l-6-6 6-6M15 6l6 6-6 6',flag:'M5 21V4M5 5h11l-1.5 4L16 13H5',chevronDown:'M6 9l6 6 6-6',check:'M5 12l4 4L19 6'};
   return React.createElement('svg',{width:14,height:14,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},React.createElement('path',{d:paths[props.name]||paths.settings}));
 }
 
@@ -1679,30 +1681,36 @@ function ChatPromptEditor(props) {
   var values=useState({}), text=useState(''), editMode=useState('fields');
   var saveState=useState(''), notice=useState(''), busy=useState(false), optional=useState(false);
   var importNotice=useState(''), importRef=useRef(null);
-  var drafts=useState({}), favorites=useState(loadPromptFavorites()), conflict=useState(null), saveAsName=useState('');
-  var draftRev=useRef(0), alive=useRef(true), pending=useRef(Promise.resolve()), openBtn=useRef(null), focusDone=useRef(false), composing=useRef(false);
-  // 当前选中的模板：persist 的回调是异步的，闭包里的 selectedId[0] 是**发起那次渲染**的值，
-  // 用它判断"存的还是不是当前模板"会误判（真机复现：切模板后新模板的保存被旧 revision 顶掉）。
+  var drafts=useRef({}), favorites=useState(loadPromptFavorites()), conflicts=useState({}), saveAsName=useState('');
+  var archiveConfirm=useState(false);
+  var browsing=useState(false), templateSearch=useRef(null), templateHeading=useRef(null);
+  var templateFocus=useRef('');
+  var alive=useRef(true), pending=useRef(Promise.resolve()), focusDone=useRef(false), composing=useRef(false);
+  var overlayRef=useRef(null);
   var selectedRef=useRef('');
-  var dirty=useRef(false), debounce=useRef(0);
+  var dirty=useRef(false), debounce=useRef(0), flushOnExit=useRef(null);
   var fields=lib[0]?lib[0].fields:{};
   var all=lib[0]?lib[0].builtin.concat(lib[0].user.templates):[];
   if(selectedId[0]==='__new_prompt__')all=all.concat([{id:'__new_prompt__',title:'空白模板',group:'自定义',text:'',required:[],optional:[],draftOnly:true}]);
   var selected=all.find(function(row){return row.id===selectedId[0];})||null;
+  var conflict=conflicts[0][selectedId[0]];
   function persist(id, body) {
-    if(!id)return pending.current;
-    return pending.current.catch(function(){}).then(function(){return api('prompt.draft',{sessionId:props.sessionId,action:'save',templateId:id,expectedRevision:body.expectedRevision,mode:props.mode,editMode:body.editMode,fields:body.fields,text:body.text});}).then(function(result){
+    // The editor reads its latest local text immediately. Only the acknowledged
+    // revision changes when an earlier save finishes.
+    drafts.current[id]=Object.assign({},body,{revision:drafts.current[id]?.revision||0});
+    pending.current=pending.current.then(function(){
+      return api('prompt.draft',{sessionId:props.sessionId,action:'save',templateId:id,expectedRevision:drafts.current[id].revision,mode:props.mode,editMode:body.editMode,fields:body.fields,text:body.text});
+    }).then(function(result){
       if(!result.ok)throw Error(chatError(result));
-      if(result.draft&&result.draft.conflict){if(alive.current)conflict[1](result.draft);return;}
-      // 只有「这次存的还是当前选中的模板」才更新 draftRev：switchTo 会异步把上一个模板再存一次，
-      // 无条件回写会把当前模板的 revision 覆盖成上一个模板的，之后对新模板的保存直接冲突、
-      // 用户刚编辑的内容静默丢失（2026-10-17 真机复现）。
-      // 内存里的草稿表也要跟着更新：它只在打开抽屉时加载一次，不回写的话
-      // 「编辑 → 切模板 → 切回来」会恢复成保存前的旧值（2026-10-18 真机复现：
-      // S01 的 检查重点 明明已落库，切回来却是空的）。
-      drafts[1](function(previous){var next=Object.assign({},previous);next[id]=result.draft;return next;});
-      if(alive.current){if(id===selectedRef.current)draftRev.current=result.draft.revision;saveState[1]('草稿已保存');}
-    }).catch(function(error){if(alive.current)saveState[1]('草稿保存失败：'+error.message);});
+      if(result.draft.conflict){
+        if(alive.current)conflicts[1](function(previous){return Object.assign({},previous,{[id]:result.draft});});
+        return;
+      }
+      var latest=drafts.current[id];
+      drafts.current[id]=Object.assign({},latest,{revision:result.draft.revision});
+      if(alive.current&&id===selectedRef.current&&latest.text===body.text&&!dirty.current)saveState[1]('草稿已保存');
+    }).catch(function(error){if(alive.current&&id===selectedRef.current)saveState[1]('草稿保存失败：'+error.message);});
+    return pending.current;
   }
   // 500ms 防抖保存 + 关闭时提交最后一版（v6 第 3.3 节第 7 条）：编辑停下就落一次，
   // 关抽屉/切模板/插入都不丢稿。dirty 只由真实编辑置位，避免"打开就写一次"。
@@ -1710,8 +1718,9 @@ function ChatPromptEditor(props) {
   function flushDraft(){
     if(!dirty.current||!selectedId[0])return pending.current;
     dirty.current=false;
-    return persist(selectedId[0],{expectedRevision:draftRev.current,editMode:editMode[0],fields:values[0],text:text[0]});
+    return persist(selectedId[0],{editMode:editMode[0],fields:values[0],text:text[0]});
   }
+  flushOnExit.current=flushDraft;
   useEffect(function(){
     if(!props.open||!dirty.current)return;
     if(debounce.current)clearTimeout(debounce.current);
@@ -1722,32 +1731,50 @@ function ChatPromptEditor(props) {
     if(props.open)return;
     if(debounce.current){clearTimeout(debounce.current);debounce.current=0;}
     flushDraft();
+    browsing[1](false);
   },[props.open]);
-  function load(){alive.current=true;var active=true;
+  function load(){
     return Promise.all([api('prompt.library',{sessionId:props.sessionId,scene:props.scene,action:'list'}),api('prompt.draft',{sessionId:props.sessionId,action:'list'})]).then(function(res){
       if(!res[0].ok||!res[1].ok)throw Error(chatError(!res[0].ok?res[0]:res[1]));
-      if(!active)return;
+      if(!alive.current)return;
       lib[1](res[0]);
-      var map={};res[1].drafts.forEach(function(d){map[d.templateId]=d;});drafts[1](map);
+      var map={};res[1].drafts.forEach(function(d){map[d.templateId]=d;});drafts.current=Object.assign(map,drafts.current);
+      if(selectedRef.current)return;
       // 无草稿时保持空白编辑，没有默认选中项；已有草稿恢复**最近编辑**的那一条。
       // 按 revision 排是错的：那是每个模板各自的计数器，改过次数多的模板会压过刚编辑过的那条。
-      var recent=res[1].drafts.slice().sort(function(a,b){
+      var available={};res[0].builtin.concat(res[0].user&&res[0].user.templates||[]).forEach(function(row){available[row.id]=true;});
+      var recent=res[1].drafts.filter(function(draft){return available[draft.templateId];}).sort(function(a,b){
         var at=String(a.updatedAt||''),bt=String(b.updatedAt||'');
         if(at&&bt&&at!==bt)return bt<at?-1:1;
         return b.revision-a.revision;
       })[0];
-      if(recent){selectedId[1](recent.templateId);selectedRef.current=recent.templateId;values[1](recent.fields||{});editMode[1](recent.editMode||'fields');text[1](recent.text||'');draftRev.current=recent.revision;saveState[1]('已恢复上次编辑');}
-    }).catch(function(error){if(active)notice[1](error.message);});
+      if(recent){var saved=drafts.current[recent.templateId];templateFocus.current='body';selectedId[1](recent.templateId);selectedRef.current=recent.templateId;values[1](saved.fields||{});editMode[1](saved.editMode||'fields');text[1](saved.text||'');saveState[1]('已恢复上次编辑');}
+    }).catch(function(error){if(alive.current)notice[1](error.message);});
   }
-  useEffect(function(){var p=load();return function(){alive.current=false;};},[props.sessionId]);
+  useEffect(function(){alive.current=true;load();return function(){alive.current=false;flushOnExit.current();};},[props.sessionId]);
   // 打开抽屉就把焦点放进搜索框：这样键盘 Esc 能直接关闭并回到入口按钮（v6 UI01/UI09/UI12）。
   useEffect(function(){
     if(!props.open){focusDone.current=false;return;}
     if(focusDone.current)return;focusDone.current=true;
-    if(typeof document==='undefined')return;
-    var search=document.querySelector('[aria-label="模板搜索"]');
-    if(search&&search.focus)search.focus();
+    var target=templateSearch.current;
+    if(target&&target.getClientRects().length)target.focus();
+    else if(templateHeading.current)templateHeading.current.focus();
+  },[props.open,selectedId[0]]);
+  useEffect(function(){
+    var node=overlayRef.current;
+    if(!props.open||!node||typeof node.showModal!=='function')return;
+    // The dsh composer seats Saker under a `will-change:transform` layer. A
+    // fixed child of that layer is positioned against the 42px toolbar, not
+    // the viewport. A modal dialog escapes the containing block without
+    // depending on ReactDOM/createPortal, which the plugin host does not expose.
+    if(!node.open)node.showModal();
+    return function(){if(node.open)try{node.close();}catch(_error){/* already closed by the host */}};
   },[props.open]);
+  useEffect(function(){
+    var target=templateFocus.current==='list'?templateSearch.current:templateFocus.current==='body'?templateHeading.current:null;
+    templateFocus.current='';
+    if(target&&target.getClientRects().length)target.focus();
+  },[browsing[0],selectedId[0]]);
   // 兜底：入口按钮那一步已经捕获过落点；这里只处理「挂载时就是打开状态」的情况
   // （测试夹具与宿主恢复面板时），避免 insert() 拿不到预捕获的 span。
   useEffect(function(){
@@ -1757,23 +1784,25 @@ function ChatPromptEditor(props) {
   },[props.open]);
   function generated(tpl, vals){return promptSubstitute(tpl, vals, fields);}
   function switchTo(id) {
+    if(browsing[0]||id!==selectedId[0])templateFocus.current='body';
+    browsing[1](false);
     if(id===selectedId[0])return;
-    if(selected&&text[0].trim())persist(selected.id,{expectedRevision:draftRev.current,editMode:editMode[0],fields:values[0],text:text[0]});
-    // 不在这里清冲突：冲突按模板保留，切走再切回来还能看到两份稿（v6 第 3.3 节第 7 条）。
-    // 渲染时只显示属于当前模板的那一条，避免把别的模板的冲突挂在这一页上。
-    var tpl=all.find(function(row){return row.id===id;});selectedId[1](id);selectedRef.current=id;notice[1]('');
-    var saved=drafts[0][id];
-    if(saved){values[1](saved.fields||{});editMode[1](saved.editMode||'fields');text[1](saved.text||'');draftRev.current=saved.revision;saveState[1]('已恢复该模板的稿');}
-    else if(tpl){values[1]({});editMode[1]('fields');text[1](generated(tpl,{}));draftRev.current=0;saveState[1]('');}
-    else{values[1]({});text[1]('');draftRev.current=0;}
+    flushDraft();
+    var tpl=all.find(function(row){return row.id===id;});selectedId[1](id);selectedRef.current=id;notice[1]('');archiveConfirm[1](false);
+    var saved=drafts.current[id];
+    values[1](saved?.fields||{});editMode[1](saved?.editMode||'fields');
+    text[1](saved?saved.text:tpl?generated(tpl,{}):'');saveState[1](saved?'已恢复该模板的稿':'');
   }
   function setField(key,value){var next=Object.assign({},values[0]);next[key]=value;values[1](next);if(editMode[0]==='fields'&&selected)text[1](generated(selected,next));markDirty();}
   function beginManual(){editMode[1]('manual');notice[1]('正文可以直接修改；改完可复制、插入或保存。');markDirty();}
   function useGenerated(){editMode[1]('fields');if(selected)text[1](generated(selected,values[0]));markDirty();}
   function newTemplate(){
+    if(browsing[0]||selectedId[0]!=='__new_prompt__')templateFocus.current='body';
+    browsing[1](false);
+    if(selectedId[0]==='__new_prompt__')return;
     flushDraft();selectedId[1]('__new_prompt__');selectedRef.current='__new_prompt__';
-    var saved=drafts[0].__new_prompt__;
-    values[1]({});editMode[1]('manual');text[1](saved&&saved.text||'');draftRev.current=saved&&saved.revision||0;
+    var saved=drafts.current.__new_prompt__;
+    values[1]({});editMode[1]('manual');text[1](saved&&saved.text||'');
     saveAsName[1]('');query[1]('');queryDraft[1]('');scope[1]('mine');saveState[1](saved?'已恢复未保存为模板的草稿':'未保存为模板');notice[1]('写下任务要求，填一个名称即可保存。');
   }
   function toggleFavorite(){if(!selected)return;var list=favorites[0].indexOf(selected.id)>=0?favorites[0].filter(function(x){return x!==selected.id;}):favorites[0].concat([selected.id]);favorites[1](list);savePromptFavorites(list);}
@@ -1821,7 +1850,7 @@ function ChatPromptEditor(props) {
       // 并按方案原话说明，而不是把用户已经打好的内容丢回去让他重来。
       var fresh=typeof props.inputActions.captureInsertion==='function'?props.inputActions.captureInsertion():null;
       if(fresh&&(!span||fresh.draftRev!==span.draftRev)&&props.inputActions.insertText('\n'+text[0],fresh)){
-        if(selected)persist(selected.id,{expectedRevision:draftRev.current,editMode:editMode[0],fields:values[0],text:text[0]});
+        flushDraft();
         props.onClose();
         notice[1]('输入框已有新内容，已追加到末尾');
         if(props.onInserted)props.onInserted('输入框已有新内容，模板已追加到末尾');
@@ -1829,7 +1858,7 @@ function ChatPromptEditor(props) {
       }
       throw Error('输入框正在变化，请稍后重试；编辑内容仍保留');
     }
-    if(selected)persist(selected.id,{expectedRevision:draftRev.current,editMode:editMode[0],fields:values[0],text:text[0]});
+    flushDraft();
     props.onClose();
     notice[1]('已插入聊天输入框，请检查后自行发送');
     if(props.onInserted)props.onInserted('已插入聊天输入框，请检查后自行发送');
@@ -1847,7 +1876,7 @@ function ChatPromptEditor(props) {
   function acceptSavedTemplate(row){
     var existed=lib[0].user.templates.some(function(t){return t.id===row.id;});
     lib[1](Object.assign({},lib[0],{user:Object.assign({},lib[0].user,{total:lib[0].user.total+(existed?0:1),templates:[row].concat(lib[0].user.templates.filter(function(t){return t.id!==row.id;}))})}));
-    selectedId[1](row.id);selectedRef.current=row.id;draftRev.current=drafts[0][row.id]&&drafts[0][row.id].revision||0;
+    selectedId[1](row.id);selectedRef.current=row.id;
     query[1]('');queryDraft[1]('');scope[1]('mine');saveAsName[1]('');saveState[1]('模板已保存');markDirty();
   }
   function saveAs(){if(!selected||!saveAsName[0].trim()||!text[0].trim())return;busy[1](true);var nextId='mine-'+Date.now().toString(36);
@@ -1859,22 +1888,41 @@ function ChatPromptEditor(props) {
     return api('prompt.library',{sessionId:props.sessionId,action:'upsert',template:record}).then(function(result){
       if(!result.ok)throw Error(chatError(result));acceptSavedTemplate(result.template);notice[1]('修改已保存');
     }).catch(function(error){notice[1](error.message);}).finally(function(){busy[1](false);});}
-  function resolveConflict(mode){var c=conflict[0];if(!c)return;
-    if(mode==='server'){values[1](c.server.fields||{});editMode[1](c.server.editMode||'fields');text[1](c.server.text||'');draftRev.current=c.server.revision;saveState[1]('已载入另一窗口版本');}
-    else{draftRev.current=c.server.revision;persist(c.local.templateId||selected.id,{expectedRevision:c.server.revision,editMode:c.local.editMode||'fields',fields:c.local.fields||{},text:c.local.text||''});saveState[1]('已用本地版本另存');}
-    conflict[1](null);}
+  function archiveTemplate(){
+    if(!selected||selected.builtin||selected.draftOnly)return;
+    if(!archiveConfirm[0]){archiveConfirm[1](true);notice[1]('再次点击“确认归档”；已有草稿和旧引用不会删除。');return;}
+    busy[1](true);
+    return api('prompt.library',{sessionId:props.sessionId,action:'archive',id:selected.id,expectedRevision:selected.revision}).then(function(result){
+      if(!result.ok)throw Error(chatError(result));
+      archiveConfirm[1](false);saveAsName[1]('');selectedId[1]('');selectedRef.current='';text[1]('');values[1]({});
+      notice[1]('模板已归档；旧草稿与旧引用仍可读取');
+      return load();
+    }).catch(function(error){notice[1](error.message);}).finally(function(){busy[1](false);});
+  }
+  function resolveConflict(mode){
+    var id=selectedId[0], server=conflict.server;
+    dirty.current=false;
+    conflicts[1](function(previous){var next=Object.assign({},previous);delete next[id];return next;});
+    if(mode==='server'){
+      drafts.current[id]=server;
+      values[1](server.fields||{});editMode[1](server.editMode||'fields');text[1](server.text||'');
+      saveState[1]('已载入另一窗口版本');
+    }else{
+      drafts.current[id]=Object.assign({},drafts.current[id],{revision:server.revision});
+      persist(id,{editMode:editMode[0],fields:values[0],text:text[0]});
+    }
+  }
   var shown=promptVisibleRows(all,scope[0],query[0],favorites[0]);
   var missing=selected&&editMode[0]==='fields'?promptMissing(selected,values[0],fields):[];
   var canInsert=!!selected&&text[0].trim()&&missing.length===0;
   // 还有没加载出来的用户模板时给「加载更多」；每页 30 条只是加载数量，没有总数上限。
   var userMore=(lib[0]&&lib[0].user&&Number.isInteger(lib[0].user.more))?lib[0].user.more:0;
   if(!props.open)return null;
- return React.createElement('div',{className:'dsh-prompt-overlay',onMouseDown:function(event){if(event.target===event.currentTarget)props.onClose();}},React.createElement('div',{className:'dsh-prompt-drawer',role:'dialog','aria-modal':'true','aria-label':'指令模板',onKeyDown:function(event){if(event.isComposing||event.keyCode===229)return;if(event.key==='Escape'){event.stopPropagation();props.onClose();}else if(event.key==='Tab'&&event.currentTarget.querySelectorAll){var items=Array.from(event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),[tabindex="0"]')).filter(function(el){return el.getClientRects().length;});var first=items[0],last=items[items.length-1];if(items.length&&((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last))){event.preventDefault();(event.shiftKey?last:first).focus();}}}},
-     React.createElement('div',{className:'dsh-prompt-head'},React.createElement('strong',null,'指令模板'),React.createElement('button',{type:'button',onClick:props.onClose,'aria-label':'关闭指令模板'},'关闭')),
-     React.createElement('p',{className:'dsh-prompt-hint'},'选一条指令 → 补上空白 → 插入输入框。发送仍由你点。'),
-    React.createElement('div',{className:'dsh-prompt-body'},
+ return React.createElement('dialog',{ref:overlayRef,className:'dsh-prompt-overlay','aria-label':'提示词模板',onCancel:function(event){event.preventDefault();props.onClose();},onMouseDown:function(event){if(event.target===event.currentTarget)props.onClose();}},React.createElement('div',{className:'dsh-prompt-drawer',role:'dialog','aria-modal':'true','aria-label':'提示词模板',onKeyDown:function(event){if(event.isComposing||event.keyCode===229)return;if(event.key==='Escape'){event.preventDefault?.();event.stopPropagation();props.onClose();}else if(event.key==='Tab'&&event.currentTarget.querySelectorAll){var items=Array.from(event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),[tabindex="0"]')).filter(function(el){return el.getClientRects().length;});var first=items[0],last=items[items.length-1];if(items.length&&((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last))){event.preventDefault();(event.shiftKey?last:first).focus();}}}},
+     React.createElement('div',{className:'dsh-prompt-head'},React.createElement('strong',null,'提示词模板'),React.createElement('button',{type:'button',onClick:props.onClose,'aria-label':'关闭提示词模板'},'关闭')),
+     React.createElement('div',{className:'dsh-prompt-body'+(selected&&!browsing[0]?' is-editing':'')},
       React.createElement('div',{className:'dsh-prompt-list'},
-        React.createElement('input',{type:'search','aria-label':'模板搜索',placeholder:'搜索：隐藏资产 / FOFA / 越权…',value:queryDraft[0],
+         React.createElement('input',{ref:templateSearch,type:'search','aria-label':'模板搜索',placeholder:'搜索模板',value:queryDraft[0],
           onCompositionStart:function(){composing.current=true;},
           onCompositionEnd:function(e){composing.current=false;queryDraft[1](e.target.value);query[1](e.target.value);},
           onChange:function(e){queryDraft[1](e.target.value);if(!composing.current)query[1](e.target.value);}}),
@@ -1889,26 +1937,25 @@ function ChatPromptEditor(props) {
         userMore>0&&(scope[0]!=='common'||query[0].trim())?React.createElement('button',{type:'button',className:'dsh-prompt-more',onClick:loadMoreUser},'加载更多（还有 '+userMore+' 条）'):null,
         showEmptySmall(shown.length,query[0])),
       React.createElement('div',{className:'dsh-prompt-main'},
-        selected?React.createElement('div',{className:'dsh-prompt-titlebar'},React.createElement('strong',null,selected.title),React.createElement('button',{type:'button',className:favorites[0].indexOf(selected.id)>=0?'is-active':'',onClick:toggleFavorite},favorites[0].indexOf(selected.id)>=0?'已收藏':'收藏'),
+         selected?React.createElement('div',{className:'dsh-prompt-titlebar'},
+           React.createElement('button',{type:'button',className:'dsh-prompt-back',onClick:function(){templateFocus.current='list';browsing[1](true);}},'返回模板列表'),
+           React.createElement('strong',{ref:templateHeading,tabIndex:-1},selected.title),React.createElement('button',{type:'button',className:favorites[0].indexOf(selected.id)>=0?'is-active':'',onClick:toggleFavorite},favorites[0].indexOf(selected.id)>=0?'已收藏':'收藏'),
           !selected.draftOnly?React.createElement('div',{className:'dsh-prompt-modes',role:'tablist'},React.createElement('button',{type:'button',role:'tab','aria-selected':editMode[0]==='fields',className:editMode[0]==='fields'?'is-active':'',title:editMode[0]==='manual'?'按示例和已填信息重新生成，替换当前正文':'填写空白后生成正文',onClick:useGenerated},editMode[0]==='manual'?'按示例重新生成':'填写空白'),React.createElement('button',{type:'button',role:'tab','aria-selected':editMode[0]==='manual',className:editMode[0]==='manual'?'is-active':'',onClick:beginManual},'直接编辑')):null):null,
         selected&&editMode[0]==='fields'?React.createElement('div',{className:'dsh-prompt-fields'},
           (selected.required||[]).map(function(key){return fieldControl(key,values[0][key],setField,fields,missing);}),
           (selected.optional||[]).length?React.createElement('details',{open:optional[0],onToggle:function(e){optional[1](e.target.open);}},React.createElement('summary',null,'更多信息（'+(selected.optional||[]).length+'）'),
-            (selected.optional||[]).map(function(key){return fieldControl(key,values[0][key],setField,fields,missing);})):null):!selected?React.createElement('div',{className:'dsh-prompt-blank'},
-              React.createElement('strong',null,'先选一条模板'),
-              React.createElement('p',null,'从左侧挑一条常用的，或点“新建”自己写。'),
-              React.createElement('ol',null,
-                React.createElement('li',null,'把目标填进去，正文可以继续改。'),
-                React.createElement('li',null,'点“插入输入框”只会填入文字，不会自动发送。'))):null,
-        selected?React.createElement('label',{className:'dsh-prompt-full'},'指令正文（可直接修改）',React.createElement('textarea',{'aria-label':'指令正文',value:text[0],placeholder:'写清楚要做什么、已有证据或附件，以及哪些不能碰。',maxLength:16000,onChange:function(e){text[1](e.target.value);editMode[1]('manual');markDirty();}})):null,
-        conflict[0]&&conflict[0].local&&conflict[0].local.templateId===selectedId[0]?React.createElement('div',{className:'dsh-prompt-conflict',role:'alert'},React.createElement('p',null,'其他窗口已修改这份草稿，两份都保留：'),React.createElement('button',{type:'button',onClick:function(){resolveConflict('server');}},'载入另一窗口版本'),React.createElement('button',{type:'button',onClick:function(){resolveConflict('local');}},'用本地版本另存')):null,
+             (selected.optional||[]).map(function(key){return fieldControl(key,values[0][key],setField,fields,missing);})):null):!selected?React.createElement('div',{className:'dsh-prompt-blank'},
+               React.createElement('strong',null,'选一个模板查看全文')):null,
+         selected?React.createElement('label',{className:'dsh-prompt-full'},'正文',React.createElement('textarea',{'aria-label':'指令正文',value:text[0],placeholder:'写下问题和已有资料。',maxLength:16000,onChange:function(e){text[1](e.target.value);editMode[1]('manual');markDirty();}})):null,
+         conflict?React.createElement('div',{className:'dsh-prompt-conflict',role:'alert'},React.createElement('p',null,'其他窗口已修改这份草稿。'),React.createElement('button',{type:'button',onClick:function(){resolveConflict('server');}},'载入另一窗口版本'),React.createElement('button',{type:'button',onClick:function(){resolveConflict('local');}},'保留此处编辑')):null,
         importNotice[0]?React.createElement('p',{role:'status'},importNotice[0]):null,
         notice[0]?React.createElement('p',{role:'status'},notice[0]):null),
     ),
-    React.createElement('div',{className:'dsh-prompt-foot'},
+     React.createElement('div',{className:'dsh-prompt-foot'+(selected&&!browsing[0]?' is-editing':'')},
       React.createElement('span',{role:'status'},saveState[0]||(selected?'':'未选择模板')),
       React.createElement('label',{className:'dsh-prompt-saveas'},'名称',React.createElement('input',{'aria-label':'另存为名称',value:saveAsName[0],placeholder:selected&&!selected.builtin&&!selected.draftOnly?selected.title:'起个名称，存到“我的”',maxLength:60,onChange:function(e){saveAsName[1](e.target.value);}}),React.createElement('button',{type:'button',disabled:busy[0]||!selected||!saveAsName[0].trim()||!text[0].trim(),onClick:saveAs},'存为我的模板')),
       selected&&!selected.builtin&&!selected.draftOnly?React.createElement('button',{type:'button',disabled:busy[0]||!text[0].trim(),onClick:saveUser},'保存修改'):null,
+      selected&&!selected.builtin&&!selected.draftOnly?React.createElement('button',{type:'button',disabled:busy[0],onClick:archiveTemplate},archiveConfirm[0]?'确认归档':'归档'):null,
       React.createElement('button',{type:'button',disabled:!selected||!text[0].trim(),onClick:copy},'复制'),
       React.createElement('button',{type:'button',className:'is-primary',disabled:!canInsert,title:missing.length?'先填写：'+missing.join('、'):'',onClick:insert},replacesSelection()?'替换选中文字':'插入输入框'))));
 }
@@ -1992,20 +2039,25 @@ function MaterialsEntry(props) {
   var queued = useState([]);
   var preparation = useState([]);
   var panelPosition = useState(null);
-  var fileRef = useRef(null), dirRef = useRef(null), root = useRef(null), trigger = useRef(null);
+  var fileRef = useRef(null), dirRef = useRef(null), root = useRef(null), trigger = useRef(null), dialog = useRef(null);
   // 面板由 ChatSetup 统一管（四入口互斥）；单独挂载时退回本地状态。
   var open = [props.open === undefined ? fallbackOpen[0] : props.open,
     function (next) { if (props.onOpenChange) props.onOpenChange(next); else fallbackOpen[1](next); }];
   function closeEntry() {
     viewing[1](false); materialDetail[1](null); materialDetailError[1]('');
     open[1](false);
-    if (trigger.current && trigger.current.focus) trigger.current.focus();
+    var anchor = props.anchorRef ? props.anchorRef.current : trigger.current;
+    (typeof requestAnimationFrame === "function" ? requestAnimationFrame : function (callback) { return setTimeout(callback, 0); })(
+      function () { if (anchor && anchor.focus) anchor.focus(); });
   }
   useEffect(function () {
     if (!open[0] || typeof window === 'undefined') return;
+    var panel = dialog.current;
+    if (panel && typeof panel.showPopover === 'function' && !panel.matches(':popover-open')) panel.showPopover();
     function place() {
-      if (!trigger.current || !trigger.current.getBoundingClientRect) return;
-      var rect = trigger.current.getBoundingClientRect();
+      var anchor = props.anchorRef ? props.anchorRef.current : trigger.current;
+      if (!anchor || !anchor.getBoundingClientRect) return;
+      var rect = anchor.getBoundingClientRect();
       var width = Math.max(0, Math.min(420, window.innerWidth - 32));
       var above = Math.max(0, rect.top - 24), below = Math.max(0, window.innerHeight - rect.bottom - 24);
       var position = { position: 'fixed', width: width + 'px', left: Math.max(16, Math.min(rect.right - width, window.innerWidth - width - 16)) + 'px', right: 'auto' };
@@ -2018,15 +2070,25 @@ function MaterialsEntry(props) {
       }
       panelPosition[1](position);
     }
-    place(); window.addEventListener('resize', place);
-    return function () { window.removeEventListener('resize', place); };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return function () {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+      if (panel && typeof panel.hidePopover === 'function' && panel.matches(':popover-open')) panel.hidePopover();
+    };
   }, [open[0]]);
   // Esc / 点面板外都能关，焦点回到入口按钮（v6 第 10.5 节 UI09/UI12）。
   useEffect(function () {
     if (!open[0]) return;
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
-    function onDown(event) { var el = root.current; if (el && el.contains && el.contains(event.target)) return; closeEntry(); }
-    function onKey(event) { if (event.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') { event.stopPropagation(); closeEntry(); } }
+    function onDown(event) {
+      var el=root.current, anchor=props.anchorRef&&props.anchorRef.current;
+      if((el&&el.contains(event.target))||(anchor&&anchor.contains(event.target)))return;
+      closeEntry();
+    }
+    function onKey(event) { if (event.isComposing || event.keyCode === 229) return; if (event.key === 'Escape') { event.preventDefault?.(); event.stopPropagation(); closeEntry(); } }
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return function () { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
@@ -2306,14 +2368,16 @@ function MaterialsEntry(props) {
     });
     return prepareSource(preview, preview.sourceRole, regions);
   }
+  if (props.hideTrigger && !open[0]) return null;
   return React.createElement('div', { className: 'dsh-materials-entry', ref: root },
-    React.createElement('button', { ref: trigger, type: 'button', className: 'dsh-chat-toolbar-button', 'aria-expanded': open[0],
+    props.hideTrigger ? null : React.createElement('button', { ref: trigger, type: 'button', className: 'dsh-chat-toolbar-button', 'aria-expanded': open[0],
       title: projectMode ? '导入这次测试的要求文件。只在本机解析，不会立刻读取。' : '把请求、代码或文件交给 Saker 检查。只保存在本机，添加后才会读取。',
       onClick: function () { open[1](!open[0]); } }, projectMode ? '测试文档' : '附件'),
-    open[0] ? React.createElement('div', { className: 'dsh-materials-import', style: panelPosition[0] },
+    open[0] ? React.createElement('div', { ref: dialog, role: 'dialog', 'aria-label': projectMode ? '导入测试文档' : '材料',
+      popover: 'manual', className: 'dsh-materials-import', style: panelPosition[0] },
       React.createElement('div', { className: 'dsh-chat-panel-head saker-panel-head' },
         React.createElement('div', { className: 'saker-panel-headtext' },
-          React.createElement('strong', null, viewing[0] ? '附件内容' : (projectMode ? '导入测试文档' : '添加附件')),
+          React.createElement('strong', null, viewing[0] ? '材料原文' : (projectMode ? '导入测试文档' : props.hideTrigger ? '导入任务材料' : '添加附件')),
           React.createElement('p', { className: 'saker-panel-subtitle' }, viewing[0]
             ? (lastMaterial[0] && lastMaterial[0].name ? lastMaterial[0].name : '本机保存的原文；读取不会发送给模型。')
             : (projectMode ? '选择这次测试的要求文件。只在本机解析。' : '文档、截图、请求都可以。只保存在本机。'))),
@@ -2534,6 +2598,7 @@ function fileBase64(file) {
   return new Promise(function(resolve,reject){var reader=new FileReader();reader.onload=function(){var value=String(reader.result||'');resolve(value.slice(value.indexOf(',')+1))};reader.onerror=function(){reject(reader.error||Error('文件读取失败'))};reader.readAsDataURL(file)})
 }
 function CompetitionEntry(props) {
+  var readOnly=props.readOnly===true;
   var data=useState(null), details=useState(null), busy=useState(false), error=useState(''), view=useState('list'), selected=useState(''), draft=useState({title:'',prompt:'',url:'',connection:'',environment:'host',image:''}), command=useState(''), output=useState(''), executionId=useState(''), answer=useState(''), knowledgeQuery=useState(''), knowledgeRead=useState(''), pageOffset=useState(0), knowledgePage=useState(null), stdoutOffset=useState(0), stderrOffset=useState(0), runRequest=useState('');
   function load(offset){var nextOffset=offset===undefined?pageOffset[0]:offset;pageOffset[1](nextOffset);return api('competition.status',{sessionId:props.sessionId,offset:nextOffset}).then(function(value){if(!value.ok)throw Error(value.error||'读取比赛状态失败');data[1](value);error[1]('');}).catch(function(failure){error[1](failure.message)})}
   useEffect(function(){load()},[props.sessionId]);
@@ -2553,10 +2618,10 @@ function CompetitionEntry(props) {
   var status=data[0], rows=status&&status.challenges&&status.challenges.rows||[], current=details[0]&&details[0].challenge||rows.find(function(row){return row.challengeId===selected[0]}), knowledgeListing=knowledgePage[0]||status&&status.knowledge||{}, sources=knowledgeListing.rows||[];
   var triggers=props.embedded?null:React.createElement(React.Fragment,null,
     React.createElement('button',{type:'button',className:'dsh-chat-toolbar-button',title:'添加题面、附件或比赛实例。',onClick:function(){props.onOpenChange(true);view[1]('create')}},'添加题目'),
-    React.createElement('button',{type:'button',className:'dsh-chat-toolbar-button'+(status&&status.scene&&status.scene.knowledgeEnabled?' is-active':''),title:'导入并查看本题可按需读取的资料。',onClick:function(){props.onOpenChange(true);view[1]('knowledge')}},status&&status.scene&&status.scene.knowledgeEnabled?'本地资料：开':'本地资料：关'));
+    React.createElement('button',{type:'button',className:'dsh-chat-toolbar-button'+(status&&status.scene&&status.scene.knowledgeEnabled?' is-active':''),title:'查看本题资料状态；搜索、导入和移除在 dsh 设置 → Saker 知识库。',onClick:function(){props.onOpenChange(true);view[1]('knowledge')}},status&&status.scene&&status.scene.knowledgeEnabled?'资料状态：开':'资料状态：关'));
   if(!props.open)return React.createElement('span',{className:'dsh-chat-entry-group'},triggers);
   var inner;
-  if(view[0]==='create'){
+  if(view[0]==='create'&&!readOnly){
     inner=React.createElement('div',null,
       React.createElement('label',{className:'dsh-chat-field'},React.createElement('span',null,'题名'),React.createElement('input',{value:draft[0].title,onChange:function(event){draft[1](Object.assign({},draft[0],{title:event.target.value}))},placeholder:'可空，程序会从题面取建议名'})),
       React.createElement('label',{className:'dsh-chat-field'},React.createElement('span',null,'题面原文'),React.createElement('textarea',{rows:6,value:draft[0].prompt,onChange:function(event){draft[1](Object.assign({},draft[0],{prompt:event.target.value}))},placeholder:'粘贴题面；图片或附件创建后再添加'})),
@@ -2567,48 +2632,61 @@ function CompetitionEntry(props) {
       React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',className:'is-primary',disabled:busy[0],onClick:create},'创建题目'),React.createElement('button',{type:'button',onClick:function(){view[1]('list')}},'返回列表')));
   } else if(view[0]==='knowledge'){
     inner=React.createElement('div',null,
-      React.createElement('div',{className:'dsh-row'},React.createElement('label',null,'解题时查阅本地资料'),React.createElement('button',{type:'button',disabled:busy[0],onClick:toggleKnowledge},status&&status.scene&&status.scene.knowledgeEnabled?'已开启':'已关闭')),
-      React.createElement('p',{className:'dsh-chat-setting-hint'},'查看、导入和本地搜索不调用模型；模型读取正文才进入上下文。关闭后下一次请求不再声明检索工具。'),
-      React.createElement('label',{className:'dsh-chat-field'},React.createElement('span',null,'添加本地资料'),React.createElement('input',{type:'file',multiple:true,onChange:function(event){importKnowledge(event.target.files)}})),
-      React.createElement('div',{className:'dsh-chat-fields'},React.createElement('input',{'aria-label':'搜索本地资料',value:knowledgeQuery[0],onChange:function(event){knowledgeQuery[1](event.target.value)},placeholder:'搜索资料标题或正文'}),React.createElement('button',{type:'button',disabled:busy[0],onClick:searchKnowledge},'搜索')),
-      knowledgeRead[0]?React.createElement('pre',{className:'dsh-chat-result'},knowledgeRead[0]):null,
-      React.createElement('div',{className:'dsh-chat-fields'},sources.map(function(source){return React.createElement('div',{className:'dsh-chat-setting-hint',key:source.sourceId+'@'+source.revision},React.createElement('button',{type:'button',onClick:function(){return readKnowledgeSource(source)}},'打开 '+(source.title||source.sourceId)),' · 修订'+source.revision+' · '+source.parseState+' ',React.createElement('button',{type:'button',onClick:function(){return act('knowledge.delete',{sourceId:source.sourceId}).then(function(){knowledgePage[1](null)});}},'移除索引'))})),
-      React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0]||!knowledgeListing.offset,onClick:function(){return pageKnowledge(Math.max(0,(knowledgeListing.offset||0)-20))}},'上一页'),React.createElement('button',{type:'button',disabled:busy[0]||knowledgeListing.nextOffset==null,onClick:function(){return pageKnowledge(knowledgeListing.nextOffset)}},'下一页')),
+      React.createElement('div',{className:'dsh-row'},React.createElement('strong',null,'本题资料状态'),React.createElement('span',{className:'dsh-chat-setting-hint'},status&&status.scene&&status.scene.knowledgeEnabled?'本地资料查询已开启':'本地资料查询已关闭')),
+      React.createElement('p',{className:'dsh-chat-setting-hint'},'搜索、导入和移除统一在「dsh 设置 → Saker 知识库」管理；比赛面板只显示本题当前状态，不提供第二套资料库。'),
+      React.createElement('p',{className:'dsh-chat-setting-hint'},'当前可读资料 '+(Number(knowledgeListing.total)||sources.length||0)+' 份。读取动作仍按题目范围使用已保存的资料库记录。'),
       React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',onClick:function(){view[1]('list')}},'返回')));
   } else if(view[0]==='detail'&&current){
     inner=React.createElement('div',null,
       React.createElement('div',{className:'dsh-chat-panel-head'},React.createElement('strong',null,current.title),React.createElement('button',{type:'button',onClick:function(){view[1]('list')}},'题目列表')),
       current.prompt?React.createElement('pre',{className:'dsh-chat-result'},current.prompt):React.createElement('p',{className:'dsh-chat-setting-hint'},'尚未填写题面。'),
       React.createElement('p',{className:'dsh-chat-setting-hint'},'实例修订 '+(current.instance&&current.instance.revision||1)+' · '+current.environment.kind+(current.instance&&current.instance.url?' · '+current.instance.url:'')),
+      (current.instanceHistory||[]).length?React.createElement('details',null,React.createElement('summary',null,'历史实例（'+current.instanceHistory.length+'）'),current.instanceHistory.map(function(item,index){return React.createElement('p',{key:item.revision+'-'+index},'修订 '+item.revision+' · '+(item.url||'未填地址')+(item.connection?' · '+item.connection:'')+(item.retiredAt?' · '+item.retiredAt:''));})):null,
       (current.attachments||[]).length?React.createElement('details',{open:true},React.createElement('summary',null,'题目附件（'+current.attachments.length+'）'),current.attachments.map(function(item){return React.createElement('p',{key:item.id},item.name+' · '+(item.role||'input')+' · '+(item.bytes||0)+' bytes · '+(item.materialId||'') )})):React.createElement('p',{className:'dsh-chat-setting-hint'},'没有题目附件。'),
-      React.createElement('div',{className:'dsh-chat-fields'},React.createElement('input',{type:'file',multiple:true,onChange:function(event){addFiles(event.target.files)}})),
-      React.createElement('label',{className:'dsh-chat-field'},React.createElement('span',null,'命令'),React.createElement('textarea',{rows:3,value:command[0],onChange:function(event){command[1](event.target.value);runRequest[1]('');},placeholder:'在当前题目 work 目录执行；可继续写入 stdin'})),
-      React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',className:'is-primary',disabled:busy[0],onClick:run},'运行'),React.createElement('button',{type:'button',disabled:!executionId[0],onClick:function(){readOutput()}},'继续读取'),React.createElement('button',{type:'button',disabled:!executionId[0],onClick:function(){stdoutOffset[1](0);stderrOffset[1](0);readOutput(executionId[0],true)}},'从头读取'),React.createElement('button',{type:'button',disabled:!executionId[0],onClick:function(){return act('competition.execution-stop',{challengeId:current.challengeId,executionId:executionId[0]}).then(function(value){if(value)return detail(current.challengeId)})}},'停止')),
+      readOnly?React.createElement('p',{className:'dsh-chat-setting-hint'},'旧比赛记录只读；不能添加附件、运行命令或写入 stdin。'):React.createElement('div',{className:'dsh-chat-fields'},React.createElement('input',{type:'file',multiple:true,onChange:function(event){addFiles(event.target.files)}})),
+      readOnly?null:React.createElement('label',{className:'dsh-chat-field'},React.createElement('span',null,'命令'),React.createElement('textarea',{rows:3,value:command[0],onChange:function(event){command[1](event.target.value);runRequest[1]('');},placeholder:'在当前题目 work 目录执行；可继续写入 stdin'})),
+      readOnly?null:React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',className:'is-primary',disabled:busy[0],onClick:run},'运行'),React.createElement('button',{type:'button',disabled:!executionId[0],onClick:function(){readOutput()}},'继续读取'),React.createElement('button',{type:'button',disabled:!executionId[0],onClick:function(){stdoutOffset[1](0);stderrOffset[1](0);readOutput(executionId[0],true)}},'从头读取'),React.createElement('button',{type:'button',disabled:!executionId[0],onClick:function(){return act('competition.execution-stop',{challengeId:current.challengeId,executionId:executionId[0]}).then(function(value){if(value)return detail(current.challengeId)})}},'停止')),
       output[0]?React.createElement('pre',{className:'dsh-chat-result'},output[0]):null,
-      React.createElement('label',{className:'dsh-chat-field'},React.createElement('span',null,'候选答案或 stdin'),React.createElement('textarea',{rows:2,value:answer[0],onChange:function(event){answer[1](event.target.value)},placeholder:'保留原始大小写和字符'})),
-      React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:!answer[0]||busy[0],onClick:function(){saveAnswer('pending')}},'保存候选'),React.createElement('button',{type:'button',disabled:!answer[0]||busy[0],onClick:function(){saveAnswer('accepted')}},'人工确认通过'),React.createElement('button',{type:'button',disabled:!executionId[0]||!answer[0],onClick:writeInput},'写入 stdin')),
-      details[0]&&(details[0].answers||[]).length?React.createElement('div',null,React.createElement('h3',null,'候选答案'),details[0].answers.map(function(item){return React.createElement('p',{key:item.answerId},React.createElement('code',null,item.value),' · '+item.status+' ',item.status==='pending'?React.createElement('button',{type:'button',onClick:function(){return act('competition.answer-update',{challengeId:current.challengeId,answerId:item.answerId,status:'accepted',confirmedBy:'user',confirmationNote:'用户在平台核对后确认'}).then(function(){return detail(current.challengeId)})}},'人工确认通过'):null)})):null,
+      readOnly?null:React.createElement('label',{className:'dsh-chat-field'},React.createElement('span',null,'候选答案或 stdin'),React.createElement('textarea',{rows:2,value:answer[0],onChange:function(event){answer[1](event.target.value)},placeholder:'保留原始大小写和字符'})),
+      readOnly?null:React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:!answer[0]||busy[0],onClick:function(){saveAnswer('pending')}},'保存候选'),React.createElement('button',{type:'button',disabled:!answer[0]||busy[0],onClick:function(){saveAnswer('accepted')}},'人工确认通过'),React.createElement('button',{type:'button',disabled:!executionId[0]||!answer[0],onClick:writeInput},'写入 stdin')),
+      details[0]&&(details[0].answers||[]).length?React.createElement('div',null,React.createElement('h3',null,'候选答案'),details[0].answers.map(function(item){return React.createElement('p',{key:item.answerId},React.createElement('code',null,item.value),' · '+item.status+' ',!readOnly&&item.status==='pending'?React.createElement('button',{type:'button',onClick:function(){return act('competition.answer-update',{challengeId:current.challengeId,answerId:item.answerId,status:'accepted',confirmedBy:'user',confirmationNote:'用户在平台核对后确认'}).then(function(){return detail(current.challengeId)})}},'人工确认通过'):null)})):null,
     details[0]&&(details[0].executions||[]).length?React.createElement('details',null,React.createElement('summary',null,'执行记录'),details[0].executions.map(function(item){return React.createElement('p',{key:item.executionId},item.executionId+' · '+item.state+' · '+item.environment+' ',React.createElement('button',{type:'button',onClick:function(){stdoutOffset[1](0);stderrOffset[1](0);return readOutput(item.executionId,true)}},'继续此执行'))})):null);
   } else {
     inner=React.createElement('div',null,
       React.createElement('div',{className:'dsh-chat-panel-head'},React.createElement('strong',null,'题目'),React.createElement('span',null,status&&status.summary?status.summary.challenges+' 道题 · 已通过 '+status.summary.acceptedAnswers:'')),
       rows.length?React.createElement('div',null,rows.map(function(row){return React.createElement('button',{key:row.challengeId,type:'button',className:'dsh-chat-session-row',onClick:function(){detail(row.challengeId)}},React.createElement('strong',null,row.title),React.createElement('span',null,row.state))})):React.createElement('p',null,'还没有题目。'),
-      React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0]||!status||status.challenges.offset<=0,onClick:function(){return load(Math.max(0,status.challenges.offset-50))}},'上一页'),React.createElement('button',{type:'button',disabled:busy[0]||!status||status.challenges.nextOffset==null,onClick:function(){return load(status.challenges.nextOffset)}},'下一页'),React.createElement('button',{type:'button',className:'is-primary',onClick:function(){view[1]('create')}},'添加题目')));
+      React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0]||!status||status.challenges.offset<=0,onClick:function(){return load(Math.max(0,status.challenges.offset-50))}},'上一页'),React.createElement('button',{type:'button',disabled:busy[0]||!status||status.challenges.nextOffset==null,onClick:function(){return load(status.challenges.nextOffset)}},'下一页'),readOnly?null:React.createElement('button',{type:'button',className:'is-primary',onClick:function(){view[1]('create')}},'添加题目')));
   }
-  var body=React.createElement('div',{className:props.embedded?'dsh-task-workspace':'dsh-chat-more'},React.createElement('div',{className:'dsh-chat-panel-head'},React.createElement('strong',null,'比赛模式'),props.embedded?null:React.createElement('button',{type:'button',onClick:function(){props.onOpenChange(false)}},'关闭')),
+  var body=React.createElement('div',{className:props.embedded?'dsh-task-workspace':'dsh-chat-more'},React.createElement('div',{className:'dsh-chat-panel-head'},React.createElement('strong',null,'题目与环境'),props.embedded?null:React.createElement('button',{type:'button',onClick:function(){props.onOpenChange(false)}},'关闭')),
       error[0]?React.createElement('p',{role:'alert'},error[0]):null,React.createElement('div',{className:'dsh-competition-body'},inner));
   return props.embedded?body:React.createElement(React.Fragment,null,React.createElement('span',{className:'dsh-chat-entry-group'},triggers),body);
 }
-function chatOverlayLayout(rect, viewportHeight, viewportWidth) {
-  // Keep the close button below Desktop's draggable title bar. If the composer
-  // is near the top, use the available viewport instead of forcing a tall panel above it.
+function chatOverlayLayout(rect, viewportHeight, viewportWidth, pane, panel) {
   var safeTop=48, margin=12, gap=6;
+  var limits=CHAT_PANEL_LIMITS[panel];
+  if(limits){
+    var left=Math.max(0,Math.ceil(pane?pane.left:rect.right-rect.width))+margin;
+    var right=Math.min(viewportWidth,Math.floor(pane?pane.right:rect.right))-margin;
+    var top=Math.max(safeTop,pane?Math.ceil(pane.top)+margin:safeTop);
+    var lowerEdge=Math.min(viewportHeight,pane?Math.floor(pane.bottom):viewportHeight)-margin;
+    return {
+      width:Math.max(0,Math.min(limits[0],right-left)),
+      maxHeight:Math.max(0,Math.min(limits[1],lowerEdge-top)),
+      right:viewportWidth-right,
+      bottom:viewportHeight-lowerEdge
+    };
+  }
+  // Legacy anchored panels stay above the composer when they have room.
   var spaceAbove=Math.floor(rect.top-safeTop-gap);
   var bottom=spaceAbove>=240?Math.max(margin,Math.floor(viewportHeight-rect.top+gap)):margin;
   return {maxHeight:Math.max(0,Math.min(720,viewportHeight-safeTop-bottom)),bottom:bottom,
     right:Math.max(margin,Math.floor(viewportWidth-rect.right)),
     width:Math.max(0,Math.min(560,Math.floor(rect.width),viewportWidth-margin*2))};
 }
+var CHAT_PANEL_LIMITS={
+  workflow:[420,440], settings:[980,720], details:[680,680],
+  menu:[260,360], modules:[260,560], knowledge:[900,720], collab:[620,560]
+};
 function messageTextBlocks(value, depth) {
   if(depth>4||value==null)return '';
   if(typeof value==='string')return value.slice(0,16384);
@@ -2687,6 +2765,10 @@ function CurationAction(props) {
       receive(result.curation);
     }).catch(function(failure){error[1](failure.message);}).finally(function(){busy[1](false);});
   }
+  function openOrBegin(){
+    if(curation[0]&&curation[0].state!=='discarded'){ open[1](true); return Promise.resolve(); }
+    return begin(false);
+  }
   function setDraftField(key,value){
     var next=Object.assign({},draft[0],{[key]:value});draft[1](next);notice[1]('');
     if(!curation[0]||curation[0].state!=='editing')return;
@@ -2715,10 +2797,10 @@ function CurationAction(props) {
     }).catch(function(failure){error[1](failure.message);}).finally(function(){busy[1](false);});
   }
   var state=curation[0]&&curation[0].state;
-  var label=!curation[0]?'整理为知识':state==='queued'?'排队中':state==='generating'?'生成中':state==='editing'?'检查整理稿':state==='saved'?'已保存':state==='failed'?'整理失败':'继续整理';
+  var label=!curation[0]?'整理为知识':state==='queued'?'排队中':state==='generating'?'生成中':state==='editing'?'检查整理稿':state==='saved'?'已保存':state==='failed'?'整理失败':state==='discarded'?'重新整理':'继续整理';
   return React.createElement(React.Fragment,null,
     React.createElement('span',{style:{display:'inline-flex',alignItems:'center',gap:'8px',flexWrap:'wrap'}},
-      React.createElement('button',{type:'button',className:'dsh-curation-trigger',disabled:props.disabled===true,title:props.disabled===true?'没有可整理的回答或发现正文': '点击一次发起独立整理；只发送这条回答（选中文本时只发送选区）及必要证据，不超过 16KiB。',onClick:function(){return begin(false);}},label),
+      React.createElement('button',{type:'button',className:'dsh-curation-trigger',disabled:props.disabled===true,title:props.disabled===true?'没有可整理的回答或发现正文': '点击一次发起独立整理；已有整理稿时只重新打开，不重复调用模型。',onClick:openOrBegin},label),
       !props.disabled&&availability[0]&&availability[0].model?React.createElement('small',{style:{fontSize: '12px',opacity:.72}},'模型：'+availability[0].model.provider+' / '+availability[0].model.model+' · '+(availability[0].routeLabel||'去向未知')):null,
       !props.disabled&&availabilityError[0]?React.createElement('small',{style:{fontSize: '12px',opacity:.72}},'模型信息读取失败'):null),
     open[0]?React.createElement('div',{className:'dsh-curation-overlay',onMouseDown:function(event){if(event.target===event.currentTarget)open[1](false);},onKeyDown:function(event){if(event.key==='Escape'){event.stopPropagation();open[1](false);}}},
@@ -2743,7 +2825,9 @@ function CurationAction(props) {
             state!=='saved'?React.createElement('label',{className:'dsh-curation-confirm'},React.createElement('input',{type:'checkbox',checked:visibility[0]==='global',onChange:function(event){visibility[1](event.target.checked?'global':'project');}}),'保存为所有会话可用（个人全局）'):null,
             React.createElement('div',{className:'dsh-curation-actions'},state!=='saved'?React.createElement('button',{type:'button',className:'is-primary',disabled:busy[0]||state!=='editing',onClick:function(){return save(false);}},'保存为知识'):null,
               curation[0]&&curation[0].requiresChoice?React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return save(true);}},'作为新条目保存'):null,
-              state==='failed'||state==='cancelled'?React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return begin(true);}},'手动编辑'):null,
+              state==='failed'||state==='cancelled'?React.createElement(React.Fragment,null,
+                React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return begin(false);}},'重新生成'),
+                React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return begin(true);}},'手动编辑')):null,
               state!=='saved'?React.createElement('button',{type:'button',disabled:busy[0],onClick:discard},'放弃'):null,
               React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){open[1](false);}},'稍后继续'))):null,
           notice[0]?React.createElement('p',{role:'status'},notice[0]):null,
@@ -2822,6 +2906,185 @@ var WORKFLOW_NEW_NODES=[
 ];
 function workflowClone(value){return JSON.parse(JSON.stringify(value||{}));}
 function workflowNewId(prefix){return 'step-'+prefix+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6);}
+function analysisMethodDraft(value){
+  var base=value||{};
+  return {
+    id:base.id||'', version:base.version||0, digest:base.digest||'', ownerKey:base.ownerKey||base.ref&&base.ref.ownerKey||'personal',
+    title:base.title||'', bodyMarkdown:base.bodyMarkdown||base.body||base.guidance||'',
+    category:base.category||'', format:base.format||'markdown-v3',
+    applicability:base.applicability||'', guidance:base.guidance||'', completion:base.completion||'',
+    sourceRef:null, copyOf:false,
+    tags:Array.isArray(base.tags)?base.tags.slice():[], modules:Array.isArray(base.modules)?base.modules.slice():[],
+    knowledge:Array.isArray(base.knowledge)?base.knowledge.slice():[],aliases:Array.isArray(base.aliases)?base.aliases.slice():[]
+  };
+}
+function analysisMethodFieldErrors(value){
+  var title=String(value&&value.title||'').trim();
+  var body=String(value&&(value.bodyMarkdown||value.guidance)||'').trim();
+  return {title:title?'':'请填写方法名称',body:body?'':'请填写方法正文'};
+}
+function analysisMethodCopySource(value){
+  if(!value)return null;
+  if(value.sourceRef&&value.sourceRef.id)return value.sourceRef;
+  if(!value.id||!value.version)return null;
+  return {kind:'analysis-method',ownerKey:value.ownerKey||'personal',id:value.id,
+    version:Number(value.version),digest:value.digest||''};
+}
+function sakerMethodBodyText(text,title){
+  var lines=String(text||'').split(/\r?\n/);
+  var first=lines.findIndex(function(line){return String(line||'').trim();});
+  if(first<0)return '';
+  var match=lines[first].trim().match(/^#{1,2}\s+(.+)$/);
+  if(!match||String(match[1]).trim()!==String(title||'').trim())return lines.join('\n');
+  lines.splice(first,1);
+  if(first<lines.length&&!lines[first].trim())lines.splice(first,1);
+  return lines.join('\n');
+}
+function sakerMarkdownPreview(text){
+  var lines=String(text||'').split(/\r?\n/), out=[], paragraph=[], list=null, listType='', code=null, table=null, key=0;
+  function flushParagraph(){if(paragraph.length){out.push(h('p',{key:'p'+(key++)},paragraph.join(' ')));paragraph=[];}}
+  function flushList(){if(list){out.push(h(listType,{key:'l'+(key++)},list));list=null;listType='';}}
+  function flushCode(){if(code){out.push(h('pre',{key:'c'+(key++)},h('code',null,code.join('\n'))));code=null;}}
+  function flushTable(){
+    if(!table)return;
+    var rows=table.filter(function(row){return row.length;});table=null;
+    if(!rows.length)return;
+    var header=null;
+    if(rows.length>1&&rows[1].every(function(cell){return /^:?-{3,}:?$/.test(cell);})){header=rows[0];rows=rows.slice(2);}
+    out.push(h('div',{key:'t'+(key++),className:'saker-md-tablewrap'},h('table',null,
+      header?h('thead',null,h('tr',null,header.map(function(cell,index){return h('th',{key:index},cell);}))):null,
+      h('tbody',null,rows.map(function(row,rowIndex){return h('tr',{key:rowIndex},row.map(function(cell,cellIndex){return h('td',{key:cellIndex},cell);}));})))));
+  }
+  lines.forEach(function(line){
+    var trimmed=String(line||'').trim();
+    if(/^```/.test(trimmed)){flushParagraph();flushList();flushTable();if(code)flushCode();else code=[];return;}
+    if(code){code.push(line);return;}
+    if(!trimmed){flushParagraph();flushList();flushTable();return;}
+    if(/^\|.*\|$/.test(trimmed)){
+      flushParagraph();flushList();
+      var cells=trimmed.replace(/^\||\|$/g,'').split('|').map(function(cell){return cell.trim();});
+      if(!table)table=[];table.push(cells);return;
+    }
+    flushTable();
+    var heading=trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if(heading){flushParagraph();flushList();var level=Math.min(5,heading[1].length+1);out.push(h('h'+level,{key:'h'+(key++)},heading[2]));return;}
+    var unordered=trimmed.match(/^[-*]\s+(.+)$/);
+    var ordered=trimmed.match(/^\d+\.\s+(.+)$/);
+    if(unordered||ordered){
+      flushParagraph();
+      var nextType=unordered?'ul':'ol';
+      if(!list||listType!==nextType){flushList();list=[];listType=nextType;}
+      list.push(h('li',{key:'i'+(key++)},(unordered||ordered)[1]));
+      return;
+    }
+    flushList();paragraph.push(trimmed);
+  });
+  flushParagraph();flushList();flushTable();flushCode();
+  return out.length?out:h('p',{className:'saker-method-preview-empty'},'正文为空');
+}
+function analysisMethodDisplayTitle(method){
+  var title=String(method&&method.title||'').trim();
+  return title.replace(/\s+v\d+$/i,'').trim()||title;
+}
+function analysisSelectionLabel(selection,methods,selectedMethod){
+  var value=selection||{mode:'recommend'};
+  if(value.mode==='raw'||value.mode==='chat-only')return '通用对话';
+  if(value.mode==='legacy-flow')return '已有流程 · '+String(value.legacySnapshot&&value.legacySnapshot.title||'上次使用的流程');
+  if(value.mode==='reference'&&value.methodRef){
+    var resolved=selectedMethod||value.method;
+    var found=(resolved&&resolved.id===value.methodRef.id&&Number(resolved.version)===Number(value.methodRef.version))
+      ? resolved
+      : (methods||[]).find(function(item){return item.id===value.methodRef.id&&Number(item.version)===Number(value.methodRef.version);});
+    return found?analysisMethodDisplayTitle(found):String(value.methodRef.id);
+  }
+  return '按问题推荐';
+}
+function analysisSelectionSource(selection){
+  return selection&&selection.defaultMethod?'首选方法':'当前选择';
+}
+function analysisMethodApplicability(method){
+  var explicit=String(method&&method.applicability||'').trim();
+  if(explicit)return explicit;
+  var body=String(method&&(method.bodyMarkdown||method.body||method.guidance)||'');
+  var line=body.split(/\r?\n/).map(function(value){return value.trim();}).find(function(value){
+    return value&&!/^#{1,4}\s/.test(value)&&!/^[-*|]\s?/.test(value)&&!/^\d+\.\s/.test(value)&&!/^```/.test(value);
+  });
+  return line?line.slice(0,180):'打开方法库查看适用条件';
+}
+function analysisMethodGuide(method){
+  var value=method&&method.guide||{};
+  return {
+    situation:String(value.situation||analysisMethodApplicability(method)||'按现有材料判断'),
+    decisionQuestion:String(value.decisionQuestion||analysisMethodApplicability(method)||'打开正文查看这条方法解决的问题'),
+    minimumInput:String(value.minimumInput||'打开正文查看需要的材料'),
+    deliverable:String(value.deliverable||(method&&method.completion)||'打开正文查看交付要求'),
+    avoidWhen:String(value.avoidWhen||''),
+    useWhen:String(value.useWhen||analysisMethodApplicability(method)),
+  };
+}
+function ChatAnalysisMethodPanel(props){
+  var data=useState(null), selection=useState(null), currentSelection=useState(null), revision=useState(0);
+  var busy=useState(false), error=useState(''), search=useState('');
+  var request=useRef(0);
+  function load(){
+    var current=++request.current;
+    busy[1](true);error[1]('');
+    return scopeContextFor(props.sessionId).then(function(scope){
+      return api('workbench.query',{kind:'analysisMethods.list',context:Object.assign({sessionId:props.sessionId},scope),filter:{text:''},page:{limit:100}});
+    }).then(function(result){
+      if(current!==request.current)return;
+      var failure=wbResponseError(result,'读取方法失败');if(failure)throw failure;
+      data[1](result.data||[]);selection[1](result.nextChoice||{mode:'recommend'});
+      currentSelection[1](result.activeSelection||null);revision[1](Number(result.selectionRevision)||0);
+      if(props.onSelected)props.onSelected(result.nextChoice||{mode:'recommend'},result.data||[]);
+    }).catch(function(failure){
+      if(current===request.current)error[1](failure.message||String(failure));
+    }).finally(function(){if(current===request.current)busy[1](false);});
+  }
+  useEffect(function(){load();return function(){request.current++;};},[props.sessionId]);
+  function choose(mode, method){
+    if(busy[0]||!data[0])return;
+    var current=++request.current;
+    busy[1](true);error[1]('');
+    return scopeContextFor(props.sessionId).then(function(scope){
+      var payload={mode:mode,expectedRevision:revision[0]};
+      if(method)payload.methodRef=method.ref;
+      return wbCommand(null,'analysisMethod.select',Object.assign({sessionId:props.sessionId},scope),payload);
+    }).then(function(result){
+      if(current!==request.current)return;
+      var value=result&&result.result?result.result:result;
+      if(props.onSelected)props.onSelected(value.selection||{mode:mode},data[0]);
+      props.onClose();
+    }).catch(function(failure){
+      if(current===request.current)error[1](failure.message||String(failure));
+    }).finally(function(){if(current===request.current)busy[1](false);});
+  }
+  var methods=data[0]||[], active=selection[0], ref=active&&active.methodRef;
+  var webMethod=methods.find(function(method){return method.id==='wish-review'&&method.ref&&method.ref.ownerKey==='builtin';})||null;
+  var activeWeb=!!(active&&active.mode==='reference'&&active.methodRef&&active.methodRef.id==='wish-review');
+  var activeRaw=!!(active&&(active.mode==='raw'||active.mode==='chat-only'));
+  var legacyChoice=active&&active.mode==='reference'&&!activeWeb;
+  var disabled=busy[0]||!data[0];
+  return h('div',{className:'dsh-chat-more saker-method-quick-picker',role:'dialog','aria-modal':'false','aria-label':'选择工作方式'},
+    h('div',{className:'dsh-chat-panel-head saker-panel-head'},
+      h('strong',null,'工作方式'),
+      h('button',{type:'button','aria-label':'关闭方法面板',onClick:props.onClose},'关闭')),
+    h('p',{className:'saker-method-quick-status',role:'status'},'下一条：'+analysisSelectionLabel(active,methods),
+      currentSelection[0]?h('small',null,'本轮：'+analysisSelectionLabel(currentSelection[0],methods)):null),
+    h('div',{className:'saker-work-mode-grid',role:'group','aria-label':'工作方式'},
+      h('button',{type:'button',className:'saker-work-mode'+(activeWeb?' active':''),disabled:disabled||!webMethod,'aria-pressed':activeWeb,
+        onClick:function(){return webMethod&&choose('reference',webMethod);}},
+        h('span',{className:'saker-work-mode-icon','aria-hidden':'true'},ChatIcon?h(ChatIcon,{name:'flow'}):null),
+        h('span',null,h('strong',null,'Web 安全测试'),h('small',null,'按授权范围侦察、分析 JS/API、选择模块、验证并复核证据。'))),
+      h('button',{type:'button',className:'saker-work-mode'+(activeRaw?' active':''),disabled:disabled,'aria-pressed':activeRaw,
+        onClick:function(){return choose('raw');}},
+        h('span',{className:'saker-work-mode-icon','aria-hidden':'true'},'○'),
+        h('span',null,h('strong',null,'通用对话'),h('small',null,'不注入方法、不启动任务、不自动加载模块或查询知识，只按 dsh 原生能力工作。')))), 
+    legacyChoice?h('p',{className:'saker-panel-hint'},'当前会话仍引用旧方法「'+analysisSelectionLabel(active,methods)+'」。旧记录保持可读；下一次可选择上方两种工作方式之一。'):null,
+    busy[0]?h('p',{className:'saker-panel-hint'},'正在读取或保存选择…'):null,
+    error[0]?h('p',{role:'alert'},error[0],!data[0]?h('button',{type:'button',onClick:load},'重试'):null):null,
+    h('p',{className:'saker-panel-hint'},'方法正文、模块与流程：dsh 设置 → Saker 方法库'));
+}
 function ChatWorkflowStudio(props){
   var catalog=useState([]), selected=useState(null), detail=useState(null), query=useState('');
   var editor=useState(false), draft=useState(null), activeNode=useState(0), history=useState([]), future=useState([]);
@@ -2854,7 +3117,7 @@ function ChatWorkflowStudio(props){
   function useSelected(){
     if(!detail[0])return;
     busy[1](true);error[1]('');notice[1]('');
-    api('workflow.select',{sessionId:props.sessionId,id:detail[0].id}).then(function(result){
+    api('workflow.select',{sessionId:props.sessionId,id:detail[0].id,version:detail[0].version,digest:detail[0].contentHash}).then(function(result){
       if(!result.ok)throw Error(chatError(result));
       selected[1](result.selected||detail[0]);notice[1]('已选择，下一次发送会使用这个测试流程。');
       return load((result.selected&&result.selected.id)||detail[0].id);
@@ -3071,11 +3334,11 @@ function chatNeedsPolling(live) {
 }
 
 function ChatSetup(props) {
-  var state=useState(null), busy=useState(false), notice=useState(''), error=useState(''), panel=useState(null);
+  var state=useState(null), busy=useState(false), notice=useState(''), error=useState(''), panel=useState(props.embeddedSettings?'settings':null), workModeMenu=useState(false);
   // 「继续其他检查」只关掉本会话这一条提示，不改变任何任务状态（v6 第 5.2 节）。
   var attentionDismissed=useState(false);
   var readError=useState('');
-  var request=useRef(0), mounted=useRef(true), saving=useRef(false), openButton=useRef(null), moreButton=useRef(null), moduleButton=useRef(null), collabButton=useRef(null), workflowButton=useRef(null), overlayRoot=useRef(null), retryTimer=useRef(0);
+  var request=useRef(0), mounted=useRef(true), saving=useRef(false), openButton=useRef(null), statusButton=useRef(null), workflowButton=useRef(null), overlayRoot=useRef(null), retryTimer=useRef(0);
   // v6 第 3.3 节第 8 条：提示词抽屉的插入落点必须在**打开抽屉之前**捕获，否则宿主 caretSpan 已经
   // 因为编辑器失焦而退化成文档末尾，原来的光标/选区就丢了。
   var promptInsertion=useRef(null);
@@ -3090,20 +3353,13 @@ function ChatSetup(props) {
     }catch(_error){return '';}
   }
   var open=[panel[0]==='prompt', function(next){ setPanelOnly('prompt',next); }];
-  var more=[panel[0]==='settings', function(next){ setPanelOnly('settings',next); }];
-  var collab=[panel[0]==='collab', function(next){ setPanelOnly('collab',next); }];
-  var knowledgeOpen=[panel[0]==='knowledge', function(next){ setPanelOnly('knowledge',next); }];
-  var workflowOpen=[panel[0]==='workflow', function(next){ setPanelOnly('workflow',next); }];
-  var moduleOpen=[panel[0]==='modules', function(next){ setPanelOnly('modules',next); }];
-	var moduleList=useState(null), moduleError=useState(''), moduleText=useState(''), moduleCategory=useState(''), moduleStatus=useState(''), moduleSelected=useState(null), moduleBusy=useState(false);
-	var moduleReq=useRef(0), moduleTimer=useRef(null), moduleComposing=useRef(false);
+  var methodChoice=useState(undefined), methodCatalog=useState([]);
+  var methodRevision=useState(0);
   var taskDetailsOpen=[panel[0]==='details', function(next){ setPanelOnly('details',next); }];
-  var menuOpen=[panel[0]==='menu', function(next){ setPanelOnly('menu',next); }];
   var componentInfo=useState(null), componentError=useState(''), componentReq=useRef(0);
   var roleInfo=useState(null), roleError=useState(''), roleReq=useRef(0);
   var settingsSection=useState('scope');
   var settingsQuery=useState('');
-  var collabDraft=useState(null);
   var workerDraft=useState('0'), customWorkers=useState('3'), draft=useState(null), workScenario=useState('free');
   // 宿主场景 chip 与 Saker 的场景上下文是两个插件；chip 选中后广播，
   // 让“测试文档/开始检查”立即按新场景渲染，不用等任务刷新。
@@ -3117,7 +3373,13 @@ function ChatSetup(props) {
   var inlineAssetView=useState(false);
   function setBudget(patch){budget[1](function(previous){return Object.assign({},previous||{},patch);});}
   var decisionNote=useState('');
-  function load(attempt){var revision=++request.current;return api('chat.settings',{sessionId:props.sessionId}).then(function(result){
+  function load(attempt){
+    if(props.blank&&!props.embeddedSettings){
+      var emptyScene={sceneId:'free',title:'Web 安全测试'};
+      var empty={ok:true,phase:'preparing',scene:emptyScene,policy:null,agentRunning:false,active:0,attention:[]};
+      state[1](empty);readError[1]('');return Promise.resolve(empty);
+    }
+    var revision=++request.current;return api('chat.settings',{sessionId:props.sessionId}).then(function(result){
     if(!result.ok)throw Error(chatError(result));
     if(!mounted.current||request.current!==revision||saving.current)return result;
     // Reading or polling must not turn displayed defaults into a user choice.
@@ -3132,16 +3394,55 @@ function ChatSetup(props) {
     var retrying=(Number(attempt)||0)<4&&/请选择当前可用的 ?Saker 会话/.test(rawMessage);
     if(retrying){clearTimeout(retryTimer.current);retryTimer.current=setTimeout(function(){if(mounted.current)load((Number(attempt)||0)+1);},400);return;}
     // 宿主要在会话装载完成后才认这个 id；不要把内部 HTTP 400 原样甩给新用户。
-    readError[1](/请选择当前可用的 ?Saker 会话/.test(rawMessage)?'这个会话还没有开始安全任务。直接在输入框发送目标和授权范围即可开始；已有任务的设置可在任务开始后调整。':rawMessage);});}
+    if(!props.embeddedSettings&&/请选择当前可用的 ?Saker 会话/.test(rawMessage)){
+      state[1]({ok:true,phase:'preparing',scene:{sceneId:'free',title:'渗透测试'},policy:null,agentRunning:false,active:0,attention:[]});
+      readError[1]('');
+      return;
+    }
+    readError[1](rawMessage);});}
   useEffect(function(){mounted.current=true;load(0);return function(){mounted.current=false;request.current++;clearTimeout(retryTimer.current);};},[props.sessionId, props.session]);
+  useEffect(function(){
+    if(props.embeddedSettings||!props.sessionId)return;
+    var current=true;
+    scopeContextFor(props.sessionId).then(function(scope){
+      return api('workbench.query',{kind:'analysisMethods.list',context:Object.assign({sessionId:props.sessionId},scope),filter:{},page:{limit:100}});
+    }).then(function(result){
+      if(!current)return;
+      if(!result||result.ok===false){methodChoice[1]({mode:'recommend'});methodCatalog[1]([]);methodRevision[1](0);return;}
+      methodChoice[1](result.nextChoice||{mode:'recommend'});methodCatalog[1](result.data||[]);
+      methodRevision[1](Number(result.selectionRevision)||0);
+    }).catch(function(){if(current){methodChoice[1]({mode:'recommend'});methodCatalog[1]([]);methodRevision[1](0);}});
+    return function(){current=false;};
+  },[props.sessionId]);
   // Only while work is actually running. Finished sessions refresh on a new
   // host session event, opening task details, or a manual action.
   useEffect(function(){var live=state[0],active=chatNeedsPolling(live);if(!active)return;var timer=setInterval(function(){load(0);},3000);return function(){clearInterval(timer);};},[props.sessionId,state[0]&&state[0].phase,state[0]&&state[0].agentRunning,state[0]&&state[0].active]);
-  useEffect(function(){if(!open[0]&&!more[0]&&!collab[0]&&!knowledgeOpen[0]&&!workflowOpen[0]&&!taskDetailsOpen[0]&&!menuOpen[0])return;var root=overlayRoot.current;if(typeof window==='undefined'||!root||typeof root.getBoundingClientRect!=='function')return;function fit(){var rect=root.getBoundingClientRect(),viewport=window.innerHeight||document.documentElement.clientHeight||820,viewportWidth=window.innerWidth||document.documentElement.clientWidth||1280;var layout=chatOverlayLayout(rect,viewport,viewportWidth);if(workflowOpen[0]){layout.width=Math.min(1040,viewportWidth-32);layout.bottom=12;layout.right=12;layout.maxHeight=Math.max(0,Math.min(760,viewport-60));}else if(more[0]){layout.width=Math.min(980,viewportWidth-32);layout.bottom=12;layout.right=12;layout.maxHeight=Math.max(0,Math.min(720,viewport-48-12));}else if(taskDetailsOpen[0]){layout.width=Math.min(680,viewportWidth-32);layout.bottom=12;layout.maxHeight=Math.max(0,Math.min(680,viewport-60));}else if(menuOpen[0]){layout.width=Math.min(260,viewportWidth-24);layout.bottom=12;layout.maxHeight=Math.max(0,Math.min(360,viewport-60));}else if(knowledgeOpen[0])layout.width=Math.min(900,viewportWidth-32);else if(collab[0]){layout.width=Math.min(620,viewportWidth-24);layout.bottom=12;layout.maxHeight=Math.max(0,Math.min(560,viewport-60));}root.style.setProperty('--dsh-chat-overlay-max-height',layout.maxHeight+'px');root.style.setProperty('--dsh-chat-overlay-bottom',layout.bottom+'px');root.style.setProperty('--dsh-chat-overlay-right',layout.right+'px');root.style.setProperty('--dsh-chat-overlay-width',layout.width+'px');}fit();window.addEventListener('resize',fit);return function(){window.removeEventListener('resize',fit);if(root){root.style.removeProperty('--dsh-chat-overlay-max-height');root.style.removeProperty('--dsh-chat-overlay-bottom');root.style.removeProperty('--dsh-chat-overlay-right');root.style.removeProperty('--dsh-chat-overlay-width');}};},[open[0],more[0],collab[0],knowledgeOpen[0],workflowOpen[0],taskDetailsOpen[0],menuOpen[0]]);
-  // Opening any overlay must not leave the inline task assets underneath it.
-  useEffect(function(){if(more[0]&&inlineAssetView[0])inlineAssetView[1](false);},[more[0],inlineAssetView[0]]);
+  useEffect(function(){
+    var kind=panel[0], root=overlayRoot.current;
+    if(!CHAT_PANEL_LIMITS[kind]||!root||typeof window==='undefined')return;
+    var pane=root.closest('[data-conversation-content]');
+    var dimensions=['max-height','bottom','right','width'];
+    function fit(){
+      var layout=chatOverlayLayout(root.getBoundingClientRect(),window.innerHeight,window.innerWidth,pane?.getBoundingClientRect(),kind);
+      var values=[layout.maxHeight,layout.bottom,layout.right,layout.width];
+      dimensions.forEach(function(key,i){root.style.setProperty('--dsh-chat-overlay-'+key,values[i]+'px');});
+    }
+    fit();
+    var observer=new window.ResizeObserver(fit);
+    observer.observe(pane||root);
+    window.addEventListener('resize',fit);
+    return function(){
+      observer.disconnect();
+      window.removeEventListener('resize',fit);
+      dimensions.forEach(function(key){root.style.removeProperty('--dsh-chat-overlay-'+key);});
+    };
+  },[panel[0]]);
   // 设置草稿按会话保留；关闭只隐藏，明确“放弃”才清空。
-  useEffect(function(){draft[1](readDraftStorage('settings'));collabDraft[1](readDraftStorage('collaboration'));budget[1]({calls:'',modelCalls:'',tokens:'',minutes:'',unmetered:''});},[props.sessionId]);
+  useEffect(function(){
+    if(!props.embeddedSettings)return;
+    draft[1](readDraftStorage('settings'));
+    try{var saved=window.localStorage.getItem('saker.settings.section.'+props.sessionId);if(['scope','knowledge','limits'].includes(saved))settingsSection[1](saved);}catch(_error){}
+  },[props.sessionId]);
   function run(endpoint,payload,opts){saving.current=true;request.current++;busy[1](true);error[1]('');notice[1]('');
     return api(endpoint,Object.assign({sessionId:props.sessionId},payload||{})).then(function(result){if(!result.ok)throw Error(chatError(result));
       if(endpoint==='task.continue')decisionNote[1]('');
@@ -3165,7 +3466,7 @@ function ChatSetup(props) {
     });
   }
   useEffect(function(){
-    if(typeof document==='undefined'||typeof document.addEventListener!=='function')return;
+    if(props.embeddedSettings||typeof document==='undefined'||typeof document.addEventListener!=='function')return;
     function onClick(event){if(isComposerSendTarget(event.target))scheduleSendRefresh();}
     function onKey(event){if(event.key==='Enter'&&!event.shiftKey&&event.target&&event.target.closest&&event.target.closest('[data-composer-input]'))scheduleSendRefresh();}
     document.addEventListener('click',onClick,true);
@@ -3180,25 +3481,26 @@ function ChatSetup(props) {
   // A blank composer still has a real session: keep its scene and editable
   // preferences, while withholding execution state from a reused host draft.
   var current=state[0];
-  if(props.blank&&current)current={options:current.options,choice:current.choice,scene:current.scene,hostWorkerLimit:current.hostWorkerLimit,defaults:current.defaults,settingsView:current.settingsView};
+  if(props.blank&&!props.embeddedSettings&&current)current={options:current.options,choice:current.choice,scene:current.scene,hostWorkerLimit:current.hostWorkerLimit,defaults:current.defaults,settingsView:current.settingsView};
   var policy=current&&current.policy, options=current&&current.options||{}, overview=current&&current.overview, mode=policy?policy.mode:current&&current.choice||'regular';
   var settingsSnapshot=current&&current.settingsView, settingsEffective=settingsSnapshot&&settingsSnapshot.effective||{};
   var scene=current&&current.scene;
-  var activeScenario=scene?.sceneId||scene?.scene?.id||hostScene[0]||workScenario[0];
-  if(activeScenario==='pentest')activeScenario='free';
-  if(activeScenario==='project')activeScenario='cases';
+  // Saker no longer creates case-test or competition scenes. Old records stay
+  // readable in their original views, but every new composer turn uses the
+  // same method/raw route.
+  var activeScenario='free';
   useEffect(function(){
-    if(typeof window==='undefined'||typeof window.addEventListener!=='function')return;
+    if(props.embeddedSettings||typeof window==='undefined'||typeof window.addEventListener!=='function')return;
     function onScene(event){var next=event&&event.detail&&event.detail.scene;if(next)hostScene[1](String(next));}
     window.addEventListener('saker-scene-selected',onScene);
     return function(){window.removeEventListener('saker-scene-selected',onScene);};
   },[]);
-  var competitionMode=activeScenario==='competition', projectMode=activeScenario==='cases';
+  var competitionMode=false, projectMode=false;
   // 宿主输入框仍使用通用「构建内容」文案。Saker 会话里换成任务语言，
   // 让第一次打开的人知道可以直接贴目标、请求、题目或附件；不替换宿主组件。
   useEffect(function(){
-    if(typeof document==='undefined'||typeof MutationObserver!=='function')return;
-    var text=competitionMode?'粘贴题目、附件或实例地址':projectMode?'描述测试要求，或添加案例文件':'直接说目标，或粘贴请求、代码和附件';
+    if(props.embeddedSettings||typeof document==='undefined'||typeof MutationObserver!=='function')return;
+    var text='写下目标、授权范围、已有材料，或直接描述要确认的问题';
     var host=['描述你想要构建的内容, / 调用指令, @ 文件或对话','发消息或创建任务, / 调用指令, @ 文件或对话','Describe what you want to build, / commands, @ files or sessions','Message or run a task, / commands, @ files or sessions'];
     function apply(){var inputs=document.querySelectorAll('[data-composer-card] [data-composer-input]');Array.prototype.forEach.call(inputs,function(input){
       var current=input.getAttribute('data-placeholder')||'';if(host.indexOf(current)<0)return;
@@ -3224,28 +3526,32 @@ function ChatSetup(props) {
     return run('scene.select',{scene:next,expectedRevision:scene?.sceneRevision,hasDraft:false},{propagate:true})
       .catch(function(failure){workScenario[1](previous);throw failure;});
   }
-  function close(){open[1](false);if(openButton.current)openButton.current.focus();}
-  // 关闭提示词模板/设置并把焦点还给对应的入口按钮（v6 第 10.5 节 UI09/UI12）。
+  function close(){open[1](false);sakerFrame(function(){openButton.current?.focus();});}
   function closePanels(){
-    if(panel[0]==='prompt'){ panel[1](null); if(openButton.current&&openButton.current.focus)openButton.current.focus(); }
-    else if(panel[0]==='workflow'){ panel[1](null); if(workflowButton.current&&workflowButton.current.focus)workflowButton.current.focus(); }
-    else if(panel[0]==='modules'){ panel[1](null); if(moduleButton.current&&moduleButton.current.focus)moduleButton.current.focus(); }
-    else if(panel[0]==='knowledge'){ panel[1](null); if(moreButton.current&&moreButton.current.focus)moreButton.current.focus(); }
-    else if(panel[0]==='collab'){ panel[1](null); if(collabButton.current&&collabButton.current.focus)collabButton.current.focus(); }
-    else if(panel[0]==='details'||panel[0]==='menu'){ panel[1](null); if(moreButton.current&&moreButton.current.focus)moreButton.current.focus(); }
-    else if(panel[0]==='settings'){ panel[1](null); if(moreButton.current&&moreButton.current.focus)moreButton.current.focus(); }
+    var anchor=panel[0]==='prompt'?openButton.current:panel[0]==='workflow'?workflowButton.current:
+      panel[0]==='details'?statusButton.current:null;
+    panel[1](props.embeddedSettings?'settings':null);
+    sakerFrame(function(){anchor?.focus();});
   }
   useEffect(function(){
-    if(panel[0]!=='prompt'&&panel[0]!=='settings'&&panel[0]!=='collab'&&panel[0]!=='knowledge'&&panel[0]!=='workflow'&&panel[0]!=='details'&&panel[0]!=='menu'&&panel[0]!=='modules')return;
+    if(props.embeddedSettings)return;
+    if(!['prompt','workflow','details'].includes(panel[0]))return;
     if(typeof document==='undefined'||typeof document.addEventListener!=='function')return;
     function onDown(event){ var root=overlayRoot.current; if(root&&root.contains&&root.contains(event.target))return; closePanels(); }
-    function onKey(event){ if(event.isComposing||event.keyCode===229)return; if(event.key==='Escape'){ event.stopPropagation(); closePanels(); } }
+    function onKey(event){ if(event.isComposing||event.keyCode===229)return; if(event.key==='Escape'){ event.preventDefault?.(); event.stopPropagation(); closePanels(); } }
     document.addEventListener('mousedown',onDown);
     document.addEventListener('keydown',onKey);
     return function(){ document.removeEventListener('mousedown',onDown); document.removeEventListener('keydown',onKey); };
   },[panel[0]]);
+  useEffect(function(){
+    if(props.embeddedSettings||!panel[0]||panel[0]==='prompt'||panel[0]==='competition')return;
+    var root=overlayRoot.current;
+    var first=root&&root.querySelector('.dsh-chat-more button:not(:disabled), .dsh-materials-import button:not(:disabled)');
+    if(first)first.focus();
+  },[panel[0]]);
   // 任务工作区里的「添加测试资料」通过桥接打开同一个面板；卸载时清掉，避免指向已销毁组件。
   useEffect(function(){
+    if(props.embeddedSettings)return;
     materialsPanelBridge.open=function(){ setPanelOnly('materials',true); };
     curationSessionBridge.sessionId=props.sessionId;
     return function(){ materialsPanelBridge.open=null; };
@@ -3295,7 +3601,7 @@ function ChatSetup(props) {
   var draftKnowledgeStrategy=draftValues.knowledgeStrategy===undefined?(liveKnowledge.strategy||'web-first'):draftValues.knowledgeStrategy;
   var effectiveAllowTargetNetwork=draftAllowTargetNetwork;
   // 函数式更新：同一次渲染里连续改两项（例如先关网站访问再勾只读）不会互相覆盖。
-  function patchDraft(patch){error[1]('');draft[1](function(previous){var next=Object.assign({},previous||{},patch);writeDraftStorage('settings',next);return next;});}
+  function patchDraft(patch){error[1]('');notice[1]('');draft[1](function(previous){var next=Object.assign({},previous||{},patch);writeDraftStorage('settings',next);return next;});}
   function draftChanges(){var d=draft[0]||{},out={};
     if(d.direction!==undefined&&d.direction!==mode)out.direction=d.direction;
     if(d.interaction!==undefined&&d.interaction!==interaction)out.interaction=d.interaction;
@@ -3322,7 +3628,7 @@ function ChatSetup(props) {
     if(d.workflow!==undefined&&d.workflow!==liveWorkflow)out.workflow=d.workflow;
     if(d.target!==undefined&&String(d.target).trim()!==String(liveTarget).trim())out.target=String(d.target).trim();
     return out;}
-  function cancelDraft(){draft[1](null);writeDraftStorage('settings',null);error[1]('');more[1](false);}
+  function cancelDraft(){draft[1](null);writeDraftStorage('settings',null);budget[1]({calls:'',modelCalls:'',tokens:'',minutes:'',unmetered:''});error[1]('');notice[1]('已放弃改动');closePanels();}
   function settingsRequestId(prefix){return prefix+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);}
   function settingsExpected(){var view=settingsSnapshot||current&&current.settingsView;if(!view)return null;
     return {settingsRevision:view.settingsRevision,sceneRevision:view.sceneRevision,roundId:view.roundId};}
@@ -3362,86 +3668,66 @@ function ChatSetup(props) {
   function saveDraft(){
     var changes=draftChanges();
     var patch=settingsPatchFromChanges(changes);
-    // 空目标不应把“保存”变成 HTTP 400：没有地址时只能离线分析。
-    // 先按离线保存，用户之后填了地址再勾选“允许访问这些地址”。
-    // 比赛题场景没有网站目标字段，不能把离线默认值 target/allowTargetNetwork
-    // 补进 patch：服务端按 competition 字段白名单校验会直接 400。
-    if(activeScenario!=='competition'&&!String((patch.target !== undefined ? patch.target : liveTarget) || '').trim()
-      && patch.allowTargetNetwork !== false){
-      patch.target='';
-      patch.allowTargetNetwork=false;
-    }
-    if(!Object.keys(patch).length){notice[1]('没有需要保存的改动');draft[1](null);writeDraftStorage('settings',null);more[1](false);return Promise.resolve();}
+    if(!Object.keys(patch).length){notice[1]('没有需要保存的改动');draft[1](null);writeDraftStorage('settings',null);return Promise.resolve();}
     return submitSettings('settings',patch,function(result){
       draft[1](null);writeDraftStorage('settings',null);
       if(!result.noChange)budget[1]({calls:'',modelCalls:'',tokens:'',minutes:'',unmetered:''});
-      if(!String((patch.target !== undefined ? patch.target : liveTarget) || '').trim())notice[1]('未填地址，已按离线分析保存。');
-      more[1](false);
+      closePanels();
     });
   }
-  function openCollaboration(){
-    var next=!collab[0];collab[1](next);
-    if(next){
-      setCollabDraft({workers:String(workers),workerModel:liveWorkerModel,reviewModel:liveReviewModel});
-      more[1](false);open[1](false);inlineAssetView[1](false);
+  function chooseWorkMode(value){
+    if(busy[0]||!methodChoice[0]||!methodCatalog[0])return;
+    var webMethod=methodCatalog[0].find(function(method){return method.id==='wish-review'&&method.ref&&method.ref.ownerKey==='builtin';});
+    if(value==='web'&&!webMethod){error[1]('Web 安全测试方法不可用。');return;}
+    busy[1](true);error[1]('');
+    var targetMode=value==='web'?'reference':'raw';
+    var methodRef=value==='web'?webMethod.ref:undefined;
+    return scopeContextFor(props.sessionId).then(function(scope){
+      var payload={mode:targetMode,expectedRevision:methodRevision[0]};
+      if(methodRef)payload.methodRef=methodRef;
+      return wbCommand(null,'analysisMethod.select',Object.assign({sessionId:props.sessionId},scope),payload);
+    }).then(function(result){
+      var next=result&&result.result?result.result:result;
+      methodChoice[1](next&&next.selection||{mode:targetMode,methodRef:methodRef});
+      methodRevision[1](Number(next&&next.selectionRevision)||methodRevision[0]+1);
+      notice[1]('工作方式已切换为'+(value==='web'?'Web 安全测试':'通用对话')+'; 下一条消息生效。');
+    }).catch(function(failure){error[1](failure.message||String(failure));}).finally(function(){busy[1](false);});
+  }
+  useEffect(function(){
+    if(!workModeMenu[0]||props.embeddedSettings||typeof document==='undefined'||typeof document.addEventListener!=='function')return;
+    function close(event){
+      if(workflowButton.current&&workflowButton.current.contains&&workflowButton.current.contains(event.target))return;
+      workModeMenu[1](false);
     }
-  }
-  function openSettings(){
-    var next=!more[0];more[1](next);
-    if(next){
-      try{var saved=window.localStorage.getItem('saker.settings.section.'+props.sessionId);if(saved==='scope'||saved==='knowledge'||saved==='limits')settingsSection[1](saved);}catch(_error){}
-      open[1](false);collab[1](false);inlineAssetView[1](false);
+    function key(event){
+      if(event.isComposing||event.keyCode===229)return;
+      if(event.key==='Escape'){event.preventDefault?.();event.stopPropagation();workModeMenu[1](false);sakerFrame(function(){workflowButton.current?.querySelector('button')?.focus();});}
     }
-  }
-  function openWorkflow(){
-    var next=!workflowOpen[0];workflowOpen[1](next);
-    if(next){more[1](false);open[1](false);collab[1](false);inlineAssetView[1](false);}
-  }
+    document.addEventListener('mousedown',close);
+    document.addEventListener('keydown',key);
+    return function(){document.removeEventListener('mousedown',close);document.removeEventListener('keydown',key);};
+  },[workModeMenu[0],props.embeddedSettings]);
   function chooseSettingsSection(name){settingsSection[1](name);try{window.localStorage.setItem('saker.settings.section.'+props.sessionId,name);}catch(_error){}}
   var settingsSearchIndex=[
     ['范围','scope'],['范围与授权','scope'],['允许访问网站','scope'],['只看不改','scope'],['只读模式','scope'],['排除路径','scope'],['请求速率','scope'],['请求并发','scope'],['账号','scope'],['测试方向','scope'],
     ['知识库','knowledge'],['知识库查询','knowledge'],['知识查询策略','knowledge'],['导入文档','knowledge'],
     ['节奏','limits'],['用量与汇报','limits'],['时间上限','limits'],['工具调用','limits'],['模型调用','limits'],['模型 token','limits'],['本地模型并发','limits'],['未计量通道','limits'],['什么时候问我','limits'],['什么时候汇报','limits'],['解释原理','limits']
   ];
-  function setCollabDraft(value){collabDraft[1](value);writeDraftStorage('collaboration',value);}
-  function collabValues(){var d=collabDraft[0]||{};return {workers:d.workers===undefined?String(workers):String(d.workers),
-    workerModel:d.workerModel===undefined?liveWorkerModel:d.workerModel,
-    reviewModel:d.reviewModel===undefined?liveReviewModel:d.reviewModel};}
-  function saveCollaboration(){
-    var values=collabValues(),patch={};
-    if(String(values.workers)!==String(workers))patch.workers=values.workers;
-    if(JSON.stringify(values.workerModel)!==JSON.stringify(liveWorkerModel))patch.workerModel=values.workerModel;
-    if(JSON.stringify(values.reviewModel)!==JSON.stringify(liveReviewModel))patch.reviewModel=values.reviewModel;
-    return submitSettings('collaboration',patch,function(){setCollabDraft(null);collab[1](false);});
-  }
-  function stopWorker(childId){
-    busy[1](true);error[1]('');notice[1]('正在停止并行任务…');
-    return api('task.cleanup',{sessionId:props.sessionId,childId:childId}).then(function(result){
-      if(!result.ok)throw Error(chatError(result));
-      notice[1]('并行任务已停止；主任务未受影响。');return load();
-    }).catch(function(failure){error[1](failure.message);})
-      .finally(function(){busy[1](false);});
-  }
   function trapModalTab(event){
     if(event.key!=='Tab'||!event.currentTarget.querySelectorAll)return;
     var items=Array.from(event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[tabindex="0"]')).filter(function(el){return el.getClientRects().length;});
     if(!items.length)return;var first=items[0],last=items[items.length-1];
     if((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last)){event.preventDefault();(event.shiftKey?last:first).focus();}
   }
-  var compactWorkflow=current&&current.workflowStatus;
-  var compactRun=compactWorkflow&&compactWorkflow.run;
-  var compactSelected=compactWorkflow&&compactWorkflow.selected;
-  var compactMethodText=compactRun
-    ? '测试流程 · '+String((compactSelected&&compactSelected.title)||'当前流程')+(compactRun.state==='running'?' · '+Math.min(compactRun.total,compactRun.currentIndex+1)+'/'+compactRun.total:compactRun.state==='blocked'?' · 受阻':' · 已结束')
-    : '测试流程';
-  var compactStatusText=props.blank?'未开始':(policy?taskStatusLabel(current,policy):(current&&current.agentRunning?'运行中':'直接处理'));
+  var compactMethodText=methodChoice[0]===undefined?'方法：读取中…':'方法：'+analysisSelectionLabel(methodChoice[0],methodCatalog[0]);
+  var compactStatusText=policy?taskStatusLabel(current,policy):current&&current.agentRunning?'运行中':'';
   // 已取消/暂停接续/超过截止时间的轮次不会再发模型请求；直接继续输入只会得到
-  // TASK_MODEL_BUDGET。把下一步写进常驻状态本身，避免用户以为“发给模型没反应”。
+  // TASK_MODEL_BUDGET。停止状态本身不占常驻栏，下一步放在任务详情里说明。
   var compactBlocked=!!(policy&&!props.blank&&(policy.cancelled===true||policy.continuationPaused===true
     ||(policy.budget&&policy.budget.deadline!==undefined&&policy.budget.deadline!==null&&Date.now()>=policy.budget.deadline)));
-  if(compactBlocked)compactStatusText+=' · 新建测试';
   var compactRequestCount=overview&&overview.counts?Number(overview.counts.receipts||0):0;
   var compactActive=!!current&&!current.stopped&&!current.idle&&(current.agentRunning===true||Number(current.active||0)>0||['running','pausing'].includes(current.phase));
+  var showCompactStatus=compactActive||!!(policy&&(policy.awaitingConfirmation||policy.blocker));
   function loadComponents(){
     var revision=++componentReq.current;
     api('component.status',{sessionId:props.sessionId}).then(function(value){
@@ -3458,42 +3744,8 @@ function ChatSetup(props) {
       roleInfo[1](value);roleError[1]('');
     }).catch(function(failure){if(revision===roleReq.current){roleInfo[1](null);roleError[1](failure.message||String(failure));}});
   }
-  function loadModules(text,categoryValue,statusValue){
-    var revision=++moduleReq.current;
-    moduleError[1]('');
-    scopeContextFor(props.sessionId).then(function(scope){
-      return api('workbench.query',{kind:'modules.list',context:Object.assign({sessionId:props.sessionId},scope),filter:{text:String(text||''),categoryId:String(categoryValue||''),status:String(statusValue||'')},page:{limit:20}});
-    })
-      .then(function(response){
-        if(revision!==moduleReq.current)return;
-        if(!response||response.ok===false)throw Error(chatError(response));
-        moduleList[1](response.data||{items:[],page:{}});
-      })
-      .catch(function(failure){if(revision===moduleReq.current)moduleError[1](failure.message||String(failure));});
-  }
-  function openModules(){
-    var next=!moduleOpen[0];
-    moduleOpen[1](next);
-    if(next){more[1](false);open[1](false);collab[1](false);workflowOpen[1](false);if(!moduleList[0])loadModules(moduleText[0],moduleCategory[0],moduleStatus[0]);}
-    else{
-      if(moduleTimer.current)clearTimeout(moduleTimer.current);
-      moduleTimer.current=null;
-      if(moduleButton.current&&moduleButton.current.focus)moduleButton.current.focus();
-    }
-  }
-  function chooseModule(item){
-    if(moduleBusy[0])return;
-    moduleBusy[1](true);moduleError[1]('');
-    wbCommand(null,'module.prefer',{sessionId:props.sessionId},{
-      moduleSnapshotRef:item.moduleRef||{id:item.id,version:item.version,digest:item.digest,ownerKey:item.ownerKey},
-      operation:'auto',sessionRef:props.sessionId,
-    }).then(function(result){moduleSelected[1](item);notice[1]('已选“'+item.title+'”，下一次工作会带上；发送仍由你决定。');moduleOpen[1](false);})
-      .catch(function(failure){moduleError[1](failure.message||String(failure));})
-      .finally(function(){moduleBusy[1](false);});
-  }
-  function openTaskDetails(){var next=!taskDetailsOpen[0];taskDetailsOpen[1](next);if(next){more[1](false);open[1](false);collab[1](false);load(0);loadComponents();loadRoles();}}
-  function openCompactMenu(){menuOpen[1](!menuOpen[0]);if(!menuOpen[0]){more[1](false);open[1](false);collab[1](false);}}
-  function openPromptPanel(){var next=!open[0];if(next){promptInsertion.current=props.inputActions&&typeof props.inputActions.captureInsertion==='function'?props.inputActions.captureInsertion():null;open[1](true);more[1](false);inlineAssetView[1](false);menuOpen[1](false);}else open[1](false);}
+  function openTaskDetails(){if(taskDetailsOpen[0]){closePanels();return;}taskDetailsOpen[1](true);load(0);loadComponents();loadRoles();}
+  function openPromptPanel(){var next=!open[0];if(next){promptInsertion.current=props.inputActions&&typeof props.inputActions.captureInsertion==='function'?props.inputActions.captureInsertion():null;inlineAssetView[1](false);}open[1](next);}
   function startNewRound(){return run('task.new-round',{preferences:{mode:policy&&policy.scenario==='project'?'regular':policy&&policy.mode||mode,scenario:policy&&policy.scenario||activeScenario,workflow:'single',interaction:interaction,reporting:reporting,workers:workers,allowTargetNetwork:liveAllowTargetNetwork!==false,readOnly:liveReadOnly===true}});}
   // 案例/按清单检查只能通过 project.start 生成项目运行和检查项；
   // 普通 send 会走 web-default，导致 project_checks 永远为空。
@@ -3512,103 +3764,15 @@ function ChatSetup(props) {
       .catch(function(failure){error[1](failure.message||String(failure));})
       .finally(function(){busy[1](false);});
   }
-  return React.createElement('section',{ref:overlayRoot,'aria-label':'聊天任务设置',className:'dsh-chat-setup'},
-    React.createElement('div',{className:'dsh-chat-compact-bar',role:'toolbar','aria-label':'Saker 快捷操作'},
-      React.createElement('button',{ref:workflowButton,type:'button',className:'dsh-chat-method-chip'+(workflowOpen[0]?' is-active':''),'aria-expanded':workflowOpen[0],title:(compactWorkflow&&compactSelected&&compactSelected.title||'测试流程')+'：查看或编辑当前测试流程',onClick:openWorkflow},
-        React.createElement(ChatIcon,{name:'flow'}),React.createElement('span',null,compactMethodText),React.createElement('small',null,'▾')),
-      React.createElement('button',{ref:moduleButton,type:'button',className:'dsh-chat-toolbar-button saker-ui-btn'+(moduleOpen[0]?' is-active':''),'aria-expanded':moduleOpen[0],title:'选择下一次工作使用的测试模块；只保存偏好，不会自动发送。',onClick:openModules},
-        React.createElement(ChatIcon,{name:'module'}),React.createElement('span',null,moduleSelected[0]?moduleSelected[0].title:'测试模块')),
-      projectMode?React.createElement('button',{type:'button',className:'dsh-chat-toolbar-button saker-ui-btn',disabled:busy[0],title:'读取已导入的测试文档，逐条生成检查项并开始第一项；不会重新扫描无关内容。',onClick:startProjectCase},
-        React.createElement(ChatIcon,{name:'flag'}),React.createElement('span',null,'开始检查')):null,
-      React.createElement('button',{type:'button',className:'dsh-chat-status-chip'+(taskDetailsOpen[0]?' is-active':''),title:compactBlocked?'本轮已停止，后续消息不会发出。点这里打开详情，再点“新建测试”。':(current&&current.currentAction?current.currentAction:'打开任务详情'),onClick:openTaskDetails},
-        React.createElement('span',{className:'dsh-chat-status-dot'}),React.createElement('span',{className:'dsh-chat-status-text'},compactStatusText),compactRequestCount?React.createElement('small',{title:'仅统计宿主落库的结构化 HTTP 回执；shell/CLI 内部请求可能未计入'},'回执 '+compactRequestCount):null),
-      compactActive?React.createElement('button',{type:'button',className:'dsh-chat-stop-button',disabled:busy[0],onClick:function(){return run('task.cancel');}},'停止'):null,
-      React.createElement('button',{ref:openButton,type:'button',className:open[0]?'dsh-chat-toolbar-button saker-ui-btn is-active':'dsh-chat-toolbar-button saker-ui-btn','aria-expanded':open[0],title:'从指令模板里选一条，补上信息后插入输入框；不会自动发送。',onClick:openPromptPanel},React.createElement(ChatIcon,{name:'prompt'}),'指令模板'),
-      React.createElement('span',{className:'dsh-chat-compact-optional'},competitionMode?React.createElement(CompetitionEntry,{key:props.sessionId+'-competition-entry',sessionId:props.sessionId,open:panel[0]==='competition',onOpenChange:function(next){setPanelOnly('competition',next);}})
-        :React.createElement(MaterialsEntry,{key:props.sessionId+'-materials-entry',sessionId:props.sessionId,scenario:activeScenario,open:panel[0]==='materials',onOpenChange:function(next){setPanelOnly('materials',next);}})),
-      React.createElement('button',{ref:moreButton,type:'button',className:'dsh-chat-toolbar-button dsh-chat-more-button'+(menuOpen[0]?' is-active':''),'aria-expanded':menuOpen[0],title:'更多：任务详情、协作和设置。',onClick:openCompactMenu},React.createElement(ChatIcon,{name:'more'}),'更多')),
-    menuOpen[0]?React.createElement('div',{className:'dsh-chat-more dsh-chat-compact-menu',role:'dialog','aria-modal':'false','aria-label':'更多操作',onKeyDown:trapModalTab},
-      React.createElement('div',{className:'dsh-chat-panel-head saker-panel-head'},React.createElement('strong',null,'快速操作'),React.createElement('button',{type:'button','aria-label':'关闭快速操作',onClick:closePanels},'关闭')),
-      React.createElement('div',{className:'dsh-chat-compact-menu-body'},
-        React.createElement('button',{type:'button',onClick:openTaskDetails},'任务详情'),
-        React.createElement('button',{type:'button',onClick:function(){menuOpen[1](false);openCollaboration();}},workers>0?'并行任务 · '+workers+' 个':'并行任务'),
-        React.createElement('button',{type:'button',onClick:function(){menuOpen[1](false);openSettings();}},'设置'),
-        React.createElement('button',{type:'button',onClick:function(){menuOpen[1](false);openWorkflow();}},'测试流程'),
-        React.createElement('button',{type:'button',onClick:function(){menuOpen[1](false);openPromptPanel();}},'指令模板'),
-        policy&&(current.stopped||current.idle)&&!policy.blocker&&!policy.awaitingConfirmation&&!policy.parentSession?React.createElement('button',{type:'button',onClick:startNewRound},'新建测试'):null))
-    :taskDetailsOpen[0]?React.createElement('div',{className:'dsh-chat-more dsh-chat-task-detail',role:'dialog','aria-modal':'false','aria-label':'任务详情',onKeyDown:trapModalTab},
-      React.createElement('div',{className:'dsh-chat-panel-head saker-panel-head'},React.createElement('div',{className:'saker-panel-headtext'},React.createElement('strong',null,'任务详情'),React.createElement('p',{className:'saker-panel-subtitle'},compactMethodText+' · '+compactStatusText)),React.createElement('button',{type:'button','aria-label':'关闭任务详情',onClick:closePanels},'关闭')),
-      React.createElement('div',{className:'dsh-chat-task-detail-body'},
-        policy?React.createElement(React.Fragment,null,
-          overview?React.createElement('p',{className:'dsh-chat-task-detail-scope'},'范围：'+taskScopeDisplay(overview.scope,policy.target)):null,
-          overview?React.createElement('p',{className:'dsh-chat-task-detail-stats'},'资产 '+(overview.counts&&overview.counts.assets||0)+' · 请求/回执 '+(overview.counts&&overview.counts.receipts||0)+' · 并行任务 '+(overview.counts&&overview.counts.runningWorkers||0)):null,
-          React.createElement(ChatComponentSummary,{info:componentInfo[0],error:componentError[0]}),
-          React.createElement(ChatRoleSummary,{info:roleInfo[0],error:roleError[0]}),
-          React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){inlineAssetView[1](false);chooseSettingsSection('scope');setPanelOnly('settings',true);}}, '编辑范围'),React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){inlineAssetView[1](!inlineAssetView[0]);}},'查看资产'),
-            policy.manualTakeover&&policy.manualTakeover.active?React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning,onClick:function(){return run('task.takeover-resume',{expectedPolicyRev:policy.policyRev});}},'继续测试'):null,
-            !(policy.manualTakeover&&policy.manualTakeover.active)&&current.browserTakeover&&current.browserTakeover.open&&!takeoverTerminal?React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.takeover',{expectedPolicyRev:policy.policyRev});}},'我来操作'):null,
-            current.reason==='turn_ended'&&current.stopped?React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning||(current.active||0)>0,onClick:function(){return run('task.continue-current');}},'继续当前任务'):null),
-          inlineAssetView[0]?React.createElement(TaskAssetView,{sessionId:props.sessionId}):null,
-          overview&&overview.pendingChange?React.createElement('div',{className:'dsh-chat-task-overview-pending'},React.createElement('span',null,'待确认的任务变更：'+(overview.pendingChange.summary||overview.pendingChange.fields.join('、'))),React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.pending-apply');}},'确认变更'),React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.pending-cancel');}},'取消')):null,
-          React.createElement(UsageRow,{key:props.sessionId+'-usage',sessionId:props.sessionId}),
-          React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning||(current.active||0)>0,onClick:startNewRound},'新建测试'))):
-          React.createElement('p',null,'还没有开始任务。直接发送要求，或先选择题目的处理方式。'),
-        error[0]?React.createElement('p',{role:'alert'},error[0]):null))
-    :moduleOpen[0]?React.createElement('div',{className:'dsh-chat-more dsh-chat-compact-menu saker-module-picker',role:'dialog','aria-modal':'false','aria-label':'选择测试模块',onKeyDown:trapModalTab},
-      React.createElement('div',{className:'dsh-chat-panel-head saker-panel-head'},React.createElement('div',{className:'saker-panel-headtext'},React.createElement('strong',null,'测试模块'),React.createElement('p',{className:'saker-panel-subtitle'},'选一个下一次测试要用的模块；也可以不选，直接执行。')),React.createElement('button',{type:'button','aria-label':'关闭模块选择',onClick:function(){moduleOpen[1](false);if(moduleButton.current&&moduleButton.current.focus)moduleButton.current.focus();}},'关闭')),
-      React.createElement('div',{className:'saker-module-search-row'},
-			React.createElement('input',{className:'saker-module-search',type:'search',placeholder:'搜索名称、别名、工具或用途','aria-label':'搜索测试模块',value:moduleText[0],onChange:function(event){
-				var value=event.target.value;moduleText[1](value);
-				if(moduleComposing.current)return;
-				if(moduleTimer.current)clearTimeout(moduleTimer.current);
-				moduleTimer.current=setTimeout(function(){loadModules(value,moduleCategory[0],moduleStatus[0]);},180);
-			},onCompositionStart:function(){moduleComposing.current=true;},onCompositionEnd:function(event){
-				moduleComposing.current=false;
-				if(moduleTimer.current)clearTimeout(moduleTimer.current);
-				moduleTimer.current=setTimeout(function(){loadModules(event.target.value,moduleCategory[0],moduleStatus[0]);},180);
-			}}),
-        React.createElement('select',{'aria-label':'按分类筛选模块',value:moduleCategory[0],onChange:function(event){moduleCategory[1](event.target.value);loadModules(moduleText[0],event.target.value,moduleStatus[0]);}},
-          React.createElement('option',{value:''},'全部分类'),((moduleList[0]&&moduleList[0].taxonomy&&moduleList[0].taxonomy.primaryCategories)||[]).map(function(category){return React.createElement('option',{key:category.id,value:category.id},category.title);})),
-        React.createElement('select',{'aria-label':'按可用状态筛选模块',value:moduleStatus[0],onChange:function(event){moduleStatus[1](event.target.value);loadModules(moduleText[0],moduleCategory[0],event.target.value);}},
-          React.createElement('option',{value:''},'全部状态'),React.createElement('option',{value:'available'},'可用'),React.createElement('option',{value:'partial'},'部分可用'),React.createElement('option',{value:'blocked'},'缺少依赖'))),
-      React.createElement('div',{className:'saker-module-rows'},
-        moduleError[0]?React.createElement('p',{role:'alert'},moduleError[0]):null,
-        moduleBusy[0]?React.createElement('p',{className:'saker-panel-hint'},'正在保存选择…'):null,
-        !moduleList[0]&&!moduleError[0]?React.createElement('p',{className:'saker-panel-hint'},'正在读取模块…'):null,
-        moduleList[0]&&moduleList[0].items&&moduleList[0].items.length?moduleList[0].items.map(function(item){
-          return React.createElement('button',{key:item.id+'@'+item.version,type:'button',className:'saker-module-row',onClick:function(){chooseModule(item);}},
-            React.createElement('span',{className:'saker-wb-row'},React.createElement('strong',{style:{flex:1}},item.title),React.createElement('span',{className:'saker-wb-chip '+(item.runtimeStatus==='available'?'ok':item.runtimeStatus==='blocked'?'bad':'warn')},item.statusLabel||'未评估')),
-            React.createElement('small',null,item.userSummary||item.outputSummary||''),
-            React.createElement('small',null,(item.familyLabel||item.family||'自定义')+' · v'+item.version+(item.tools&&item.tools.length?' · '+item.tools.slice(0,3).join(' / '):'')));
-        }):null,
-        moduleList[0]&&moduleList[0].items&&!moduleList[0].items.length?React.createElement('p',{className:'saker-panel-hint'},'没有匹配的模块。'):null),
-      React.createElement('p',{className:'saker-panel-hint'},moduleSelected[0]?'当前已选：'+moduleSelected[0].title+'。下一次测试准入时会带上。':'选择只影响下一次测试；不会自动发送，也不会新增费用。'))
-    :workflowOpen[0]?React.createElement(ChatWorkflowStudio,{sessionId:props.sessionId,open:true,onClose:function(){workflowOpen[1](false);if(workflowButton.current&&workflowButton.current.focus)workflowButton.current.focus();}})
-    :knowledgeOpen[0]?React.createElement(ChatKnowledgeLibrary,{sessionId:props.sessionId,open:true,onClose:function(){knowledgeOpen[1](false);if(moreButton.current&&moreButton.current.focus)moreButton.current.focus();}})
-    :collab[0]?React.createElement('div',{className:'dsh-chat-more dsh-chat-collab',role:'dialog','aria-modal':'false','aria-label':'协作设置',onKeyDown:trapModalTab},
+  if(props.embeddedSettings)return null;
+  if(false)return React.createElement('section',{className:'dsh-chat-setup saker-native-session'},
+    React.createElement('div',{className:'dsh-task-settings saker-native-session-settings','aria-label':'测试设置'},
       React.createElement('div',{className:'dsh-chat-panel-head saker-panel-head'},
-        React.createElement('div',{className:'saker-panel-headtext'},React.createElement('strong',null,'并行执行'),React.createElement('p',{className:'saker-panel-subtitle'},'需要同时处理多个独立检查时再开启；默认按顺序执行。')),
-        React.createElement('button',{type:'button','aria-label':'关闭协作设置',onClick:closePanels},'关闭')),
-      React.createElement('div',{className:'dsh-chat-settings-body'},
-        React.createElement('div',{className:'dsh-collab-switch-row'},
-          React.createElement('label',{className:'dsh-chat-explain saker-check'},React.createElement('input',{type:'checkbox','aria-label':'启用按需协作',checked:Number(collabValues().workers)>0,disabled:busy[0]||!current,onChange:function(event){setCollabDraft(Object.assign({},collabValues(),{workers:event.target.checked?(Number(collabValues().workers)||1):0}));}}),'允许同时处理独立任务'),
-          React.createElement('label',{className:'dsh-collab-limit'},'并行任务数',React.createElement('input',{'aria-label':'最多同时运行的并行任务',type:'number',min:0,max:hostWorkerLimit,step:1,value:collabValues().workers,disabled:busy[0]||!current||Number(collabValues().workers)===0,onChange:function(event){setCollabDraft(Object.assign({},collabValues(),{workers:event.target.value}));}}),React.createElement('span',null,'个'))),
-        React.createElement('p',{className:'saker-panel-hint'},Number(collabValues().workers)>0?'最多 '+hostWorkerLimit+' 个。只有任务确实能并行时才会拆分。':'当前按顺序执行；大多数测试任务保持这样即可。'),
-        Number(collabValues().workers)>0?React.createElement(WorkerModelSection,{key:props.sessionId+'-collab-model',sessionId:props.sessionId,values:collabValues(),disabled:busy[0]||!current,onChange:function(key,value){var next=collabValues();next[key]=value;setCollabDraft(next);}}):null,
-        React.createElement('div',{className:'dsh-chat-collab-workers'},
-          React.createElement('div',{className:'dsh-collab-workers-head'},React.createElement('strong',null,'并行任务'),React.createElement('span',null,String(current&&current.active||0)+' 个')),
-          (current&&Array.isArray(current.workerRows)&&current.workerRows.length)?current.workerRows.map(function(row){return React.createElement('div',{className:'dsh-chat-collab-worker',key:row.childId},
-            React.createElement('span',null,String(row.site||row.question||row.childId).slice(0,160)),
-            React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return stopWorker(row.childId);}},'停止'));}):React.createElement('p',{className:'dsh-collab-empty'},'现在没有并行任务。')),
-        error[0]?React.createElement('p',{role:'alert'},error[0]):null),
-      React.createElement('div',{className:'dsh-chat-settings-actions'},React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){setCollabDraft(null);collab[1](false);}},'取消'),
-        React.createElement('button',{type:'button',disabled:busy[0]||!current,onClick:saveCollaboration},'保存')))
-    :more[0]?React.createElement('div',{className:'dsh-chat-more dsh-task-settings',role:'dialog','aria-modal':'false','aria-label':'测试设置',onKeyDown:trapModalTab},
-      React.createElement('div',{className:'dsh-chat-panel-head saker-panel-head'},
-        React.createElement('div',{className:'saker-panel-headtext'},React.createElement('strong',null,'设置'),React.createElement('p',{className:'saker-panel-subtitle'},current?'都可以先跳过。只影响这个会话的下一轮。':'任务开始后，这里可以调整范围、资料和运行节奏。')),
-        React.createElement('button',{type:'button','aria-label':'关闭测试设置',onClick:closePanels},'关闭')),
-      !current?React.createElement('p',{className:'saker-panel-hint'},'还没开始安全任务。先在输入框写清目标和授权范围并发送；任务开始后，这里的设置会启用。'):null,
-      React.createElement('div',{className:'dsh-settings-layout'},
+        React.createElement('div',{className:'saker-panel-headtext'},React.createElement('strong',null,'任务设置'),React.createElement('p',{className:'saker-panel-subtitle'},policy?'表单显示当前设置。保存后会显示哪些改动需要确认。':'可以先写问题，按需来这里调整设置。')),
+        null),
+      readError[0]?React.createElement('div',{role:'alert'},React.createElement('span',null,readError[0]),React.createElement('button',{type:'button',onClick:function(){readError[1]('');load(0);}},'重试')):null,
+      !current&&!readError[0]?React.createElement('p',{role:'status'},'正在读取会话设置…'):null,
+      current?React.createElement('div',{className:'dsh-settings-layout'},
         React.createElement('div',{className:'dsh-settings-side'},
           React.createElement('div',{className:'dsh-settings-nav',role:'tablist','aria-label':'设置分类'},
             [['scope','测试范围','网址、账号与授权边界'],['knowledge','知识库','是否查询已导入文档'],['limits','运行限制','时间、用量和汇报']].map(function(tab){return React.createElement('button',{key:tab[0],type:'button',role:'tab','aria-selected':settingsSection[0]===tab[0],className:settingsSection[0]===tab[0]?'is-active':'',onClick:function(){chooseSettingsSection(tab[0]);}},React.createElement('strong',null,tab[1]),React.createElement('small',null,tab[2]));})),
@@ -3619,17 +3783,15 @@ function ChatSetup(props) {
         settingsSection[0]==='scope'?React.createElement('div',{className:'dsh-settings-section saker-panel-section'},
           React.createElement('h4',null,'测试范围'),
           React.createElement('p',{className:'saker-panel-section-desc'},competitionMode?'这是比赛题的环境设置；看题和读取附件不会自动调用模型。':'只填已授权的网址或域名。不知道怎么写可以留空，Saker 会先询问。'),
-          competitionMode?React.createElement('div',null,
-            React.createElement('p',null,'比赛题目的附件、实例地址和解题环境都在单独面板中。'),
-            React.createElement('button',{type:'button',className:'saker-ui-btn',onClick:function(){setPanelOnly('competition',true);}},'打开题目与环境')):
+          competitionMode?React.createElement('p',null,'在对应会话的「题目与环境」查看本题附件和实例地址。'):
           React.createElement(React.Fragment,null,
             React.createElement('label',{className:'dsh-chat-target'},React.createElement('span',null,'网址或域名'),
               React.createElement('textarea',{'aria-label':'测试范围（网址、域名、IP/CIDR，选填）',rows:3,value:draftTarget,disabled:busy[0]||!!(policy&&policy.parentSession),placeholder:projectMode?'每行一个入口，例如 app.example.com/login':'例如 https://example.com 或 app.example.com。每行一个。',onChange:function(event){patchDraft({target:event.target.value});}})),
             React.createElement(AccountsSection,{key:props.sessionId+'-accounts',sessionId:props.sessionId}),
             React.createElement('label',{className:'dsh-chat-explain saker-check'},React.createElement('input',{type:'checkbox','aria-label':'允许访问网站',checked:effectiveAllowTargetNetwork,disabled:busy[0]||!!(policy&&policy.parentSession),onChange:function(event){patchDraft({allowTargetNetwork:event.target.checked});}}),'允许测试访问这些地址'),
             !String(draftTarget||'').trim()?React.createElement('small',{className:'saker-panel-hint'},effectiveAllowTargetNetwork?'还没填地址。要访问网站请先填地址；只做离线分析请取消勾选。':'未填地址，本轮只做离线分析。'):null,
-            React.createElement('label',{className:'dsh-chat-explain saker-check'},React.createElement('input',{type:'checkbox','aria-label':'仅发送 GET/HEAD',checked:draftReadOnly,disabled:busy[0]||!!(policy&&policy.parentSession),onChange:function(event){patchDraft({readOnly:event.target.checked});}}),'只看，不改数据（仅 GET/HEAD）'),
-            React.createElement('small',{className:'saker-panel-hint'},'不会提交、修改或删除网站数据。'),
+            React.createElement('label',{className:'dsh-chat-explain saker-check'},React.createElement('input',{type:'checkbox','aria-label':'仅发送 GET/HEAD',checked:draftReadOnly,disabled:busy[0]||!!(policy&&policy.parentSession),onChange:function(event){patchDraft({readOnly:event.target.checked});}}),'仅使用 GET/HEAD 请求'),
+            React.createElement('small',{className:'saker-panel-hint'},'这里只限制请求方法，不保证目标没有副作用。需要完全离线时，请关闭上方的“允许测试访问这些地址”。'),
             React.createElement('details',{className:'dsh-settings-advanced'},React.createElement('summary',null,'更多选项：登录、限速、排除路径'),
               React.createElement('label',{className:'dsh-chat-exclude'},React.createElement('span',null,'排除的地址或路径（选填）'),React.createElement('textarea',{'aria-label':'排除的地址或路径',rows:2,value:draftExcludedPaths,disabled:busy[0]||!!(policy&&policy.parentSession),onChange:function(event){patchDraft({excludedPaths:event.target.value});}})),
               projectMode?React.createElement('label',{className:'dsh-chat-exclude'},React.createElement('span',null,'其他允许访问的网站（选填）'),React.createElement('textarea',{'aria-label':'其他允许访问的网站',rows:2,value:draftAllowedOrigins,disabled:busy[0]||!!(policy&&policy.parentSession),onChange:function(event){patchDraft({allowedOrigins:event.target.value});}})):null,
@@ -3649,8 +3811,7 @@ function ChatSetup(props) {
               React.createElement('option',{value:'web-first'},'先联网，再查资料'),
               React.createElement('option',{value:'knowledge-first'},'先查资料，再联网'),
               React.createElement('option',{value:'knowledge-only'},'只查资料'))),
-          React.createElement('div',{className:'saker-panel-actions'},React.createElement('button',{type:'button',className:'saker-ui-btn',onClick:function(){setPanelOnly('knowledge',true);}},'管理知识库')),
-          React.createElement('small',{className:'saker-panel-hint'},'管理页只在本机浏览、搜索和导入，不会自动查询资料。')):null,
+          React.createElement('small',{className:'saker-panel-hint'},'在设置侧栏打开「Saker 知识库」来浏览、搜索和导入资料。')):null,
         settingsSection[0]==='limits'?React.createElement('div',{className:'dsh-settings-section saker-panel-section'},
           React.createElement('h4',null,'运行限制'),
           React.createElement('p',{className:'saker-panel-section-desc'},'不想管就留空。达到限制会自动停下。'),
@@ -3670,32 +3831,72 @@ function ChatSetup(props) {
           React.createElement('fieldset',{className:'dsh-chat-reporting'},React.createElement('legend',null,'什么时候汇报'),['end','notable','step'].map(function(value){return React.createElement('label',{key:value},React.createElement('input',{type:'radio',name:'settings-reporting-'+props.sessionId,'aria-label':CHAT_REPORTING[value],value:value,checked:draftReporting===value,disabled:busy[0]||!!(policy&&policy.parentSession),onChange:function(){return patchDraft({reporting:value});}}),CHAT_REPORTING[value]);})),
           React.createElement('label',{className:'dsh-chat-explain'},React.createElement('input',{type:'checkbox','aria-label':'解释测试原理',checked:draftExplain,disabled:busy[0]||!!(policy&&policy.parentSession),onChange:function(event){return patchDraft({explain:event.target.checked});}}),'解释为什么这样测')):null,
         projectMode?null:React.createElement('div',{className:'saker-panel-actions'},React.createElement('button',{type:'button',className:'saker-ui-btn',disabled:busy[0]||!current||!!(policy&&policy.parentSession),onClick:function(){return run('chat.defaults',{interaction:interaction,reporting:reporting,workers:workers,explain:explainValue,workerModel:draftWorkerModel,reviewModel:draftReviewModel,reportModel:draftReportModel});}},'保存为以后新会话的默认值'),React.createElement('small',{className:'saker-panel-hint'},'不含目标、账号和已用量。')),
-        error[0]?React.createElement('p',{role:'alert'},error[0]):null)),
-      React.createElement('div',{className:'dsh-chat-settings-actions'},
-        React.createElement('button',{type:'button',disabled:busy[0],onClick:cancelDraft},'取消'),
+        error[0]?React.createElement('p',{role:'alert'},error[0]):null)):null,
+      current?React.createElement('div',{className:'dsh-chat-settings-actions'},
+        React.createElement('button',{type:'button',disabled:busy[0]||!draft[0],onClick:cancelDraft},'放弃改动'),
         React.createElement('button',{type:'button',disabled:busy[0]||!current,onClick:saveDraft,title:'保存当前会话的设置'},'保存设置'),
-        Object.keys(draftChanges()).length?React.createElement('small',{role:'status'},'尚未保存'):null)):null,
+        notice[0]?React.createElement('small',{role:'status'},notice[0]):Object.keys(draftChanges()).length?React.createElement('small',{role:'status'},'尚未保存'):null):null));
+  return React.createElement('section',{ref:overlayRoot,'aria-label':'聊天任务设置',className:'dsh-chat-setup'},
+    React.createElement('div',{className:'dsh-chat-compact-bar',role:'toolbar','aria-label':'Saker 快捷操作'},
+      React.createElement('div',{ref:workflowButton,className:'dsh-chat-method-select'+(workModeMenu[0]?' is-open':''),title:'选择工作方式'},
+        React.createElement(ChatIcon,{name:'flow'}),
+        React.createElement('span',{className:'dsh-chat-method-label'},'工作方式'),
+        React.createElement('button',{type:'button',className:'dsh-chat-method-trigger',
+          disabled:busy[0]||!methodChoice[0],'aria-label':'工作方式','aria-haspopup':'listbox','aria-expanded':workModeMenu[0],
+          onClick:function(){if(busy[0]||!methodChoice[0])return;workModeMenu[1](!workModeMenu[0]);}},
+          React.createElement('strong',null,methodChoice[0]&&(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only')?'通用对话':'Web 安全测试'),
+          React.createElement(ChatIcon,{name:'chevronDown'})),
+        workModeMenu[0]?React.createElement('div',{className:'dsh-chat-method-menu',role:'listbox','aria-label':'工作方式选项'},
+          [{value:'web',label:'Web 安全测试',hint:'按证据编排信息收集、模块验证与复核'},{value:'chat',label:'通用对话',hint:'只用 dsh 原生能力，不注入方法或任务'}].map(function(item){
+            var current=methodChoice[0]&&(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only')?'chat':'web';
+            return React.createElement('button',{key:item.value,type:'button',role:'option','aria-selected':current===item.value?'true':'false',
+              className:'dsh-chat-method-option'+(current===item.value?' is-selected':''),onClick:function(){workModeMenu[1](false);chooseWorkMode(item.value);}},
+              React.createElement('span',null,React.createElement('strong',null,item.label),React.createElement('small',null,item.hint)),
+              current===item.value?React.createElement(ChatIcon,{name:'check'}):null);
+          })):null),
+      showCompactStatus?React.createElement('button',{ref:statusButton,type:'button',className:'dsh-chat-status-chip'+(taskDetailsOpen[0]?' is-active':''),title:compactBlocked?'本轮已停止。打开详情可新建测试。':(current&&current.currentAction?current.currentAction:'打开任务详情'),onClick:openTaskDetails},
+        React.createElement('span',{className:'dsh-chat-status-dot'}),React.createElement('span',{className:'dsh-chat-status-text'},compactStatusText||'任务详情'),compactRequestCount?React.createElement('small',{title:'已保存的结构化 HTTP 回执'},'回执 '+compactRequestCount):null):null,
+      compactActive?React.createElement('button',{type:'button',className:'dsh-chat-stop-button',disabled:busy[0],onClick:function(){return run('task.cancel');}},'停止'):null,
+      React.createElement('button',{ref:openButton,type:'button',className:open[0]?'dsh-chat-toolbar-button saker-ui-btn is-active':'dsh-chat-toolbar-button saker-ui-btn','aria-expanded':open[0],title:'查看、编辑或插入提示词模板',onClick:openPromptPanel},React.createElement(ChatIcon,{name:'prompt'}),'提示词模板'),
+      React.createElement(MaterialsEntry,{key:props.sessionId+'-materials-entry',sessionId:props.sessionId,scenario:activeScenario,hideTrigger:true,open:panel[0]==='materials',onOpenChange:function(next){setPanelOnly('materials',next);}}),
+    taskDetailsOpen[0]?React.createElement('div',{className:'dsh-chat-more dsh-chat-task-detail',role:'dialog','aria-modal':'false','aria-label':'任务详情',onKeyDown:trapModalTab},
+      React.createElement('div',{className:'dsh-chat-panel-head saker-panel-head'},React.createElement('div',{className:'saker-panel-headtext'},React.createElement('strong',null,'任务详情'),React.createElement('p',{className:'saker-panel-subtitle'},compactStatusText?compactMethodText+' · '+compactStatusText:compactMethodText)),React.createElement('button',{type:'button','aria-label':'关闭任务详情',onClick:closePanels},'关闭')),
+      React.createElement('div',{className:'dsh-chat-task-detail-body'},
+        policy?React.createElement(React.Fragment,null,
+          overview?React.createElement('p',{className:'dsh-chat-task-detail-scope'},'范围：'+taskScopeDisplay(overview.scope,policy.target)):null,
+          overview?React.createElement('p',{className:'dsh-chat-task-detail-stats'},'资产 '+(overview.counts&&overview.counts.assets||0)+' · 请求/回执 '+(overview.counts&&overview.counts.receipts||0)+' · 并行任务 '+(overview.counts&&overview.counts.runningWorkers||0)):null,
+          React.createElement(ChatComponentSummary,{info:componentInfo[0],error:componentError[0]}),
+          React.createElement(ChatRoleSummary,{info:roleInfo[0],error:roleError[0]}),
+          React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){inlineAssetView[1](!inlineAssetView[0]);}},'查看资产'),
+            policy.manualTakeover&&policy.manualTakeover.active?React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning,onClick:function(){return run('task.takeover-resume',{expectedPolicyRev:policy.policyRev});}},'继续测试'):null,
+            !(policy.manualTakeover&&policy.manualTakeover.active)&&current.browserTakeover&&current.browserTakeover.open&&!takeoverTerminal?React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.takeover',{expectedPolicyRev:policy.policyRev});}},'我来操作'):null,
+            current.reason==='turn_ended'&&current.stopped?React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning||(current.active||0)>0,onClick:function(){return run('task.continue-current');}},'继续当前任务'):null),
+          inlineAssetView[0]?React.createElement(TaskAssetView,{sessionId:props.sessionId}):null,
+          overview&&overview.pendingChange?React.createElement('div',{className:'dsh-chat-task-overview-pending'},React.createElement('span',null,'待确认的任务变更：'+(overview.pendingChange.summary||overview.pendingChange.fields.join('、'))),React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.pending-apply');}},'确认变更'),React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.pending-cancel');}},'取消')):null,
+          React.createElement(UsageRow,{key:props.sessionId+'-usage',sessionId:props.sessionId}),
+          React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning||(current.active||0)>0,onClick:startNewRound},'新建测试'))):
+          React.createElement('p',null,'还没有开始任务。直接发送要求，或先选择题目的处理方式。'),
+        error[0]?React.createElement('p',{role:'alert'},error[0]):null)):null,
     policy&&policy.awaitingConfirmation?React.createElement('div',{className:'dsh-chat-checkpoint','aria-label':'聊天阶段确认'},React.createElement('strong',null,cooperation==='confirm-step'?'需要你确认这一步':'需要你确认下一步'),React.createElement('p',null,policy.awaitingConfirmation.note),
             current.reason!=='interaction_confirmation_required'?React.createElement('p',null,({'time_budget_exhausted':'原时间上限已到，不能继续本轮。','tool_budget_exhausted':'原操作额度已用完，不能继续本轮。','turn_ended':'本轮已结束；直接发送新的要求即可继续同一任务。'}[current.reason])||'本轮还有未处理的停止原因，请在任务详情查看。'):null,
       cooperation==='confirm-step'?React.createElement('label',{className:'dsh-chat-full-prompt'},'补充你的思路（可选）',React.createElement('textarea',{'aria-label':'补充你的思路',rows:2,maxLength:2000,value:decisionNote[0],placeholder:'补充观察事实、业务疑问或下一步方向',onChange:function(event){decisionNote[1](event.target.value);}})):null,
       React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning||current.reason!=='interaction_confirmation_required',onClick:function(){return run('task.continue',{note:decisionNote[0]});}},current.agentRunning?'正在收尾，请稍候':cooperation==='confirm-step'?'按当前思路继续':'确认并继续'),
       React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.cancel');}},'停止本轮'),React.createElement('small',null,'改变协作或汇报设置不会解除当前等待；原截止时间仍有效。')):null,
-    !props.blank&&current&&activeScenario==='cases'&&taskDetailsOpen[0]?React.createElement(ProjectChatStatus,{sessionId:props.sessionId,status:current}):null,
     // 需要用户处理时只显示单条具体事项（v6 第 5.2 节）：说清哪一项受影响，并给出重新绑定/继续两条路。
     current&&Array.isArray(current.attention)&&current.attention.length&&!attentionDismissed[0]?React.createElement('div',{className:'dsh-chat-attention',role:'alert'},
       React.createElement('span',null,current.attention[0].message),
-      React.createElement('button',{type:'button',onClick:function(){more[1](true);}},'重新绑定账号'),
+      React.createElement('span',null,'重新绑定账号：使用 dsh 原生会话与账号设置'),
       React.createElement('button',{type:'button',onClick:function(){attentionDismissed[1](true);}},'继续其他检查')):null,
     current?React.createElement(ChatPromptEditor,{key:props.sessionId+'-'+mode,sessionId:props.sessionId,mode:mode,scene:activeScenario,open:open[0],onClose:close,onInserted:function(message){notice[1](message);},inputActions:props.inputActions,insertion:promptInsertion}):null,
     error[0]||readError[0]?React.createElement('div',{role:'alert',className:'dsh-chat-error'},React.createElement('span',null,error[0]||readError[0]),
-      readError[0]?React.createElement('button',{type:'button',onClick:function(){readError[1]('');load(0);}},'重试'):null):notice[0]?React.createElement('span',{role:'status'},notice[0]):null);
+      readError[0]?React.createElement('button',{type:'button',onClick:function(){readError[1]('');load(0);}},'重试'):null):notice[0]?React.createElement('span',{role:'status'},notice[0]):null));
 }
 function ChatSetupEntry(props) {
   var live=props.session;
   var blank=props.blank===true||live?.blank===true;
   var sessionId=String(props.sessionId||live?.id||'');
   var preset=props.useProjection('agentPreset')||live?.agentPreset||live?.projectionValues?.agentPreset;
-  return preset==='pentest'||preset==='ctf-solver'?React.createElement(ChatSetup,{key:sessionId+'-'+String(!!blank),sessionId:sessionId,session:live,blank:blank,inputActions:props.inputActions,preset:preset}):null;
+  return preset==='pentest'?React.createElement(ChatSetup,{key:sessionId+'-'+String(!!blank),sessionId:sessionId,session:live,blank:blank,inputActions:props.inputActions,preset:preset}):null;
 }
 function installCurationStyles() {
   var style=document.createElement('style');style.id='saker-curation-style';
@@ -3748,7 +3949,7 @@ function installChatSetupStyles() {
   // 弹层高度同时受"可用高度"和"视口高度"限制：短视口/高缩放下不会把标题和关闭按钮顶出屏幕。
   style.textContent += '.dsh-chat-more{display:flex;flex-direction:column;overflow:hidden}.dsh-chat-more>.dsh-chat-panel-head{z-index:3;margin:-16px -16px 8px;padding:12px 16px;background:var(--dsw-alias-bg-base,#fff);border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16))}.dsh-chat-settings-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}.dsh-chat-settings-actions{display:flex;align-items:center;gap:8px;margin:12px -16px -16px;position:relative;z-index:2;background:var(--dsw-alias-bg-base,#fff);padding:12px 16px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16))}.dsh-chat-settings-actions button:last-of-type{background:var(--dsw-alias-state-business-primary,#4b74d9);color:#fff;border-color:transparent}.dsh-chat-settings-actions small{color:var(--dsw-alias-label-secondary,inherit)}';
   style.textContent += '.dsh-chat-more:has(.dsh-settings-nav){width:min(980px,var(--dsh-chat-overlay-width,100%),calc(100vw - 32px));max-width:calc(100vw - 32px)}'
-    + '.dsh-chat-collab{width:min(640px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px));max-height:min(560px,calc(100vh - 60px))}'
+    + '.dsh-chat-collab{width:min(620px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px));max-height:var(--dsh-chat-overlay-max-height,min(560px,calc(100vh - 60px)))}'
     + '.dsh-chat-collab .dsh-chat-settings-body{display:flex;flex-direction:column;gap:8px;padding-bottom:4px}'
     + '.dsh-chat-collab .dsh-chat-settings-body>p{margin:0}.dsh-chat-collab .dsh-worker-model{margin:4px 0}'
     + '.dsh-knowledge-library{width:min(900px,var(--dsh-chat-overlay-width,100%),calc(100vw - 32px))}'
@@ -3792,8 +3993,8 @@ function installChatSetupStyles() {
     + '.dsh-chat-status-dot{display:inline-block;flex:0 0 6px;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary,#4b74d9)}'
     + '.dsh-chat-stop-button{color:var(--dsw-alias-state-error-primary,#c84040);border-color:var(--dsw-alias-state-error-primary,#c84040)}'
     + '.dsh-chat-compact-bar>.dsh-chat-toolbar-button{flex:0 0 auto}.dsh-chat-compact-bar>.dsh-chat-compact-optional{display:inline-flex;flex:0 0 auto}.dsh-chat-compact-bar>.dsh-chat-more-button{margin-left:auto}'
-    + '.dsh-chat-compact-menu{width:min(260px,calc(100vw - 24px))}.dsh-chat-compact-menu-body{display:grid;gap:4px;padding:4px 0}.dsh-chat-compact-menu-body button{justify-content:flex-start;width:100%;text-align:left;border-color:transparent;background:transparent;height:36px;padding:0 10px}'
-    + '.dsh-chat-task-detail{width:min(680px,calc(100vw - 32px))}.dsh-chat-task-detail-body{display:flex;flex:1 1 auto;flex-direction:column;gap:8px;min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 0 8px}'
+    + '.dsh-chat-compact-menu{width:min(260px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px))}.dsh-chat-compact-menu-body{display:grid;gap:4px;padding:4px 0}.dsh-chat-compact-menu-body button{justify-content:flex-start;width:100%;text-align:left;border-color:transparent;background:transparent;height:36px;padding:0 10px}.dsh-chat-menu-advanced{border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));padding-top:4px}.dsh-chat-menu-advanced summary{padding:8px 10px;cursor:pointer;color:var(--dsw-alias-label-secondary,inherit)}'
+    + '.dsh-chat-task-detail{width:min(680px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px))}.dsh-chat-task-detail-body{display:flex;flex:1 1 auto;flex-direction:column;gap:8px;min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 0 8px}'
     + '.dsh-chat-task-detail-scope{margin:0;overflow-wrap:anywhere;line-height:1.5}.dsh-chat-task-detail-stats{margin:0;color:var(--dsw-alias-label-secondary,inherit)}'
     + '.dsh-chat-component-summary,.dsh-chat-role-summary{display:flex;flex:0 0 auto;flex-direction:column;gap:8px;min-height:0}.dsh-chat-component-details{flex:0 0 auto;min-height:0}.dsh-chat-component-details summary{cursor:pointer;line-height:1.5}.dsh-chat-component-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;margin-top:8px;padding-left:8px}.dsh-chat-component-list p{margin:0;line-height:1.5;overflow-wrap:anywhere}'
     + '@media(max-width:800px){.dsh-chat-compact-bar{flex-wrap:wrap;max-height:72px;white-space:normal;row-gap:4px}.dsh-chat-setup .dsh-chat-method-chip{max-width:min(240px,52vw)}.dsh-chat-setup .dsh-chat-status-chip{max-width:180px}}'
@@ -3808,7 +4009,7 @@ function installChatSetupStyles() {
     + '.dsh-execution-scope{margin:8px 0;padding:8px 12px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));border-radius:8px}'
     + '.dsh-execution-scope ul{margin:8px 0 0;padding-left:16px;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;color:var(--dsw-alias-label-secondary,inherit)}'
     + '.dsh-settings-note{margin:12px 0 0;padding:8px 12px;border-radius:6px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.055));font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;color:var(--dsw-alias-label-secondary,inherit)}'
-    + '.dsh-chat-more.saker-workflow-panel{width:min(1040px,calc(100vw - 32px))!important;max-height:var(--dsh-chat-overlay-max-height,760px)}.saker-workflow-panel{box-sizing:border-box;padding:16px;overflow:auto}'
+    + '.dsh-chat-more.saker-workflow-panel{width:min(1040px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px));max-height:var(--dsh-chat-overlay-max-height,760px)}.saker-workflow-panel{box-sizing:border-box;padding:16px;overflow:auto}.saker-workflow-panel>.dsh-chat-panel-head{position:sticky;top:0;flex:none}'
     + '.saker-workflow-layout{display:grid;grid-template-columns:minmax(210px,260px) minmax(0,1fr);gap:16px;min-height:0}'
     + '.saker-workflow-list{display:flex;flex-direction:column;gap:8px;min-width:0;padding-right:12px;border-right:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16))}'
     + '.saker-workflow-list>input{font:inherit;height:34px;box-sizing:border-box;padding:8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));background:transparent;color:inherit}'
@@ -3826,7 +4027,6 @@ function installChatSetupStyles() {
     + '@media(max-width:540px){.dsh-chat-toolbar-spacer{display:none}.dsh-chat-settings-row{gap:4px}.dsh-chat-chip{padding-inline:6px}}'
     + '.dsh-prompt-head{display:flex;flex:0 0 52px;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16))}.dsh-prompt-head button{font:inherit;padding:4px 12px;border:1px solid var(--dsw-alias-border-l1,#ddd);border-radius:6px;background:transparent;color:inherit;cursor:pointer}'
     + '.dsh-prompt-head strong{font-size:var(--dsh-content-font-size,1em)}'
-    + '.dsh-prompt-hint{flex-shrink:0;margin:0;padding:8px 16px;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em)}'
     + '.dsh-prompt-body{display:flex;flex:1;min-height:0}'
     + '.dsh-prompt-list{width:240px;flex-shrink:0;border-right:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));display:flex;flex-direction:column;min-height:0}'
     + '.dsh-prompt-list input[type=search]{margin:12px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:6px;background:transparent;color:inherit;font:inherit}'
@@ -3845,11 +4045,9 @@ function installChatSetupStyles() {
     + '.dsh-prompt-empty{padding:8px 12px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em)}'
     + '.dsh-prompt-blank{display:flex;flex-direction:column;gap:8px;margin:auto 0;padding:16px 4px;color:var(--dsw-alias-label-secondary,inherit)}'
     + '.dsh-prompt-blank strong{color:var(--dsw-alias-label-primary,inherit);font-size:var(--dsh-content-font-size,1em)}'
-    + '.dsh-prompt-blank p{margin:0;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5}'
-    + '.dsh-prompt-blank ol{margin:0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5}'
     + '.dsh-prompt-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;padding:16px;overflow:auto}.dsh-prompt-main>p[role=status]{flex-shrink:0;margin:4px 0;font-size:var(--dsh-content-font-size-secondary,0.93em)}'
     + '.dsh-prompt-titlebar{display:flex;flex-shrink:0;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.dsh-prompt-titlebar>button{font:inherit;border:1px solid var(--dsw-alias-border-l1,#ddd);border-radius:6px;padding:4px 8px;background:transparent;color:inherit;cursor:pointer}'
-    + '.dsh-prompt-titlebar strong{font-size:16px;margin-right:auto}'
+    + '.dsh-prompt-titlebar strong{font-size:16px;margin-right:auto;overflow-wrap:anywhere}.dsh-prompt-titlebar .dsh-prompt-back{display:none}'
     + '.dsh-prompt-modes{display:inline-flex;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:6px;overflow:hidden}'
     + '.dsh-prompt-modes button{border:0;padding:4px 10px;background:transparent;color:inherit;cursor:pointer;font:inherit}'
     + '.dsh-prompt-modes button.is-active{background:var(--dsw-alias-state-business-primary,#4b74d9);color:#fff}'
@@ -3861,8 +4059,8 @@ function installChatSetupStyles() {
     + '.dsh-prompt-field.is-missing .dsh-prompt-label em{font-style:normal;margin-left:8px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em)}'
     + '.dsh-prompt-label{display:flex;align-items:center;gap:8px}.dsh-prompt-label em{font-style:normal;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:18px;padding:0 4px;border-radius:4px;color:var(--dsw-alias-state-warning-primary,#9a3412);background:rgba(180,83,9,.10)}'
     + '.dsh-prompt-need{color:var(--dsw-alias-label-secondary,inherit)}'
-    + '.dsh-prompt-full{display:flex;flex:1 0 220px;flex-direction:column;gap:8px;margin-bottom:8px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em)}'
-    + '.dsh-prompt-full textarea{flex:1;min-height:190px;resize:vertical;line-height:1.5;font-size:var(--dsh-content-font-size,1em);color:var(--dsw-alias-label-primary,inherit);padding:12px}'
+    + '.dsh-prompt-full{display:flex;flex:1 0 250px;flex-direction:column;gap:8px;margin-bottom:8px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em)}'
+    + '.dsh-prompt-full textarea{flex:1;min-height:220px;resize:vertical;line-height:1.5;font-size:var(--dsh-content-font-size,1em);color:var(--dsw-alias-label-primary,inherit);padding:12px}'
     + '.dsh-prompt-conflict{margin:8px 0;padding:8px 12px;border:1px solid var(--dsw-alias-state-warning-primary,#b45309);border-radius:6px}'
     + '.dsh-prompt-conflict button{margin-right:8px}'
     + '.dsh-prompt-foot{display:flex;flex-shrink:0;align-items:center;gap:8px;min-height:64px;padding:8px 16px;box-sizing:border-box;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));flex-wrap:wrap}'
@@ -3872,7 +4070,8 @@ function installChatSetupStyles() {
     + '.dsh-prompt-foot button{border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:6px;padding:6px 12px;background:transparent;color:inherit;cursor:pointer;font:inherit;white-space:nowrap}'
     + '.dsh-prompt-foot button.is-primary{background:var(--dsw-alias-state-business-primary,#4b74d9);border-color:transparent;color:#fff}'
     + '.dsh-prompt-foot button:disabled{opacity:.5;cursor:default}'
-    + '@media(max-width:760px){.dsh-prompt-list{width:200px}.dsh-prompt-foot [role=status]{display:block;max-width:100%;white-space:normal}.dsh-prompt-fields{grid-template-columns:1fr}}@media(max-width:600px){.dsh-prompt-overlay{padding:8px}.dsh-prompt-body{flex-direction:column}.dsh-prompt-list{width:auto;flex:0 0 190px;max-height:190px;border-right:0;border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16))}.dsh-prompt-main{padding:12px}.dsh-prompt-foot{padding:8px 12px}.dsh-prompt-saveas input{width:140px}}';
+    + '@media(max-width:760px){.dsh-prompt-list{width:200px}.dsh-prompt-foot [role=status]{display:block;max-width:100%;white-space:normal}.dsh-prompt-fields{grid-template-columns:1fr}}'
+    + '@media(max-width:600px){.dsh-prompt-overlay{padding:8px}.dsh-prompt-list{width:100%;border:0}.dsh-prompt-body:not(.is-editing) .dsh-prompt-main,.dsh-prompt-body.is-editing .dsh-prompt-list,.dsh-prompt-foot:not(.is-editing){display:none}.dsh-prompt-titlebar .dsh-prompt-back{display:inline-flex}.dsh-prompt-main{padding:12px}.dsh-prompt-foot{padding:8px 12px}.dsh-prompt-saveas{max-width:100%;min-width:0}.dsh-prompt-saveas input{width:min(140px,30vw);min-width:0}}';
   style.textContent += '.dsh-materials-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}'
     + '.dsh-materials-types{display:inline-flex;border:1px solid var(--dsw-alias-border-l1,#ddd);border-radius:8px;overflow:hidden}'
     + '.dsh-materials-types button{border:0;padding:6px 12px;background:transparent;color:inherit;cursor:pointer;font:inherit}'
@@ -4045,6 +4244,27 @@ function installChatSetupStyles() {
   style.textContent += '.dsh-chat-setup,.dsh-task-workspace,.dsh-chat-more,.dsh-prompt-drawer,.dsh-curation-dialog,.dsh-settings-layout,.dsh-materials-view,.dsh-knowledge-layout{font-size:var(--dsh-content-font-size,inherit)}'
     + '.dsh-task-workspace{padding:12px 16px 16px}'
     + '.dsh-prompt-full textarea{font-size:var(--dsh-content-font-size,inherit);min-height:160px;padding:8px}';
+  // Final composer polish: a host-like two-option menu, no repeated attachment
+  // trigger, and a compact template sheet instead of a page-sized overlay.
+  style.textContent += '.dsh-chat-method-select{position:relative;display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));border-radius:8px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.035));color:var(--dsw-alias-label-primary,inherit)}'
+    + '.dsh-chat-method-select:hover{background:var(--dsw-alias-bg-hover,rgba(128,128,128,.075))}'
+    + '.dsh-chat-method-label{color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,12px);white-space:nowrap}'
+    + '.dsh-chat-setup .dsh-chat-method-trigger{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 2px 0 3px;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-primary,inherit);font:inherit;font-weight:600;cursor:pointer}'
+    + '.dsh-chat-method-trigger svg{opacity:.6;transition:transform 120ms ease}'
+    + '.dsh-chat-method-select.is-open .dsh-chat-method-trigger svg{transform:rotate(180deg)}'
+    + '.dsh-chat-method-menu{position:absolute;z-index:680;top:auto;bottom:calc(100% + 7px);left:0;width:min(268px,calc(100vw - 32px));padding:6px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));border-radius:12px;background:var(--dsw-alias-bg-base,#fff);box-shadow:0 12px 32px rgba(20,28,44,.16);box-sizing:border-box}'
+    + '.dsh-chat-setup .dsh-chat-method-option{display:grid;grid-template-columns:minmax(0,1fr) 18px;align-items:center;gap:10px;width:100%;min-height:56px;padding:9px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}'
+    + '.dsh-chat-method-option:hover,.dsh-chat-method-option.is-selected{background:var(--dsw-alias-bg-hover,rgba(75,116,217,.075))}'
+    + '.dsh-chat-method-option>span{display:flex;flex-direction:column;gap:2px;min-width:0}'
+    + '.dsh-chat-method-option strong{font-weight:600;line-height:1.5}'
+    + '.dsh-chat-method-option small{margin:0;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,.92em);line-height:1.5;opacity:.86}'
+    + '.dsh-chat-method-option>svg{width:16px;height:16px;color:var(--dsw-alias-state-business-primary,#4b74d9)}'
+    + '.dsh-prompt-overlay{position:fixed!important;inset:0!important;width:100vw!important;max-width:none!important;height:100dvh!important;max-height:none!important;margin:0!important;border:0!important;box-sizing:border-box!important;display:block!important;padding:0!important;background:transparent!important;overflow:visible!important}'
+    + '.dsh-prompt-overlay::backdrop{background:rgba(20,28,44,.10)!important}'
+    + '.dsh-chat-setup .dsh-prompt-drawer{position:absolute!important;left:50%!important;top:auto!important;bottom:88px!important;transform:translateX(-50%)!important;width:min(760px,calc(100vw - 32px))!important;height:min(62vh,540px)!important;max-height:min(62vh,540px)!important;min-height:360px!important;border-radius:14px!important;box-shadow:0 18px 54px rgba(20,28,44,.20)!important}'
+    + '.dsh-prompt-body{min-height:0}.dsh-prompt-list{width:218px}'
+    + '@media(max-width:760px){.dsh-chat-method-label{display:none}.dsh-chat-method-select{padding-inline:7px}.dsh-chat-method-menu{left:-70px}.dsh-chat-setup .dsh-prompt-drawer{bottom:76px!important;width:calc(100vw - 20px)!important;height:min(66vh,520px)!important;max-height:min(66vh,520px)!important;min-height:340px!important}.dsh-prompt-list{width:190px}}'
+    + '@media(max-width:560px){.dsh-prompt-list{width:168px}}';
   document.head.appendChild(style);return function(){style.remove();};
 }
 
@@ -4078,11 +4298,11 @@ function ProjectPanel(props) {
   var decisionLabels={requirements:'已执行要求',reference:'参考信息',excluded:'明确排除', 'not-applicable':'不适用',pending:'待确认',unreadable:'无法解析'};
   var summary=['已执行 '+(counts.executed||0)+'/'+(counts.total||0),'待核对 '+(counts.unverified||0),'缺口 '+(counts.gaps||0),'发现问题 '+(counts.issue||0)];
   [['partial','部分完成'],['inProgress','正在检查'],['paused','已暂停'],['notStarted','未开始'],['notApplicable','不适用']].forEach(function(item){if(counts[item[0]])summary.push(item[1]+' '+counts[item[0]]);});
-  return React.createElement('section',{'aria-label':'案例测试',className:'dsh-task-panel'},
-    React.createElement('div',{className:'dsh-task-heading'},React.createElement('h3',null,'案例测试'),React.createElement(Btn,{disabled:busy[0],onClick:load},'刷新状态')),
+  return React.createElement('section',{'aria-label':'按清单检查',className:'dsh-task-panel'},
+    React.createElement('div',{className:'dsh-task-heading'},React.createElement('h3',null,'按清单检查'),React.createElement(Btn,{disabled:busy[0],onClick:load},'刷新状态')),
     error[0]?React.createElement('div',{role:'alert'},error[0]):null,
     !status?React.createElement('p',{role:'status'},'正在读取项目状态…'):
-    !status.configured?React.createElement('p',null,'还没有开始案例测试。'):
+    !status.configured?React.createElement('p',null,'还没有开始按清单检查。'):
     React.createElement('div',null,
       React.createElement('p',{role:'status'},runLabels[run.state]||'状态未知',run.blocker&&run.blocker.reason?' · '+run.blocker.reason:''),
       React.createElement('p',{className:'dsh-task-result'},summary.join(' · ')),
@@ -4289,7 +4509,7 @@ function TaskPanel(props) {
   useEffect(function(){var active=true;status[1](null);error[1]('');records[1]({rows:[],stats:null,loading:true,error:''});load();var timer=setInterval(function(){if(active)load();},5000);return function(){active=false;request.current++;clearInterval(timer);};},[props.sessionId,props.blank]);
   function run(endpoint,payload){busy[1](true);error[1]('');return api(endpoint,Object.assign({sessionId:props.sessionId},payload||{})).then(function(value){if(!value.ok)throw Error(value.error||'操作失败');if(['task.choose','task.settings','task.interaction','task.workers','task.explain','task.limits','task.mode','task.budget'].includes(endpoint)){return load().then(function(){return value;});}status[1](value);return value;}).catch(function(e){error[1](e.message);}).finally(function(){busy[1](false);});}
   function choose(mode){selected[1](mode);flow[1]('single');return run('task.choose',{mode:mode,workflow:'single',workers:Number(workers[0]),interaction:interaction[0],startMode:'direct-test'});}
-  function start(){var callsValue=String(budgetPair('calls')[0]||'').trim(),modelCallsValue=String(budgetPair('modelCalls')[0]||'').trim(),tokensValue=String(budgetPair('tokens')[0]||'').trim(),minutesValue=String(budgetPair('minutes')[0]||'').trim(),unmeteredValue=String(budgetPair('unmetered')[0]||'').trim();var budget={workers:Number(workers[0])};if(callsValue)budget.toolCalls=Number(callsValue);if(unmeteredValue)budget.unmeteredToolCalls=Number(unmeteredValue);if(modelCallsValue)budget.modelCalls=Number(modelCallsValue);if(tokensValue)budget.tokens=Number(tokensValue);if(minutesValue)budget.minutes=Number(minutesValue);var policy={workflow:'single',interaction:interaction[0],question:questionValue.trim(),budget:budget};var targetText=props.targetState?String(props.targetState[0]||''):target[0];if(targetText.trim())policy.target=targetText.trim();if(projectMode){busy[1](true);error[1]('');return api('project.start',{sessionId:props.sessionId,policy:policy}).then(function(value){if(!value.ok)throw Error(value.error||'开始案例测试失败');setQuestion('');return load();}).catch(function(failure){error[1](failure.message);}).finally(function(){busy[1](false);});}policy.mode=selected[0];return run('task.choose',{mode:selected[0],workflow:flow[0],workers:budget.workers,interaction:interaction[0],startMode:'direct-test'}).then(function(value){if(value)return run('task.start',{policy:policy}).then(function(started){if(started)setQuestion('');return started;});});}
+  function start(){var callsValue=String(budgetPair('calls')[0]||'').trim(),modelCallsValue=String(budgetPair('modelCalls')[0]||'').trim(),tokensValue=String(budgetPair('tokens')[0]||'').trim(),minutesValue=String(budgetPair('minutes')[0]||'').trim(),unmeteredValue=String(budgetPair('unmetered')[0]||'').trim();var budget={workers:Number(workers[0])};if(callsValue)budget.toolCalls=Number(callsValue);if(unmeteredValue)budget.unmeteredToolCalls=Number(unmeteredValue);if(modelCallsValue)budget.modelCalls=Number(modelCallsValue);if(tokensValue)budget.tokens=Number(tokensValue);if(minutesValue)budget.minutes=Number(minutesValue);var policy={workflow:'single',interaction:interaction[0],question:questionValue.trim(),budget:budget};var targetText=props.targetState?String(props.targetState[0]||''):target[0];if(targetText.trim())policy.target=targetText.trim();if(projectMode){busy[1](true);error[1]('');return api('project.start',{sessionId:props.sessionId,policy:policy}).then(function(value){if(!value.ok)throw Error(value.error||'开始按清单检查失败');setQuestion('');return load();}).catch(function(failure){error[1](failure.message);}).finally(function(){busy[1](false);});}policy.mode=selected[0];return run('task.choose',{mode:selected[0],workflow:flow[0],workers:budget.workers,interaction:interaction[0],startMode:'direct-test'}).then(function(value){if(value)return run('task.start',{policy:policy}).then(function(started){if(started)setQuestion('');return started;});});}
   var current=status[0], labels={regular:'常规测试',nday:'Nday发现','0day':'0Day挖掘'}, workerLabels={starting:'正在启动',running:'正在工作',closing:'正在关闭','cleanup-failed':'关闭失败',released:'已释放'};
   var reasons={interaction_confirmation_required:'等待你确认是否继续',cancelled:'你已停止测试',turn_ended:'本轮已结束；直接发送新的要求即可继续同一任务',time_budget_exhausted:'已到设置的停止时间',tool_budget_exhausted:current?.policy?.used.toolCalls+' 次操作已用完',first_verified_high:'已确认一个高危漏洞',first_verified_rce:'已确认代码执行漏洞',queue_complete:'已检查所有候选漏洞',plan_complete:'已完成这次测试',observation_budget_exhausted:'初步检查次数已用完',model_budget_exhausted:'模型调用次数已用完'};
   var nextActions={interpret:'先解读已记录的对照差异','interpret-recorded-comparison':'先解读已记录的对照差异','record-observation-or-close':'记录观察或结束这个方向','independently-verify-impact':'独立验证影响','minimal-check-with-control':'带正常对照做最小检查','create-direction-on-observed-input':'用已观测的输入建立新方向','collect-new-entry-or-record-gap':'补充入口或记录缺项'};
@@ -4375,7 +4595,7 @@ function TaskPanel(props) {
         React.createElement(Btn,{primary:current.reason!=='turn_ended',disabled:busy[0]||(current.active||0)>0,onClick:function(){setQuestion('');return run('task.new-round');}},'新建测试'))):React.createElement(Btn,{disabled:busy[0],onClick:function(){return run('task.cancel');}},'停止本轮与子代理')):
     !current?React.createElement('p',{role:'status'},error[0]?'请刷新重试。':'正在读取本轮任务…'):!current.isPentest?React.createElement('p',null,'此会话没有渗透测试任务，可在“发现”中查看审计记录。',React.createElement(Btn,{onClick:props.onFindings},'查看发现')):React.createElement('div',null,
       // 抽屉已经托管方向、测试安排和助手人数时，任务面板不再重复第二套控件。
-      projectMode?React.createElement('p',{role:'status'},'案例测试会读取已添加的 Word、Excel 或文本，按原文整理检查项并连续执行。'):
+      projectMode?React.createElement('p',{role:'status'},'按清单检查会读取已添加的 Word、Excel 或文本，按原文整理检查项并连续执行。'):
         budgetDraft?null:React.createElement('div',{className:'dsh-task-mode-options',role:'group','aria-label':'选择子模式'},['regular','nday','0day'].map(function(mode){return React.createElement(Btn,{key:mode,primary:selected[0]===mode,disabled:busy[0],onClick:function(){return choose(mode);}},labels[mode]);})),
       projectMode?null:budgetDraft?null:React.createElement('p',null,selected[0]==='regular'?'检查登录、权限和业务功能。':selected[0]==='nday'?'根据产品及版本，查找并验证已公开漏洞。':'分析代码和业务逻辑，查找并验证可疑问题。'),
       current&&current.previousRounds?React.createElement('p',null,'已保留 '+current.previousRounds+' 次测试的记录。'):null,
@@ -4387,7 +4607,7 @@ function TaskPanel(props) {
         input('操作预算',budgetPair('calls'),'number'),input('模型调用上限（可选，含子代理和辅助调用）',budgetPair('modelCalls'),'number'),
         input('模型 token 上限（可选，含子代理和辅助调用）',budgetPair('tokens'),'number'),
         input('时间上限（分钟）',budgetPair('minutes'),'number'),input('未计量通道上限（可选，一次工具调用不等于一个目标请求）',budgetPair('unmetered'),'number')),
-      React.createElement(Btn,{primary:true,disabled:busy[0]||!questionValue.trim(),onClick:start},projectMode?'开始案例测试':'开始测试')));
+      React.createElement(Btn,{primary:true,disabled:busy[0]||!questionValue.trim(),onClick:start},projectMode?'开始按清单检查':'开始测试')));
 }
 
 function ContextPanel(props) {
@@ -5718,11 +5938,33 @@ function MaterialsPanel(props) {
       React.createElement('button', { type: 'button', disabled: !current.more, onClick: function () { page[1](page[0] + 1); } }, '下一页')) : null,
     notice[0] ? React.createElement('p', { role: 'status' }, notice[0]) : null);
 }
+var workbenchSessionIntent = null;
 function ResultsView(props) {
 	var sessionId = props.sessionId != null ? String(props.sessionId) : "";
 	// 任务工作区里的「添加测试资料」走模块级桥接打开输入框上方的同一个面板（v6 第 5.3/5.4 节）。
 	var openMaterialsPanel = props.onAddMaterials || function () { if (materialsPanelBridge.open) materialsPanelBridge.open(); };
 	var mode = useState(props.defaultMode === 'code-audit' ? 'code-audit' : 'pentest');
+	var workbenchLink = useState({ busy: false, error: '' });
+	var workbenchLinkRequest = useRef(0);
+	useEffect(function () { return function () { workbenchLinkRequest.current++; }; }, [sessionId]);
+	function openWorkbenchTask() {
+		if (workbenchLink[0].busy) return;
+		var request = ++workbenchLinkRequest.current;
+		workbenchLink[1]({ busy: true, error: '' });
+		return scopeContextFor(sessionId).then(function (scope) {
+			if (scope.entrySessionId !== sessionId) throw Error('无法确认当前会话。');
+			return api('workbench.query', { kind: 'roots.detail',
+				context: Object.assign({}, scope, { rootId: sessionId, detailMode: 'summary' }) });
+		}).then(function (response) {
+			if (request !== workbenchLinkRequest.current) return;
+			var root = response && response.ok && response.data && response.data.root;
+			if (!root || root.rootId !== sessionId || !root.roundId) throw Error('本会话没有可打开的任务轮次。');
+			props.onOpenWorkbenchTask(root);
+			workbenchLink[1]({ busy: false, error: '' });
+		}).catch(function (error) {
+			if (request === workbenchLinkRequest.current) workbenchLink[1]({ busy: false, error: error.message });
+		});
+	}
 	// 测试结果默认先回答“现在在验证什么”，执行流水、发现和资料按需切换。
 	var area = useState(props.fixedArea || (props.defaultMode === 'code-audit' ? 'findings' : 'research'));
 	var historyMode = useState('pentest');
@@ -5739,6 +5981,10 @@ function ResultsView(props) {
 	if (!sessionId) return React.createElement('div', { className: 'dsh-rtr-skel' }, '等待会话上下文…');
 	return React.createElement('div', { className: 'dsh-task-workspace' },
 		countError[0] ? React.createElement('p', { role: 'alert' }, countError[0]) : null,
+		props.onOpenWorkbenchTask ? React.createElement('div', { className: 'dsh-task-heading' },
+			React.createElement('strong', null, '会话结果'),
+			React.createElement(Btn, { disabled: workbenchLink[0].busy, onClick: openWorkbenchTask }, '在工作台查看本轮')) : null,
+		workbenchLink[0].error ? React.createElement('p', { role: 'status' }, workbenchLink[0].error) : null,
 		React.createElement('div', { className: 'dsh-task-nav dsh-task-result-nav', role: 'tablist', 'aria-label': '测试结果分类' },
 			[['research', '正在验证'], ['execution', '执行记录'], ['findings', '发现'], ['materials', '附件']].map(function (entry) {
 				return React.createElement(Btn, { key: entry[0], 'aria-current': area[0] === entry[0] ? 'page' : undefined,
@@ -5781,7 +6027,7 @@ var SAKER_WB_TASK_TABS = [
 	{ id: "overview", label: "概览" }, { id: "execution", label: "执行记录" }, { id: "exploration", label: "测试路径" },
 	{ id: "findings", label: "发现" }, { id: "assets", label: "资产与文件" },
 ];
-var SAKER_WB_CSS = "\n.saker-wb{--saker-accent:var(--dsw-alias-state-business-primary,#4b74d9);--saker-accent-soft:color-mix(in srgb,var(--saker-accent) 12%,transparent);--saker-accent-faint:color-mix(in srgb,var(--saker-accent) 7%,transparent);--saker-accent-text:#fff;\n  --saker-muted:color-mix(in srgb,var(--dsh-text-secondary,CanvasText) 78%,Canvas 22%);\n  --saker-ok:color-mix(in srgb,#2f8a58 66%,CanvasText 34%);\n  --saker-ok-bg:color-mix(in srgb,#2f8a58 12%,Canvas);\n  --saker-warn:color-mix(in srgb,#b45309 62%,CanvasText 38%);\n  --saker-warn-bg:color-mix(in srgb,#b45309 12%,Canvas);\n  --saker-bad:color-mix(in srgb,#c62828 66%,CanvasText 34%);\n  --saker-bad-bg:color-mix(in srgb,#c62828 12%,Canvas);\n  height:100%;min-height:0;display:flex;color:var(--dsh-text-primary,CanvasText);background:var(--dsh-bg-primary,Canvas);font-size:var(--dsh-content-font-size,1em);line-height:1.5}\n.saker-wb *{box-sizing:border-box}\n.saker-wb-nav{width:168px;flex:0 0 168px;border-right:1px solid var(--dsh-border,rgba(127,127,127,.26));padding:8px 4px;display:flex;flex-direction:column;gap:8px;overflow:auto;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-wb-brand{display:flex;align-items:center;gap:8px;padding:4px 8px;font-weight:600;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-brand svg{width:22px;height:22px;color:var(--saker-accent)}\n.saker-wb-group{font-size:var(--dsh-content-font-size-secondary,0.93em);letter-spacing:.04em;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));padding:0 8px}\n.saker-wb-navbtn{width:100%;height:28px;display:flex;align-items:center;gap:8px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer;text-align:left;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-navbtn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-navbtn.active{background:var(--saker-accent-soft);font-weight:600;color:var(--saker-accent)}\n.saker-wb-main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size}\n.saker-wb-head{min-height:36px;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-title{font-size:var(--dsh-content-font-size,1em);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-sub{color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));font-size:var(--dsh-content-font-size-secondary,0.93em);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-spacer{flex:1}\n.saker-wb-content{flex:1;min-height:0;overflow:auto;padding:8px 12px 16px}\n.saker-wb-btn{height:28px;padding:0 8px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-secondary,Canvas);color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size,1em);display:inline-flex;align-items:center;gap:4px}\n.saker-wb-btn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-btn.primary{border-color:var(--saker-accent);background:var(--saker-accent);color:var(--saker-accent-text);font-weight:600}\n.saker-wb-btn.danger{border-color:var(--dsh-danger,#d9534f);color:var(--dsh-danger,#d9534f)}\n.saker-wb-btn:disabled{opacity:.45;cursor:not-allowed}\n.saker-wb-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:8px}\n.saker-wb-kpi{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent);min-width:0}\n.saker-wb-kpi b{display:block;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-wb-kpi span{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-card{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent);margin-bottom:8px;min-width:0}\n.saker-wb-card h3{margin:0 0 4px;font-size:var(--dsh-content-font-size,1em);font-weight:600}\n.saker-wb-table{width:100%;border-collapse:collapse;font-size:var(--dsh-content-font-size,1em)}\n.saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-table td,.saker-wb-table th{white-space:nowrap}\n.saker-wb-table th{text-align:left;font-size:var(--dsh-content-font-size,1em);font-weight:600;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));padding:0 8px 4px;white-space:nowrap}\n.saker-wb-table td{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding:4px 8px;height:32px;vertical-align:middle}\n.saker-wb-table tbody tr{cursor:pointer}\n.saker-wb-table tbody tr:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-cell-main{font-weight:550;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-cell-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-chip{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:999px;border:1px solid var(--dsh-border,rgba(127,127,127,.3));font-size:var(--dsh-content-font-size-secondary,0.93em);white-space:nowrap}\n.saker-wb-chip.ok{color:var(--saker-ok);border-color:color-mix(in srgb,var(--saker-ok) 48%,transparent);background:var(--saker-ok-bg)}\n.saker-wb-chip.warn{color:var(--saker-warn);border-color:color-mix(in srgb,var(--saker-warn) 48%,transparent);background:var(--saker-warn-bg)}\n.saker-wb-chip.bad{color:var(--saker-bad);border-color:color-mix(in srgb,var(--saker-bad) 48%,transparent);background:var(--saker-bad-bg)}\n.saker-wb-tabs{display:flex;gap:4px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24));margin-bottom:8px}\n.saker-wb-tab{height:28px;padding:0 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-tab.active{border-bottom-color:var(--saker-accent);font-weight:600;color:var(--saker-accent)}\n.saker-wb-empty,.saker-wb-error{border:1px dashed var(--dsh-border,rgba(127,127,127,.35));border-radius:8px;padding:12px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-error{color:var(--dsh-danger,#d9534f);border-style:solid}\n.saker-wb-detail{flex:0 0 280px;border-left:1px solid var(--dsh-border,rgba(127,127,127,.24));padding:8px;overflow:auto;min-width:0}\n.saker-wb-split{display:flex;min-height:0;gap:0}\n.saker-wb-graph{width:100%;height:300px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent)}\n.saker-wb-graph text{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-primary,CanvasText)}\n.saker-wb-graph line{stroke:var(--dsh-border,rgba(127,127,127,.45));stroke-width:1}\n.saker-wb-form{display:grid;gap:8px;max-width:620px}\n.saker-wb-form label{display:grid;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-form input,.saker-wb-form textarea{width:100%;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:4px 8px;font:inherit}\n.saker-wb-form textarea{min-height:70px;resize:vertical}\n.saker-wb-row{display:flex;align-items:center;gap:8px;min-width:0}\n.saker-wb-notice{border:1px solid color-mix(in srgb,var(--saker-accent) 28%,transparent);background:var(--saker-accent-faint);padding:8px;border-radius:6px;margin-bottom:8px;display:flex;gap:8px;align-items:center;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n@container (max-width:980px){.saker-wb-table .saker-col-secondary{display:none}.saker-wb-cell-main,.saker-wb-cell-sub{max-width:360px}}\n@media (max-width:800px){.saker-wb-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.saker-wb-detail{display:none}.saker-wb-content{padding:8px 8px 16px}}\n.saker-mod{display:grid;grid-template-columns:200px minmax(0,1fr);gap:12px;align-items:start}\n.saker-mod-cats{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent)}\n.saker-mod-cat{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;border:0;background:transparent;color:inherit;border-radius:6px;padding:8px;font-size:var(--dsh-content-font-size,1em);cursor:pointer;text-align:left}\n.saker-mod-cat:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-mod-cat.active{background:var(--saker-accent-soft);font-weight:600;color:var(--saker-accent)}\n.saker-mod-cat span{color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-mod-list{display:flex;flex-direction:column;gap:8px;min-width:0}\n.saker-mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;min-width:0}\n.saker-mod-search{display:flex;gap:8px;align-items:center}\n.saker-mod-search input{flex:1;height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 10px;font-size:var(--dsh-content-font-size,1em)}\n.saker-mod-search select{height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit;max-width:132px}\n.saker-mod-item{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;padding:8px;background:var(--dsh-bg-secondary,transparent);cursor:pointer;min-width:0}\n.saker-mod-item:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-mod-item.active{border-color:var(--saker-accent);background:var(--saker-accent-faint)}\n.saker-mod-item-main{flex:1;min-width:0}\n.saker-mod-item-title{font-size:var(--dsh-content-font-size,1em);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-mod-item-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-mod-fav{border:0;background:transparent;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));cursor:pointer;font-size:var(--dsh-content-font-size,1em);line-height:1.5;padding:4px}\n.saker-mod-fav.on{color:var(--saker-accent)}\n.saker-mod-detail{position:fixed;top:0;right:0;bottom:0;width:min(440px,92vw);z-index:60;overflow:auto;border-left:1px solid var(--dsh-border,rgba(127,127,127,.3));padding:16px;background:var(--dsh-bg-primary,Canvas);box-shadow:-8px 0 24px rgba(0,0,0,.18);font-size:var(--dsh-content-font-size,1em);min-width:0}\n.saker-mod-detail h3{margin:0 0 4px;font-size:var(--dsh-content-font-size,1em)}\n.saker-mod-detail h4{margin:12px 0 4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%))}\n.saker-mod-detail pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:var(--dsh-content-font-size,1em);line-height:1.5;max-height:300px;overflow:auto}\n.saker-mod-pager{display:flex;gap:8px;align-items:center;justify-content:center;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-module-picker{width:min(460px,calc(100vw - 32px))}\n.saker-module-search{width:100%;height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;padding:0 8px;font-size:var(--dsh-content-font-size,1em);background:var(--dsh-bg-primary,Canvas);color:inherit;margin:8px 0}\n.saker-module-search-row{display:flex;align-items:center;gap:8px;margin:8px 0;min-width:0}\n.saker-module-search-row .saker-module-search{flex:1;min-width:0;margin:0}\n.saker-module-search-row select{height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit;max-width:180px}\n.saker-module-rows{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}\n.saker-module-row{display:flex;flex-direction:column;gap:4px;width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;padding:8px;background:transparent;color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size,1em)}\n.saker-module-row:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-module-row strong{font-size:var(--dsh-content-font-size,1em)}\n.saker-module-row small{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n@media (max-width:1300px){.saker-mod{grid-template-columns:180px minmax(0,1fr)}}\n.saker-wb-detail h4{margin:12px 0 4px;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%))}\n.saker-wb-detail pre{margin:0;padding:8px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;max-height:260px;overflow:auto;background:var(--dsh-bg-primary,Canvas)}\n\n/* 0.9.13: typography follows the host text-size setting instead of a fixed\n   density pass. Only genuinely secondary labels use the host secondary tier. */\n.saker-wb{font-size:var(--dsh-content-font-size,inherit)}\n.saker-wb-title,.saker-wb-btn,.saker-wb-table,.saker-wb-table th,.saker-wb-navbtn,.saker-wb-brand,.saker-wb-card h3,.saker-wb-kpi b,.saker-mod-cat,.saker-mod-item-title,.saker-mod-detail,.saker-mod-detail h3,.saker-mod-detail pre,.saker-module-search,.saker-module-row,.saker-module-row strong{font-size:var(--dsh-content-font-size,inherit)}\n.saker-wb-sub,.saker-wb-group,.saker-wb-kpi span,.saker-wb-cell-sub,.saker-wb-chip,.saker-wb-tab,.saker-wb-empty,.saker-wb-error,.saker-wb-form label,.saker-wb-notice,.saker-mod-cat span,.saker-mod-item-sub,.saker-mod-detail h4,.saker-mod-pager,.saker-module-row small,.saker-wb-detail h4{font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-chip{height:auto;min-height:23px;line-height:1.5}\n.saker-wb-head{flex-wrap:wrap;align-items:flex-start}\n.saker-wb-head>div:first-child{flex:1 1 320px;min-width:0}\n.saker-wb-head>.saker-wb-row{flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}\n.saker-wb-btn{white-space:nowrap;flex:0 0 auto}\n.saker-wb-tab{height:auto;padding:6px 8px}\n\n/* 0.9.30: 可收起内导航与语义图标 */\n.saker-wb-navtoggle{margin-left:auto;border:0;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;flex:0 0 auto}\n.saker-wb-navtoggle:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-navbtn svg{flex:0 0 16px}\n.saker-wb.is-nav-collapsed .saker-wb-nav{width:52px;flex-basis:52px;padding:8px 4px}\n.saker-wb.is-nav-collapsed .saker-wb-navlabel,.saker-wb.is-nav-collapsed .saker-wb-group,.saker-wb.is-nav-collapsed .saker-wb-brand-name{display:none}\n.saker-wb.is-nav-collapsed .saker-wb-navbtn{justify-content:center;padding:0}\n.saker-wb.is-nav-collapsed .saker-wb-brand{justify-content:center;padding:0 0 8px;flex-wrap:wrap;gap:4px}\n.saker-wb.is-nav-collapsed .saker-wb-navtoggle{margin:0}\n\n/* 列表工具栏、范围选择与分页 */\n.saker-wb-scope{display:inline-flex;align-items:center;gap:8px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));min-width:0}\n.saker-wb-scope select{max-width:260px;height:28px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit}\n.saker-wb-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;min-width:0}\n.saker-wb-search{height:30px;min-width:200px;flex:1 1 240px;max-width:420px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-toolbar select{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit;max-width:220px}\n.saker-wb-pager{display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 0;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-scroll{max-height:360px;overflow:auto}\n.saker-wb-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px}\n.saker-wb-cardbtn{width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));background:var(--dsh-bg-secondary,transparent);color:inherit;cursor:pointer;font:inherit}\n.saker-wb-cardbtn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-cardbtn.active{border-color:var(--saker-accent);background:var(--saker-accent-faint)}\n.saker-wb-detail-card{margin-top:12px}\n.saker-wb-field{display:grid;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));margin:8px 0}\n.saker-wb-field input{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-advanced{margin-top:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding-top:8px}\n.saker-wb-advanced summary{cursor:pointer;color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-notice.warn{border-color:color-mix(in srgb,var(--saker-warn) 40%,transparent);background:var(--saker-warn-bg);color:var(--saker-warn)}\n.saker-wb-error .saker-wb-sub{color:inherit;opacity:.85}\n\n/* 模块库 */\n.saker-modlib{display:flex;flex-direction:column;min-height:0}\n.saker-mod-body{min-height:0}\n.saker-mod-subcats{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;padding-top:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-mod-subcat{display:flex;justify-content:space-between;gap:8px;border:0;border-radius:6px;background:transparent;color:inherit;padding:4px 8px;font-size:var(--dsh-content-font-size-secondary,0.93em);cursor:pointer;text-align:left;width:100%}\n.saker-mod-subcat:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-mod-subcat.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:600}\n@container (max-width:900px){.saker-mod{grid-template-columns:1fr}.saker-mod-cats{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.saker-mod-cat{width:auto}.saker-mod-subcats{width:100%}}\n\n/* 角色库 */\n.saker-roles{display:flex;flex-direction:column;gap:8px;min-height:0}\n.saker-roles .saker-wb-detail-card{max-width:760px}\n.saker-roles select{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit;max-width:420px}\n\n/* 知识 */\n.saker-knowledge{gap:12px;align-items:stretch;min-height:0}\n.saker-knowledge .saker-wb-main{overflow:auto}\n.saker-knowledge .saker-wb-detail{display:block;flex:0 0 min(460px,42%);overflow:auto;border-left:1px solid var(--dsh-border,rgba(127,127,127,.24));padding-left:12px}\n\n/* 图：分层、关系方向、缩放与图例 */\n.saker-graph{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent);overflow:hidden}\n.saker-graph-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-graph-legend{display:flex;flex-wrap:wrap;gap:8px;padding:8px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-graph-legend-item{display:inline-flex;align-items:center;gap:4px}\n.saker-graph-legend-item i{width:9px;height:9px;border-radius:2px;display:inline-block}\n.saker-graph-canvas{overflow:auto;max-height:560px;min-height:240px;cursor:grab;padding:8px;background:color-mix(in srgb,var(--dsh-bg-primary,Canvas) 88%,CanvasText 12%)}\n.saker-graph-canvas:active{cursor:grabbing}\n.saker-graph-canvas svg{display:block;overflow:visible}\n.saker-graph-node{cursor:pointer}\n.saker-graph-node text{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-primary,CanvasText)}\n.saker-graph-node-title{font-size:var(--dsh-content-font-size,1em);line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dsh-text-primary,CanvasText)}\n.saker-graph-node .saker-graph-node-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);opacity:.72}\n.saker-graph-node.is-hit rect{stroke-width:2px}\n.saker-graph-node.is-selected rect{stroke:var(--saker-accent);stroke-width:2.5px}\n.saker-graph-edge-label{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));pointer-events:none}\n.saker-graph-detail{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding:8px}\n\n@container (max-width:760px){.saker-wb-toolbar .saker-wb-search{max-width:none;flex:1 1 100%}.saker-wb-scope select{max-width:180px}}\n\n/* 2026-11-18 workspace redesign: task/evidence first, visible inspector. */\n.saker-wb-v2{background:var(--dsh-bg-primary,Canvas);color:var(--dsh-text-primary,CanvasText);overflow:hidden;container-type:inline-size}\n.saker-wb-v2 .saker-wb-nav{width:168px;flex-basis:168px;padding:8px;gap:4px;background:color-mix(in srgb,var(--dsh-bg-primary,Canvas) 88%,var(--dsh-text-primary,CanvasText) 12%)}\n.saker-wb-v2 .saker-wb-brand{min-height:36px;padding:8px;gap:8px;font-size:var(--dsh-content-font-size,1em);font-weight:700}\n.saker-wb-v2 .saker-wb-brand svg{color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-navgroup{display:flex;flex-direction:column;gap:4px;min-height:0}\n.saker-wb-v2 .saker-wb-group{padding:8px;letter-spacing:0;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-navbtn{height:36px;padding:0 8px;border-radius:6px;gap:8px;font-size:var(--dsh-content-font-size,1em);font-weight:500}\n.saker-wb-v2 .saker-wb-navbtn.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:700}\n.saker-wb-v2 .saker-wb-navfoot{margin-top:auto;padding:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));color:var(--saker-muted);display:flex;flex-direction:column;gap:4px}\n.saker-wb-v2 .saker-wb-navfoot small{font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;color:var(--saker-muted);white-space:normal}\n.saker-wb-v2 .saker-wb-main{container-type:normal}\n.saker-wb-v2.is-topnav .saker-wb-nav{display:none}\n.saker-wb-v2.is-nav-collapsed .saker-wb-navfoot{display:none}\n.saker-wb-v2 .saker-wb-main{min-height:0;min-width:0;overflow:hidden}\n.saker-wb-v2 .saker-wb-context{height:46px;min-height:46px;padding:0 16px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24));background:var(--dsh-bg-secondary,Canvas);display:flex;align-items:center;gap:8px;min-width:0}\n.saker-wb-crumb{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-crumb strong{font-weight:750}\n.saker-wb-crumb span{color:var(--saker-muted);overflow:hidden;text-overflow:ellipsis}\n.saker-wb-context-note{font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted);white-space:nowrap}\n.saker-wb-mobile-nav{display:none;height:32px;max-width:160px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-v2 .saker-wb-scroll{flex:1;min-height:0;max-height:none;overflow:auto;scrollbar-gutter:stable;container-type:inline-size}\n.saker-wb-page{max-width:1480px;margin:0 auto;padding:24px;min-width:0}\n.saker-wb-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:12px;min-width:0}\n.saker-wb-intro h1,.saker-wb-page-title{margin:0;font-size:calc(var(--dsh-content-font-size,1em) * 1.3);line-height:1.5;font-weight:740}\n.saker-wb-intro-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}\n.saker-wb-eyebrow{color:var(--saker-accent);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;font-weight:700;margin-bottom:4px}\n.saker-wb-page-sub{margin:4px 0 0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,Canvas);margin-bottom:12px}\n.saker-wb-facts.compact{margin:8px 0}\n.saker-wb-fact{padding:8px 12px;min-width:0;border-left:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-fact:first-child{border-left:0}\n.saker-wb-fact.clickable{border-top:0;border-right:0;border-bottom:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-wb-fact.clickable:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-fact strong{display:block;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-wb-fact span{font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-wb-dash-next{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.5fr);gap:12px;align-items:start}\n.saker-wb-band{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,Canvas);min-width:0}\n.saker-wb-bandhead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-bandhead h2{margin:0;font-size:var(--dsh-content-font-size,1em);font-weight:700}\n.saker-wb-bandhead small,.saker-wb-bandfoot small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-bandfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-actions{padding:0 12px}\n.saker-wb-actionrow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-actionrow:first-child{border-top:0}\n.saker-wb-actionrow strong{font-weight:650}\n.saker-wb-actionrow p{margin:4px 0 0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-listing{padding-bottom:0}\n.saker-wb-tabbar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0 0 8px;margin-bottom:8px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-tabbar .saker-wb-tab{min-height:32px;padding:5px 10px;border-radius:6px;border-bottom:0}\n.saker-wb-tabbar .saker-wb-tab.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:700}\n.saker-wb-v2 .saker-wb-toolbar{padding:8px 0;margin-bottom:0}\n.saker-wb-v2 .saker-wb-scopebar{padding:0 0 8px}\n.saker-wb-v2 .saker-wb-scope{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.saker-wb-v2 .saker-wb-scope input{height:32px;min-width:180px;max-width:260px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-v2 .saker-wb-scope select{height:32px;max-width:320px}\n.saker-wb-v2 .saker-wb-table{width:100%;table-layout:fixed;font-size:var(--dsh-content-font-size,1em)}\n.saker-wb-v2 .saker-wb-table th{padding:8px 12px;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 78%,var(--dsh-text-primary,CanvasText) 22%);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.22));font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-v2 .saker-wb-table td{padding:8px 12px;height:38px;white-space:normal;overflow-wrap:anywhere;vertical-align:middle;line-height:1.5}\n.saker-wb-v2 .saker-wb-table th{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-v2 .saker-wb-table .saker-wb-cell-main,.saker-wb-v2 .saker-wb-table .saker-wb-cell-sub{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-wb-v2 .saker-wb-table .saker-wb-clamp-2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-wb-v2 .saker-wb-table tbody tr{outline:none}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:var(--saker-accent-soft)}\n.saker-wb-v2 .saker-wb-table tbody tr:focus-visible td{box-shadow:inset 0 2px 0 var(--saker-accent),inset 0 -2px 0 var(--saker-accent)}\n.saker-wb-v2 .saker-wb-cell-main{font-weight:600;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-cell-sub{max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.5}\n.saker-wb-v2 .saker-wb-task-table col:first-child{min-width:260px}\n.saker-wb-v2 .saker-wb-pager{position:sticky;bottom:0;z-index:3;margin-top:0;padding:8px 12px;background:var(--dsh-bg-secondary,Canvas);border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));justify-content:space-between}\n.saker-wb-workgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;min-width:0}\n.saker-wb-workgrid.has-detail{grid-template-columns:minmax(480px,1fr) minmax(340px,38%)}\n.saker-wb-workgrid.is-detail-only{grid-template-columns:minmax(0,1fr)}\n.saker-wb-listpane,.saker-wb-detailpane{min-width:0}\n.saker-wb-detailpane{position:sticky;top:0}\n.saker-wb-workgrid.is-detail-only .saker-wb-listpane{display:none}\n.saker-wb-workgrid.is-detail-only .saker-wb-detailpane{position:static}\n.saker-wb-detailback{margin:0 0 8px;justify-self:start}\n.saker-wb-inspector{border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:8px;background:var(--dsh-bg-primary,Canvas);min-width:0;overflow:hidden;display:flex;flex-direction:column;max-height:calc(100dvh - 250px)}\n.saker-wb-workgrid.is-detail-only .saker-wb-inspector{max-height:none}\n.saker-wb-inspector-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.2));min-width:0}\n.saker-wb-inspector-title{min-width:0}\n.saker-wb-inspector-title h2{margin:0;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-weight:700;overflow-wrap:anywhere;outline:none}\n.saker-wb-inspector-body{padding:12px;overflow:auto;min-height:120px;scrollbar-gutter:stable}\n.saker-wb-inspector-foot{padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.2));display:flex;flex-wrap:wrap;gap:8px;background:var(--dsh-bg-secondary,Canvas)}\n.saker-wb-inspect-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:8px 12px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-inspect-tab{min-height:32px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--saker-muted);padding:4px 8px;border-radius:6px;font:inherit;font-size:var(--dsh-content-font-size-secondary,.93em);cursor:pointer}\n.saker-wb-inspect-tab.active{border-bottom-color:var(--saker-accent);color:var(--saker-accent);font-weight:700}\n.saker-wb-inspector h3{font-size:var(--dsh-content-font-size,1em);margin:12px 0 8px;font-weight:700;line-height:1.5}\n.saker-wb-inspector p{margin:8px 0;line-height:1.5}\n.saker-wb-chiprow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px}\n.saker-wb-summary{font-size:var(--dsh-content-font-size,1em);line-height:1.5}\n.saker-wb-metadl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;margin:8px 0;font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-metadl dt{color:var(--saker-muted);white-space:nowrap}\n.saker-wb-metadl dd{margin:0;overflow-wrap:anywhere;line-height:1.5}\n.saker-wb-detailsec{border-top:1px solid var(--dsh-border,rgba(127,127,127,.16));padding-top:4px;margin-top:8px}\n.saker-wb-original{margin:8px 0;padding:12px;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 80%,CanvasText 20%);border:1px solid var(--dsh-border,rgba(127,127,127,.2));border-radius:6px;white-space:pre;overflow:auto;max-height:360px;font-family:Consolas,\"Cascadia Mono\",monospace;font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-linklist{display:flex;flex-direction:column}\n.saker-wb-linkrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-height:38px;padding:4px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.15));min-width:0}\n.saker-wb-linkrow:first-child{border-top:0}\n.saker-wb-linkrow .saker-wb-cell-main{white-space:normal;overflow-wrap:anywhere}\n.saker-wb-history{padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.15))}\n.saker-wb-history:first-child{border-top:0}\n.saker-wb-history small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-history p{margin:4px 0 0}\n.saker-wb-callout{padding:8px 12px;margin:8px 0;border-left:3px solid var(--saker-accent);background:var(--saker-accent-faint);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-skeleton{display:flex;flex-direction:column;gap:8px;padding:4px 0 8px}\n.saker-wb-skeleton-line{display:block;height:12px;border-radius:4px;background:var(--dsh-bg-hover,rgba(127,127,127,.14));width:86%}\n.saker-wb-skeleton-line.wide{width:100%;height:16px}.saker-wb-skeleton-line.short{width:52%}\n.saker-wb-gap-list{padding:0 12px 8px}\n.saker-wb-gap-list p{margin:4px 0;font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-wb-mocknote{grid-column:1/-1;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;padding:4px 0 0}\n.saker-wb-taskpage{padding-top:0}\n.saker-wb-task-head{position:sticky;top:0;z-index:5;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0 8px;margin:0 0 8px;background:var(--dsh-bg-primary,Canvas);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-task-headmain{min-width:0}\n.saker-wb-task-title{margin:8px 0 0;font-size:calc(var(--dsh-content-font-size,1em) * 1.3);line-height:1.5;font-weight:740;overflow-wrap:anywhere}\n.saker-wb-task-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:620px}\n.saker-wb-taskgrid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.75fr);gap:12px;align-items:start}\n.saker-wb-graph-links{margin-top:12px}\n.saker-wb-linkrow[class]{font:inherit}\nbutton.saker-wb-linkrow{width:100%;border-left:0;border-right:0;border-bottom:0;background:transparent;color:inherit;text-align:left;cursor:pointer}\nbutton.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-filelist{max-height:280px;overflow:auto;padding:8px 12px;font-family:Consolas,\"Cascadia Mono\",monospace;font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-file{padding:4px 0;overflow-wrap:anywhere;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}\n.saker-wb-handoff .saker-wb-taskgrid{margin-top:12px}\n.saker-wb-advanced summary{cursor:pointer;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-v2 :focus-visible{outline:2px solid var(--saker-accent);outline-offset:2px}\n.saker-wb-v2 .saker-wb-empty{padding:16px;border-style:solid;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 82%,CanvasText 18%)}\n.saker-wb-v2 .saker-wb-error{padding:12px;background:var(--saker-bad-bg)}\n@media(max-width:760px){.saker-wb-page{padding:12px}.saker-wb-dash-next,.saker-wb-taskgrid{grid-template-columns:1fr}.saker-wb-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.saker-wb-fact:nth-child(3){border-left:0}.saker-wb-intro{align-items:flex-start;flex-direction:column}.saker-wb-intro-actions{justify-content:flex-start}.saker-wb-context-note{display:none}.saker-wb-task-head{position:static;flex-direction:column}.saker-wb-task-actions{justify-content:flex-start;max-width:none}.saker-wb-workgrid.has-detail{grid-template-columns:1fr}.saker-wb-detailpane{position:static}}\n@container (max-width:899px){.saker-wb-v2 .saker-wb-nav{display:none}.saker-wb-v2 .saker-wb-mobile-nav{display:block}}\n@container (max-width:860px){.saker-wb-workgrid.has-detail{grid-template-columns:1fr}.saker-wb-workgrid.has-detail .saker-wb-listpane{display:none}.saker-wb-detailpane{position:static}.saker-wb-inspector{max-height:calc(100dvh - 286px)}}\n@container (max-width:700px){.saker-wb-dash-next,.saker-wb-taskgrid{grid-template-columns:1fr}.saker-wb-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}\n.saker-roles-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,38%);gap:12px;align-items:start}\n.saker-roles-detailpane{position:sticky;top:0;min-width:0}\n@container (max-width:700px){.saker-roles-layout{grid-template-columns:1fr}.saker-roles-detailpane{position:static;order:-1}}\n@media(max-width:640px){.saker-wb-v2 .saker-wb-context{padding:0 8px}.saker-wb-crumb span{white-space:nowrap}.saker-wb-v2 .saker-wb-table .saker-col-secondary{display:none}.saker-wb-v2 .saker-wb-table td,.saker-wb-v2 .saker-wb-table th{padding-inline:8px}.saker-wb-inspector-head{flex-wrap:wrap}.saker-wb-actionrow{grid-template-columns:1fr}.saker-wb-actionrow .saker-wb-btn{justify-self:start}.saker-wb-metadl{grid-template-columns:1fr}.saker-wb-metadl dt{font-weight:650;margin-top:4px}}\n";
+var SAKER_WB_CSS = "\n.saker-wb{--saker-accent:var(--dsw-alias-state-business-primary,#4b74d9);--saker-accent-soft:color-mix(in srgb,var(--saker-accent) 12%,transparent);--saker-accent-faint:color-mix(in srgb,var(--saker-accent) 7%,transparent);--saker-accent-text:#fff;\n  --saker-muted:color-mix(in srgb,var(--dsh-text-secondary,CanvasText) 78%,Canvas 22%);\n  --saker-ok:color-mix(in srgb,#2f8a58 66%,CanvasText 34%);\n  --saker-ok-bg:color-mix(in srgb,#2f8a58 12%,Canvas);\n  --saker-warn:color-mix(in srgb,#b45309 62%,CanvasText 38%);\n  --saker-warn-bg:color-mix(in srgb,#b45309 12%,Canvas);\n  --saker-bad:color-mix(in srgb,#c62828 66%,CanvasText 34%);\n  --saker-bad-bg:color-mix(in srgb,#c62828 12%,Canvas);\n  height:100%;min-height:0;display:flex;color:var(--dsh-text-primary,CanvasText);background:var(--dsh-bg-primary,Canvas);font-size:var(--dsh-content-font-size,1em);line-height:1.5}\n.saker-wb *{box-sizing:border-box}\n.saker-wb-nav{width:168px;flex:0 0 168px;border-right:1px solid var(--dsh-border,rgba(127,127,127,.26));padding:8px 4px;display:flex;flex-direction:column;gap:8px;overflow:auto;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-wb-brand{display:flex;align-items:center;gap:8px;padding:4px 8px;font-weight:600;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-brand svg{width:22px;height:22px;color:var(--saker-accent)}\n.saker-wb-group{font-size:var(--dsh-content-font-size-secondary,0.93em);letter-spacing:.04em;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));padding:0 8px}\n.saker-wb-navbtn{width:100%;height:28px;display:flex;align-items:center;gap:8px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer;text-align:left;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-navbtn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-navbtn.active{background:var(--saker-accent-soft);font-weight:600;color:var(--saker-accent)}\n.saker-wb-main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size}\n.saker-wb-head{min-height:36px;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-title{font-size:var(--dsh-content-font-size,1em);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-sub{color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));font-size:var(--dsh-content-font-size-secondary,0.93em);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-spacer{flex:1}\n.saker-wb-content{flex:1;min-height:0;overflow:auto;padding:8px 12px 16px}\n.saker-wb-btn{height:28px;padding:0 8px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-secondary,Canvas);color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size,1em);display:inline-flex;align-items:center;gap:4px}\n.saker-wb-btn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-btn.primary{border-color:var(--saker-accent);background:var(--saker-accent);color:var(--saker-accent-text);font-weight:600}\n.saker-wb-btn.danger{border-color:var(--dsh-danger,#d9534f);color:var(--dsh-danger,#d9534f)}\n.saker-wb-btn:disabled{opacity:.45;cursor:not-allowed}\n.saker-wb-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:8px}\n.saker-wb-kpi{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent);min-width:0}\n.saker-wb-kpi b{display:block;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-wb-kpi span{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-card{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent);margin-bottom:8px;min-width:0}\n.saker-wb-card h3{margin:0 0 4px;font-size:var(--dsh-content-font-size,1em);font-weight:600}\n.saker-wb-table{width:100%;border-collapse:collapse;font-size:var(--dsh-content-font-size,1em)}\n.saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-table td,.saker-wb-table th{white-space:nowrap}\n.saker-wb-table th{text-align:left;font-size:var(--dsh-content-font-size,1em);font-weight:600;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));padding:0 8px 4px;white-space:nowrap}\n.saker-wb-table td{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding:4px 8px;height:32px;vertical-align:middle}\n.saker-wb-table tbody tr{cursor:pointer}\n.saker-wb-table tbody tr:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-cell-main{font-weight:550;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-cell-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-chip{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:999px;border:1px solid var(--dsh-border,rgba(127,127,127,.3));font-size:var(--dsh-content-font-size-secondary,0.93em);white-space:nowrap}\n.saker-wb-chip.ok{color:var(--saker-ok);border-color:color-mix(in srgb,var(--saker-ok) 48%,transparent);background:var(--saker-ok-bg)}\n.saker-wb-chip.warn{color:var(--saker-warn);border-color:color-mix(in srgb,var(--saker-warn) 48%,transparent);background:var(--saker-warn-bg)}\n.saker-wb-chip.bad{color:var(--saker-bad);border-color:color-mix(in srgb,var(--saker-bad) 48%,transparent);background:var(--saker-bad-bg)}\n.saker-wb-tabs{display:flex;gap:4px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24));margin-bottom:8px}\n.saker-wb-tab{height:28px;padding:0 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-tab.active{border-bottom-color:var(--saker-accent);font-weight:600;color:var(--saker-accent)}\n.saker-wb-empty,.saker-wb-error{border:1px dashed var(--dsh-border,rgba(127,127,127,.35));border-radius:8px;padding:12px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-error{color:var(--dsh-danger,#d9534f);border-style:solid}\n.saker-wb-detail{flex:0 0 280px;border-left:1px solid var(--dsh-border,rgba(127,127,127,.24));padding:8px;overflow:auto;min-width:0}\n.saker-wb-split{display:flex;min-height:0;gap:0}\n.saker-wb-graph{width:100%;height:300px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent)}\n.saker-wb-graph text{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-primary,CanvasText)}\n.saker-wb-graph line{stroke:var(--dsh-border,rgba(127,127,127,.45));stroke-width:1}\n.saker-wb-form{display:grid;gap:8px;max-width:620px}\n.saker-wb-form label{display:grid;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-form input,.saker-wb-form textarea{width:100%;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:4px 8px;font:inherit}\n.saker-wb-form textarea{min-height:70px;resize:vertical}\n.saker-wb-row{display:flex;align-items:center;gap:8px;min-width:0}\n.saker-wb-notice{border:1px solid color-mix(in srgb,var(--saker-accent) 28%,transparent);background:var(--saker-accent-faint);padding:8px;border-radius:6px;margin-bottom:8px;display:flex;gap:8px;align-items:center;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n@container (max-width:980px){.saker-wb-table .saker-col-secondary{display:none}.saker-wb-cell-main,.saker-wb-cell-sub{max-width:360px}}\n@media (max-width:800px){.saker-wb-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.saker-wb-detail{display:none}.saker-wb-content{padding:8px 8px 16px}}\n.saker-mod{display:grid;grid-template-columns:200px minmax(0,1fr);gap:12px;align-items:start}\n.saker-mod-cats{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent)}\n.saker-mod-cat{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;border:0;background:transparent;color:inherit;border-radius:6px;padding:8px;font-size:var(--dsh-content-font-size,1em);cursor:pointer;text-align:left}\n.saker-mod-cat:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-mod-cat.active{background:var(--saker-accent-soft);font-weight:600;color:var(--saker-accent)}\n.saker-mod-cat span{color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-mod-list{display:flex;flex-direction:column;gap:8px;min-width:0}\n.saker-mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;min-width:0}\n.saker-mod-search{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}\n.saker-mod-search input{flex:1;min-width:180px;height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 10px;font-size:var(--dsh-content-font-size,1em)}\n.saker-mod-search select{height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit;max-width:132px}\n.saker-mod-item{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;padding:8px;background:var(--dsh-bg-secondary,transparent);cursor:pointer;min-width:0}\n.saker-mod-item:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-mod-item.active{border-color:var(--saker-accent);background:var(--saker-accent-faint)}\n.saker-mod-item-main{flex:1;min-width:0}\n.saker-mod-item-title{font-size:var(--dsh-content-font-size,1em);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-mod-item-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-mod-fav{border:0;background:transparent;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));cursor:pointer;font-size:var(--dsh-content-font-size,1em);line-height:1.5;padding:4px}\n.saker-mod-fav.on{color:var(--saker-accent)}\n.saker-mod-detail{position:fixed;top:0;right:0;bottom:0;width:min(440px,92vw);z-index:60;overflow:auto;border-left:1px solid var(--dsh-border,rgba(127,127,127,.3));padding:16px;background:var(--dsh-bg-primary,Canvas);box-shadow:-8px 0 24px rgba(0,0,0,.18);font-size:var(--dsh-content-font-size,1em);min-width:0}\n.saker-mod-detail h3{margin:0 0 4px;font-size:var(--dsh-content-font-size,1em)}\n.saker-mod-detail h4{margin:12px 0 4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%))}\n.saker-mod-detail pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:var(--dsh-content-font-size,1em);line-height:1.5;max-height:300px;overflow:auto}\n.saker-mod-pager{display:flex;gap:8px;align-items:center;justify-content:center;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-module-picker{width:min(460px,calc(100vw - 32px))}\n.saker-module-search{width:100%;height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;padding:0 8px;font-size:var(--dsh-content-font-size,1em);background:var(--dsh-bg-primary,Canvas);color:inherit;margin:8px 0}\n.saker-module-search-row{display:flex;align-items:center;gap:8px;margin:8px 0;min-width:0}\n.saker-module-search-row .saker-module-search{flex:1;min-width:0;margin:0}\n.saker-module-search-row select{height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit;max-width:180px}\n.saker-module-rows{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}\n.saker-module-row{display:flex;flex-direction:column;gap:4px;width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;padding:8px;background:transparent;color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size,1em)}\n.saker-module-row:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-module-row strong{font-size:var(--dsh-content-font-size,1em)}\n.saker-module-row small{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n@media (max-width:1300px){.saker-mod{grid-template-columns:180px minmax(0,1fr)}}\n.saker-wb-detail h4{margin:12px 0 4px;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%))}\n.saker-wb-detail pre{margin:0;padding:8px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;max-height:260px;overflow:auto;background:var(--dsh-bg-primary,Canvas)}\n\n/* 0.9.13: typography follows the host text-size setting instead of a fixed\n   density pass. Only genuinely secondary labels use the host secondary tier. */\n.saker-wb{font-size:var(--dsh-content-font-size,inherit)}\n.saker-wb-title,.saker-wb-btn,.saker-wb-table,.saker-wb-table th,.saker-wb-navbtn,.saker-wb-brand,.saker-wb-card h3,.saker-wb-kpi b,.saker-mod-cat,.saker-mod-item-title,.saker-mod-detail,.saker-mod-detail h3,.saker-mod-detail pre,.saker-module-search,.saker-module-row,.saker-module-row strong{font-size:var(--dsh-content-font-size,inherit)}\n.saker-wb-sub,.saker-wb-group,.saker-wb-kpi span,.saker-wb-cell-sub,.saker-wb-chip,.saker-wb-tab,.saker-wb-empty,.saker-wb-error,.saker-wb-form label,.saker-wb-notice,.saker-mod-cat span,.saker-mod-item-sub,.saker-mod-detail h4,.saker-mod-pager,.saker-module-row small,.saker-wb-detail h4{font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-chip{height:auto;min-height:23px;line-height:1.5}\n.saker-wb-head{flex-wrap:wrap;align-items:flex-start}\n.saker-wb-head>div:first-child{flex:1 1 320px;min-width:0}\n.saker-wb-head>.saker-wb-row{flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}\n.saker-wb-btn{white-space:nowrap;flex:0 0 auto}\n.saker-wb-tab{height:auto;padding:6px 8px}\n\n/* 0.9.30: 可收起内导航与语义图标 */\n.saker-wb-navtoggle{margin-left:auto;border:0;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;flex:0 0 auto}\n.saker-wb-navtoggle:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-navbtn svg{flex:0 0 16px}\n.saker-wb.is-nav-collapsed .saker-wb-nav{width:52px;flex-basis:52px;padding:8px 4px}\n.saker-wb.is-nav-collapsed .saker-wb-navlabel,.saker-wb.is-nav-collapsed .saker-wb-group,.saker-wb.is-nav-collapsed .saker-wb-brand-name{display:none}\n.saker-wb.is-nav-collapsed .saker-wb-navbtn{justify-content:center;padding:0}\n.saker-wb.is-nav-collapsed .saker-wb-brand{justify-content:center;padding:0 0 8px;flex-wrap:wrap;gap:4px}\n.saker-wb.is-nav-collapsed .saker-wb-navtoggle{margin:0}\n\n/* 列表工具栏、范围选择与分页 */\n.saker-wb-scope{display:inline-flex;align-items:center;gap:8px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));min-width:0}\n.saker-wb-scope select{max-width:260px;height:28px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit}\n.saker-wb-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;min-width:0}\n.saker-wb-search{height:30px;min-width:200px;flex:1 1 240px;max-width:420px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-toolbar select{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit;max-width:220px}\n.saker-wb-pager{display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 0;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-scroll{max-height:360px;overflow:auto}\n.saker-wb-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px}\n.saker-wb-cardbtn{width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));background:var(--dsh-bg-secondary,transparent);color:inherit;cursor:pointer;font:inherit}\n.saker-wb-cardbtn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-cardbtn.active{border-color:var(--saker-accent);background:var(--saker-accent-faint)}\n.saker-wb-detail-card{margin-top:12px}\n.saker-wb-field{display:grid;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));margin:8px 0}\n.saker-wb-field input{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-advanced{margin-top:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding-top:8px}\n.saker-wb-advanced summary{cursor:pointer;color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-notice.warn{border-color:color-mix(in srgb,var(--saker-warn) 40%,transparent);background:var(--saker-warn-bg);color:var(--saker-warn)}\n.saker-wb-error .saker-wb-sub{color:inherit;opacity:.85}\n\n/* 模块库 */\n.saker-modlib{display:flex;flex-direction:column;min-height:0}\n.saker-mod-body{min-height:0}\n.saker-mod-subcats{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;padding-top:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-mod-subcat{display:flex;justify-content:space-between;gap:8px;border:0;border-radius:6px;background:transparent;color:inherit;padding:4px 8px;font-size:var(--dsh-content-font-size-secondary,0.93em);cursor:pointer;text-align:left;width:100%}\n.saker-mod-subcat:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-mod-subcat.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:600}\n@container (max-width:900px){.saker-mod{grid-template-columns:1fr}.saker-mod-cats{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.saker-mod-cat{width:auto}.saker-mod-subcats{width:100%}}\n\n/* 角色库 */\n.saker-roles{display:flex;flex-direction:column;gap:8px;min-height:0}\n.saker-roles .saker-wb-detail-card{max-width:760px}\n.saker-roles select{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit;max-width:420px}\n\n/* 知识 */\n.saker-knowledge{gap:12px;align-items:stretch;min-height:0}\n.saker-knowledge .saker-wb-main{overflow:auto}\n.saker-knowledge .saker-wb-detail{display:block;flex:0 0 min(460px,42%);overflow:auto;border-left:1px solid var(--dsh-border,rgba(127,127,127,.24));padding-left:12px}\n\n/* 图：分层、关系方向、缩放与图例 */\n.saker-graph{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent);overflow:hidden}\n.saker-graph-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-graph-legend{display:flex;flex-wrap:wrap;gap:8px;padding:8px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-graph-legend-item{display:inline-flex;align-items:center;gap:4px}\n.saker-graph-legend-item i{width:9px;height:9px;border-radius:2px;display:inline-block}\n.saker-graph-stage{position:relative;min-width:0}\n.saker-graph-minimap{position:absolute;right:12px;bottom:12px;width:136px;height:78px;padding:8px;border:1px solid var(--saker-border-subtle);\n  border-radius:8px;background:var(--saker-surface-raised);box-shadow:0 2px 12px color-mix(in srgb,var(--dsh-text-primary,CanvasText) 8%,transparent);cursor:crosshair}\n.saker-graph-minimap svg{display:block;width:100%;height:100%}\n@container (width < 610px){.saker-graph-minimap{display:none}}\n.saker-graph-canvas{overflow:auto;max-height:560px;min-height:240px;cursor:grab;padding:8px;\n  background-color:var(--saker-surface-muted,var(--dsh-bg-secondary,Canvas));\n  background-image:radial-gradient(color-mix(in srgb,var(--dsh-text-primary,CanvasText) 15%,transparent) 1px,transparent 1px);\n  background-size:18px 18px}\n.saker-graph-asset-view .saker-graph-canvas{height:clamp(260px,48dvh,500px);min-height:0}\n.saker-graph-task-view .saker-graph-canvas{height:var(--saker-graph-height,300px);min-height:0}\n.saker-graph-canvas:active{cursor:grabbing}\n.saker-graph-canvas svg{display:block;overflow:visible}\n.saker-graph-node{cursor:pointer}\n.saker-graph-node text{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-primary,CanvasText)}\n.saker-graph-node-labels{height:100%;display:flex;flex-direction:column;justify-content:center;gap:4px;overflow:hidden}\n.saker-graph-node-title,.saker-graph-node-sub{min-width:0;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-graph-node-title{font-size:var(--saker-ui-size,var(--dsh-content-font-size,1em));font-weight:640;color:var(--dsh-text-primary,CanvasText)}\n.saker-graph-node-sub{font-size:var(--saker-label-size,var(--dsh-content-font-size-secondary,.93em));color:var(--saker-muted)}\n.saker-graph-node-dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-inline-end:8px;vertical-align:.12em}\n.saker-graph-node-frame{fill:var(--dsh-bg-primary,Canvas);stroke:var(--saker-graph-edge,#8592a8);stroke-width:1px}\n.saker-graph-node:focus-visible .saker-graph-node-frame{stroke:var(--saker-accent);stroke-width:2px}\n.saker-graph-node.is-hit .saker-graph-node-frame,.saker-graph-node.is-selected .saker-graph-node-frame{stroke:var(--saker-accent);stroke-width:2px;fill:color-mix(in srgb,var(--saker-accent) 7%,var(--dsh-bg-primary,Canvas))}\n.saker-graph-edge{fill:none;stroke:var(--saker-graph-edge,#8592a8);stroke-width:1.5px}\n.saker-graph-edge-label{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));pointer-events:none}\n.saker-graph-detail{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding:8px}\n\n@container (max-width:760px){.saker-wb-toolbar .saker-wb-search{max-width:none;flex:1 1 100%}.saker-wb-scope select{max-width:180px}}\n\n/* 2026-11-18 workspace redesign: task/evidence first, visible inspector. */\n.saker-wb-v2{background:var(--dsh-bg-primary,Canvas);color:var(--dsh-text-primary,CanvasText);overflow:hidden;container-type:inline-size}\n.saker-wb-v2 .saker-wb-nav{width:248px;flex-basis:248px;padding:8px;gap:4px;background:color-mix(in srgb,var(--dsh-bg-primary,Canvas) 88%,var(--dsh-text-primary,CanvasText) 12%)}\n.saker-wb-v2 .saker-wb-brand{min-height:36px;padding:8px;gap:8px;font-size:var(--dsh-content-font-size,1em);font-weight:700}\n.saker-wb-v2 .saker-wb-brand svg{color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-navgroup{display:flex;flex-direction:column;gap:4px;min-height:0}\n.saker-wb-v2 .saker-wb-group{padding:8px;letter-spacing:0;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-navbtn{height:36px;padding:0 8px;border-radius:6px;gap:8px;font-size:var(--dsh-content-font-size,1em);font-weight:500}\n.saker-wb-v2 .saker-wb-navbtn.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:700}\n.saker-wb-v2 .saker-wb-navfoot{margin-top:auto;padding:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));color:var(--saker-muted);display:flex;flex-direction:column;gap:4px}\n.saker-wb-v2 .saker-wb-navfoot small{font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;color:var(--saker-muted);white-space:normal}\n.saker-wb-v2 .saker-wb-main{container-type:normal}\n.saker-wb-v2.is-nav-collapsed .saker-wb-navfoot{display:none}\n.saker-wb-v2 .saker-wb-main{min-height:0;min-width:0;overflow:hidden}\n.saker-wb-v2 .saker-wb-context{height:46px;min-height:46px;padding:0 16px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24));background:var(--dsh-bg-secondary,Canvas);display:flex;align-items:center;gap:8px;min-width:0}\n.saker-wb-crumb{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-crumb strong{font-weight:750}\n.saker-wb-crumb span{color:var(--saker-muted);overflow:hidden;text-overflow:ellipsis}\n.saker-wb-context-note{font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted);white-space:nowrap}\n.saker-wb-mobile-nav{display:none;height:32px;max-width:160px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-v2 .saker-wb-scroll{flex:1;min-height:0;max-height:none;overflow:auto;scrollbar-gutter:stable;container-type:inline-size}\n.saker-wb-page{max-width:1480px;margin:0 auto;padding:24px;min-width:0}\n.saker-wb-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:12px;min-width:0}\n.saker-wb-intro h1,.saker-wb-page-title{margin:0;font-size:calc(var(--dsh-content-font-size,1em) * 1.3);line-height:1.5;font-weight:740}\n.saker-wb-intro-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}\n.saker-wb-eyebrow{color:var(--saker-accent);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;font-weight:700;margin-bottom:4px}\n.saker-wb-page-sub{margin:4px 0 0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,Canvas);margin-bottom:12px}\n.saker-wb-facts.compact{margin:8px 0}\n.saker-wb-fact{padding:8px 12px;min-width:0;border-left:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-fact:first-child{border-left:0}\n.saker-wb-fact.clickable{border-top:0;border-right:0;border-bottom:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-wb-fact.clickable:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-fact strong{display:block;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-wb-fact span{font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-wb-dash-next{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.5fr);gap:12px;align-items:start}\n.saker-wb-band{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,Canvas);min-width:0}\n.saker-wb-bandhead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-bandhead h2{margin:0;font-size:var(--dsh-content-font-size,1em);font-weight:700}\n.saker-wb-bandhead small,.saker-wb-bandfoot small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-bandfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-actions{padding:0 12px}\n.saker-wb-actionrow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-actionrow:first-child{border-top:0}\n.saker-wb-actionrow strong{font-weight:650}\n.saker-wb-actionrow p{margin:4px 0 0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-listing{padding-bottom:0}\n.saker-wb-tabbar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0 0 8px;margin-bottom:8px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-tabbar .saker-wb-tab{min-height:32px;padding:5px 10px;border-radius:6px;border-bottom:0}\n.saker-wb-tabbar .saker-wb-tab.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:700}\n.saker-wb-v2 .saker-wb-toolbar{padding:8px 0;margin-bottom:0}\n.saker-wb-v2 .saker-wb-scopebar{padding:0 0 8px}\n.saker-wb-v2 .saker-wb-scope{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.saker-wb-v2 .saker-wb-scope input{height:32px;min-width:180px;max-width:260px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-v2 .saker-wb-scope select{height:32px;max-width:320px}\n.saker-wb-v2 .saker-wb-table{width:100%;table-layout:fixed;font-size:var(--dsh-content-font-size,1em)}\n.saker-wb-v2 .saker-wb-table th{padding:8px 12px;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 94%,var(--dsh-text-primary,CanvasText) 6%);color:var(--saker-muted);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.22));font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-v2 .saker-wb-table td{padding:8px 12px;height:auto;min-height:38px;white-space:normal;overflow-wrap:anywhere;vertical-align:middle;line-height:1.5}\n.saker-wb-v2 .saker-wb-table th{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-v2 .saker-wb-table .saker-wb-cell-main,.saker-wb-v2 .saker-wb-table .saker-wb-cell-sub{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-wb-v2 .saker-wb-table td.num,.saker-wb-v2 .saker-wb-table th.num{white-space:nowrap;font-variant-numeric:tabular-nums}\n.saker-http-status{font-weight:650;font-variant-numeric:tabular-nums}\n.saker-http-subtime{display:none}\n.saker-wb-v2 .saker-wb-table .saker-wb-clamp-2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-wb-v2 .saker-wb-table tbody tr{outline:none}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:var(--saker-accent-soft)}\n.saker-wb-v2 .saker-wb-table tbody tr:focus-visible td{box-shadow:inset 0 2px 0 var(--saker-accent),inset 0 -2px 0 var(--saker-accent)}\n.saker-wb-v2 .saker-wb-cell-main{font-weight:600;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-cell-sub{max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.5}\n.saker-wb-v2 .saker-wb-task-table col:first-child{min-width:260px}\n/* 任务列表是扫描入口：标题与次行各占一行，完整内容仍可在详情读取。 */\n.saker-wb-v2 .saker-wb-task-table .saker-wb-cell-main,\n.saker-wb-v2 .saker-wb-task-table .saker-wb-cell-sub{-webkit-line-clamp:1}\n.saker-wb-v2 .saker-wb-task-table td{height:34px;padding-block:4px}\n.saker-wb-v2 .saker-wb-task-table td:nth-child(3){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-v2 .saker-wb-pager{position:sticky;bottom:0;z-index:3;margin-top:0;padding:8px 12px;background:var(--dsh-bg-secondary,Canvas);border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));justify-content:space-between}\n.saker-wb-workgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;min-width:0}\n.saker-wb-workgrid.has-detail{grid-template-columns:minmax(480px,1fr) minmax(340px,38%)}\n.saker-wb-workgrid.is-detail-only{grid-template-columns:minmax(0,1fr)}\n.saker-wb-listpane,.saker-wb-detailpane{min-width:0}\n.saker-wb-detailpane{position:sticky;top:0}\n.saker-wb-workgrid.is-detail-only .saker-wb-listpane{display:none}\n.saker-wb-workgrid.is-detail-only .saker-wb-detailpane{position:static}\n.saker-wb-detailback{display:none}\n.saker-wb-detailback{margin:0 0 8px;justify-self:start}\n.saker-wb-inspector{border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:8px;background:var(--dsh-bg-primary,Canvas);min-width:0;overflow:hidden;display:flex;flex-direction:column;max-height:calc(100dvh - 250px)}\n.saker-wb-workgrid.is-detail-only .saker-wb-inspector{max-height:none}\n.saker-wb-inspector-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.2));min-width:0}\n.saker-wb-inspector-head>.saker-wb-row{flex-shrink:0}\n.saker-wb-inspector-title{min-width:0}\n.saker-wb-inspector-title h2{margin:0;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-weight:700;overflow-wrap:anywhere;outline:none}\n.saker-wb-inspector-body{padding:12px;overflow:auto;min-height:120px;scrollbar-gutter:stable}\n.saker-wb-inspector-foot{padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.2));display:flex;flex-wrap:wrap;gap:8px;background:var(--dsh-bg-secondary,Canvas)}\n.saker-wb-inspect-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:8px 12px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-inspect-tab{min-height:32px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--saker-muted);padding:4px 8px;border-radius:6px;font:inherit;font-size:var(--dsh-content-font-size-secondary,.93em);cursor:pointer}\n.saker-wb-inspect-tab.active{border-bottom-color:var(--saker-accent);color:var(--saker-accent);font-weight:700}\n.saker-wb-inspector h3{font-size:var(--dsh-content-font-size,1em);margin:12px 0 8px;font-weight:700;line-height:1.5}\n.saker-wb-inspector p{margin:8px 0;line-height:1.5}\n.saker-wb-chiprow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px}\n.saker-wb-summary{font-size:var(--dsh-content-font-size,1em);line-height:1.5}\n.saker-wb-metadl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;margin:8px 0;font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-metadl dt{color:var(--saker-muted);white-space:nowrap}\n.saker-wb-metadl dd{margin:0;overflow-wrap:anywhere;line-height:1.5}\n.saker-wb-detailsec{border-top:1px solid var(--dsh-border,rgba(127,127,127,.16));padding-top:4px;margin-top:8px}\n.saker-wb-original{margin:8px 0;padding:12px;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 80%,CanvasText 20%);border:1px solid var(--dsh-border,rgba(127,127,127,.2));border-radius:6px;white-space:pre;overflow:auto;max-height:360px;font-family:Consolas,\"Cascadia Mono\",monospace;font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-linklist{display:flex;flex-direction:column}\n.saker-wb-linkrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-height:38px;padding:4px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.15));min-width:0}\n.saker-wb-linkrow:first-child{border-top:0}\n.saker-wb-linkrow .saker-wb-cell-main{white-space:normal;overflow-wrap:anywhere}\n.saker-wb-linkrow .saker-wb-cell-main{display:flex;flex-direction:column;gap:2px;min-width:0}\n.saker-wb-linkrow .saker-wb-cell-main strong,.saker-wb-linkrow .saker-wb-cell-main small{display:block;white-space:normal;overflow-wrap:anywhere;word-break:break-word}\n.saker-target-project{display:grid;gap:8px;padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-target-card{display:grid;gap:4px;width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent);color:inherit;padding:8px 12px;font:inherit;cursor:pointer}\n.saker-target-card:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-target-card small{font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-history{padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.15))}\n.saker-wb-history:first-child{border-top:0}\n.saker-wb-history small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-history p{margin:4px 0 0}\n.saker-wb-callout{padding:8px 12px;margin:8px 0;border-left:3px solid var(--saker-accent);background:var(--saker-accent-faint);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-skeleton{display:flex;flex-direction:column;gap:8px;padding:4px 0 8px}\n.saker-wb-skeleton-line{display:block;height:12px;border-radius:4px;background:var(--dsh-bg-hover,rgba(127,127,127,.14));width:86%}\n.saker-wb-skeleton-line.wide{width:100%;height:16px}.saker-wb-skeleton-line.short{width:52%}\n.saker-wb-gap-list{padding:0 12px 8px}\n.saker-wb-gap-list p{margin:4px 0;font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-wb-mocknote{grid-column:1/-1;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;padding:4px 0 0}\n.saker-wb-taskpage{padding-top:0}\n.saker-wb-task-head{position:sticky;top:0;z-index:5;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0 8px;margin:0 0 8px;background:var(--dsh-bg-primary,Canvas);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-task-headmain{min-width:0}\n.saker-wb-task-title{margin:8px 0 0;font-size:calc(var(--dsh-content-font-size,1em) * 1.3);line-height:1.5;font-weight:740;overflow-wrap:anywhere}\n.saker-wb-task-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:620px}\n.saker-wb-taskgrid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.75fr);gap:12px;align-items:start}\n.saker-wb-graph-links{margin-top:12px}\n.saker-wb-linkrow[class]{font:inherit}\nbutton.saker-wb-linkrow{width:100%;border-left:0;border-right:0;border-bottom:0;background:transparent;color:inherit;text-align:left;cursor:pointer}\nbutton.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-filelist{max-height:280px;overflow:auto;padding:8px 12px;font-family:Consolas,\"Cascadia Mono\",monospace;font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-file{padding:4px 0;overflow-wrap:anywhere;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}\n.saker-wb-handoff .saker-wb-taskgrid{margin-top:12px}\n.saker-wb-advanced summary{cursor:pointer;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-v2 :focus-visible{outline:2px solid var(--saker-accent);outline-offset:2px}\n.saker-wb-v2 .saker-wb-empty{padding:16px;border-style:solid;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 82%,CanvasText 18%)}\n.saker-wb-v2 .saker-wb-error{padding:12px;background:var(--saker-bad-bg)}\n@media(max-width:760px){.saker-wb-page{padding:12px}.saker-wb-dash-next,.saker-wb-taskgrid{grid-template-columns:1fr}.saker-wb-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.saker-wb-fact:nth-child(3){border-left:0}.saker-wb-intro{align-items:flex-start;flex-direction:column}.saker-wb-intro-actions{justify-content:flex-start}.saker-wb-context-note{display:none}.saker-wb-task-head{position:static;flex-direction:column}.saker-wb-task-actions{justify-content:flex-start;max-width:none}.saker-wb-workgrid.has-detail{grid-template-columns:1fr}.saker-wb-detailpane{position:static}}\n@container (width < 900px){.saker-wb-v2 .saker-wb-nav{display:none}.saker-wb-v2 .saker-wb-mobile-nav{display:block}}\n\n.saker-methods-page{display:flex;flex-direction:column;gap:12px;min-width:0}\n\n.dsh-materials-import[popover]{margin:0}\n\n.dsh-chat-setup .saker-method-quick-picker{\n  width:min(420px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px));\n  max-height:min(440px,var(--dsh-chat-overlay-max-height,70vh));\n}\n.saker-method-quick-picker .saker-work-mode-grid{grid-template-columns:minmax(0,1fr);gap:8px}\n.saker-method-quick-picker .saker-work-mode{padding:13px 14px}\n.saker-method-quick-picker .saker-method-quick-status{margin:0 0 6px}\n.saker-method-quick-picker .saker-method-choicebar{margin-bottom:6px}\n.saker-method-quick-list{display:grid;gap:4px;min-height:0;overflow:auto;padding:2px}\n.saker-method-quick-list button{display:grid;gap:2px;text-align:left;width:100%;min-width:0}\n.saker-method-quick-list button span{display:flex;gap:8px;justify-content:space-between;align-items:center}\n.saker-method-quick-list button small{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}\n.saker-method-quick-picker button[aria-pressed=true]{\n  background:var(--dsw-alias-state-business-primary-alpha,rgba(75,116,217,.10));\n  border-color:var(--dsw-alias-state-business-primary,#4b74d9);\n}\n.saker-methods-modebar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%));font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-methods-layout{display:grid;grid-template-columns:minmax(220px,290px) minmax(0,1fr);gap:12px;min-height:0}\n.saker-methods-list,.saker-method-detail{min-width:0;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:10px;background:var(--dsh-bg-primary,Canvas);padding:12px}\n.saker-methods-list{display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:calc(100vh - 250px)}\n.saker-methods-list h2,.saker-method-detail h2{margin:0;font-size:var(--dsh-content-font-size,1em)}\n.saker-method-card,.saker-method-row{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;color:inherit;background:transparent;border:1px solid transparent;border-radius:8px;padding:8px;cursor:pointer;font:inherit}\n.saker-method-card:hover,.saker-method-row:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.09))}\n.saker-method-card.selected,.saker-method-row.selected{border-color:var(--saker-accent);background:var(--saker-accent-soft)}\n.saker-method-card strong,.saker-method-row strong{font-size:var(--dsh-content-font-size,1em)}\n.saker-method-card span{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-method-card p,.saker-method-card small,.saker-method-row small{margin:0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);white-space:normal}\n.saker-method-detail{display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:calc(100vh - 250px)}\n.saker-method-detail h3{margin:8px 0 0;font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-method-detail p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.saker-method-editor{display:flex;flex-direction:column;gap:8px}\n.saker-method-editor-actions{position:sticky;top:0;z-index:2;margin:0 0 4px;padding:8px 0;background:var(--dsh-bg-primary,Canvas);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-method-choicebar{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}\n.saker-method-next{display:flex;align-items:center;gap:8px;min-width:0;margin:8px 0;padding:9px 10px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.2));border-radius:8px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-method-next span,.saker-method-next small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-method-next strong{min-width:0;flex:1;overflow-wrap:anywhere}\n.saker-method-next small{flex:none}\n.saker-kb-import{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0 0 12px}\n.saker-kb-import>.saker-wb-btn{position:relative;cursor:pointer}\n.saker-kb-subtabs{display:flex;gap:8px;margin:0 0 12px}\n.saker-kb-preview{display:grid;gap:8px;margin:0 0 12px;padding:16px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.22));border-radius:12px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-kb-preview-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 8px;min-width:0;padding:6px 0;border-top:1px solid var(--saker-border-subtle,rgba(127,127,127,.12))}\n.saker-kb-preview-row small{grid-column:2;color:var(--saker-muted);overflow-wrap:anywhere}\n.saker-kb-detailbody{display:grid;gap:12px;min-width:0}\n.saker-kb-remove{display:grid;gap:8px;min-width:0;padding:12px 14px;border:1px solid color-mix(in srgb,var(--saker-danger,#c62828) 42%,transparent);border-radius:10px;background:color-mix(in srgb,var(--saker-danger,#c62828) 5%,var(--library-background,Canvas))}\n.saker-kb-remove strong,.saker-kb-remove p{margin:0;overflow-wrap:anywhere}\n.saker-kb-remove p{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb .saker-wb-table td,.saker-kb .saker-wb-card{min-width:0}\n.saker-kb .saker-wb-cell-main,.saker-kb .saker-wb-cell-sub{overflow-wrap:anywhere}\n@container (max-width:760px){\n  .saker-kb-preview{padding:12px}\n  .saker-kb-import{align-items:stretch}\n}\n.saker-method-mode{border:1px solid var(--dsh-border,rgba(127,127,127,.3));border-radius:999px;background:transparent;color:inherit;padding:4px 8px;cursor:pointer;font:inherit}\n.saker-method-mode.is-active{border-color:var(--saker-accent);background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:600}\n.saker-method-legacy,.saker-method-grid,.saker-method-mine{display:flex;flex-direction:column;gap:8px;margin:8px 0}\n.saker-method-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}\n.saker-method-card{background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%));border-color:var(--dsh-border,rgba(127,127,127,.22));min-height:150px}\n.saker-method-card.is-selected{border-color:var(--saker-accent)}\n.saker-method-card-head{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%}\n.saker-method-card-head strong,.saker-method-row strong{min-width:0;overflow-wrap:anywhere}\n.saker-method-card-head>span{flex:none}\n.saker-method-actions{display:flex;flex-wrap:wrap;gap:4px;margin-top:auto;padding-top:8px}\n.saker-method-actions button,.saker-method-legacy button{border:1px solid var(--dsh-border,rgba(127,127,127,.3));border-radius:6px;background:transparent;color:inherit;padding:5px 8px;cursor:pointer;font:inherit}\n.saker-method-actions button.is-primary{border-color:var(--saker-accent);background:var(--saker-accent);color:var(--saker-accent-fg,white)}\n.saker-method-mine h3,.saker-method-editor-head strong{margin:0}\n.saker-wb-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}\n.saker-wb-fields .saker-field{margin:8px 0;min-width:0}\n@media (max-width:700px){.saker-wb-fields{grid-template-columns:minmax(0,1fr)}}\n.saker-method-row{width:100%;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.16));flex-direction:row;justify-content:space-between;align-items:center}\n.saker-method-row>div{display:flex;flex-direction:column;gap:0}\n@media (max-width:900px){.saker-methods-layout{grid-template-columns:1fr}.saker-methods-list,.saker-method-detail{max-height:none}.saker-method-detail{order:-1}.saker-method-editor-actions{top:0}}\n@container (max-width:860px){.saker-wb-workgrid.has-detail{grid-template-columns:1fr}.saker-wb-workgrid.has-detail .saker-wb-listpane{display:none}.saker-wb-detailpane{position:static}.saker-wb-inspector{max-height:calc(100dvh - 286px)}}\n@container (max-width:860px){.saker-wb-detailback{display:inline-flex}}\n@container (max-width:700px){.saker-wb-dash-next,.saker-wb-taskgrid{grid-template-columns:1fr}.saker-wb-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@container (max-width:820px){\n  .saker-traffic-table .saker-http-time-col{display:none}\n  .saker-traffic-table{table-layout:auto}\n  .saker-http-subtime{display:inline}\n}\n.saker-roles-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,38%);gap:12px;align-items:start}\n.saker-roles-detailpane{position:sticky;top:0;min-width:0}\n@container (max-width:700px){.saker-roles-layout{grid-template-columns:1fr}.saker-roles-detailpane{position:static;order:-1}}\n@media(max-width:640px){.saker-wb-v2 .saker-wb-context{padding:0 8px}.saker-wb-crumb span{white-space:nowrap}.saker-wb-v2 .saker-wb-table .saker-col-secondary{display:none}.saker-wb-v2 .saker-wb-table td,.saker-wb-v2 .saker-wb-table th{padding-inline:8px}.saker-wb-inspector-head{flex-wrap:wrap}.saker-wb-actionrow{grid-template-columns:1fr}.saker-wb-actionrow .saker-wb-btn{justify-self:start}.saker-wb-metadl{grid-template-columns:1fr}.saker-wb-metadl dt{font-weight:650;margin-top:4px}}\n\n/* 2026-11-30 usability pass: keep the Saker chrome out of the content's way.\n   The host already owns a 280px navigation rail, so a second 248px rail at a\n   ~1000px workbench left only ~750px for real work. Between 900 and 1450px the\n   Saker navigation becomes a compact top strip; narrower layouts fall back to\n   the existing native select. */\n.saker-wb-v2{\n  --saker-ui-size:var(--dsh-content-font-size,14px);\n  --saker-label-size:var(--dsh-content-font-size-secondary,calc(var(--saker-ui-size) * .93));\n  --saker-surface-muted:color-mix(in srgb,var(--dsh-bg-primary,Canvas) 97%,var(--dsh-text-primary,CanvasText) 3%);\n  --saker-surface-raised:var(--dsh-bg-primary,Canvas);\n  --saker-border-subtle:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 13%,transparent);\n  --saker-graph-edge:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 48%,var(--dsh-bg-primary,Canvas));\n  --saker-muted:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 73%,var(--dsh-bg-primary,Canvas));\n  flex-direction:column;background:var(--dsh-bg-primary,Canvas);font-size:var(--saker-ui-size)\n}\n.saker-wb-v2 .saker-wb-nav{\n  width:220px;flex-basis:220px;padding:8px;gap:8px;\n  background:var(--dsh-bg-secondary,var(--saker-surface-muted));\n  border-right-color:var(--saker-border-subtle)\n}\n.saker-wb-v2 .saker-wb-brand{min-height:42px;padding:8px 12px;border-radius:10px;background:var(--saker-surface-raised);border:1px solid var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-navgroup{gap:4px}\n.saker-wb-v2 .saker-wb-navbtn{height:34px;border-radius:6px;color:var(--dsh-text-primary,CanvasText)}\n.saker-wb-v2 .saker-wb-navbtn svg{color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 6%,transparent)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:color-mix(in srgb,var(--saker-accent) 9%,var(--dsh-bg-primary,Canvas));\n  color:var(--dsh-text-primary,CanvasText);font-weight:650;\n  box-shadow:inset 3px 0 0 var(--saker-accent)\n}\n.saker-wb-v2 .saker-wb-navbtn.active svg{color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-navfoot{border-top-color:var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-main{container-type:inline-size;background:var(--dsh-bg-primary,Canvas)}\n.saker-wb-v2 .saker-wb-context{height:44px;min-height:44px;background:var(--saker-surface-raised);border-bottom-color:var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-scroll{\n  background:color-mix(in srgb,var(--saker-surface-raised) 98%,var(--dsh-text-primary,CanvasText) 2%)\n}\n.saker-wb-v2 .saker-wb-page{padding:16px 24px}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-wb-page .saker-wb-intro.saker-wb-intro-brand .saker-wb-eyebrow{display:none}\n.saker-wb-v2 .saker-wb-intro{gap:12px;margin-bottom:12px;align-items:center}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.714);letter-spacing:-.01em}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title,.saker-wb-v2 .saker-wb-task-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.571);line-height:1.5}\n.saker-wb-v2 .saker-wb-page-sub{max-width:76ch;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-btn{background:var(--saker-surface-raised);border-color:var(--saker-border-subtle);font-size:var(--saker-ui-size);font-weight:520}\n.saker-wb-v2 .saker-wb-btn.subtle{background:transparent;border-color:transparent;color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-btn:hover{background:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 6%,var(--dsh-bg-primary,Canvas))}\n.saker-wb-v2 .saker-wb-btn.primary{background:var(--saker-accent);border-color:var(--saker-accent);color:var(--saker-accent-text)}\n.saker-wb-v2 .saker-wb-tabbar{border-bottom-color:var(--saker-border-subtle);margin-bottom:12px}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab{border-radius:6px;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab.active{\n  background:color-mix(in srgb,var(--saker-accent) 7%,var(--dsh-bg-primary,Canvas));\n  color:var(--dsh-text-primary,CanvasText);box-shadow:inset 0 -2px 0 var(--saker-accent)\n}\n.saker-wb-v2 .saker-wb-toolbar{gap:12px;padding:0 0 12px}\n.saker-wb-v2 .saker-wb-search,.saker-wb-v2 .saker-wb-toolbar select{\n  background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)\n}\n.saker-wb-v2 .saker-wb-empty,.saker-wb-v2 .saker-wb-band,.saker-wb-v2 .saker-wb-card{\n  background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)\n}\n.saker-methods-page{gap:12px}\n.saker-wb-v2 .saker-wb-scroll>.saker-methods-page{width:100%;max-width:1480px;margin:0 auto;padding:16px 24px;min-height:100%}\n.saker-methods-tools{display:grid;grid-template-columns:max-content minmax(260px,1fr);gap:12px;align-items:center;min-width:0}\n.saker-methods-tools>.saker-wb-toolbar{padding:0;margin:0;min-width:0}\n.saker-methods-tools .saker-wb-search{max-width:none;height:34px}\n.saker-methods-modebar{\n  min-height:34px;padding:8px 12px;border-radius:8px;background:var(--saker-surface-raised);\n  border-color:var(--saker-border-subtle);white-space:nowrap\n}\n.saker-methods-layout{grid-template-columns:minmax(240px,300px) minmax(0,1fr);gap:16px;align-items:start}\n.saker-methods-list,.saker-method-detail{\n  padding:12px;border-radius:10px;border-color:var(--saker-border-subtle);background:var(--saker-surface-raised);\n  box-shadow:0 1px 2px rgba(0,0,0,.035)\n}\n.saker-methods-list{max-height:clamp(420px,calc(100dvh - 330px),640px);gap:12px}\n.saker-method-detail{max-height:clamp(420px,calc(100dvh - 330px),640px)}\n.saker-methods-list .saker-method-card{min-height:0;padding:12px;border-radius:9px;background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)}\n.saker-methods-list .saker-method-card p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.5}\n.saker-methods-list .saker-method-card small{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}\n.saker-method-card.selected,.saker-method-card.is-selected,.saker-method-row.selected{\n  border-color:color-mix(in srgb,var(--saker-accent) 42%,var(--saker-border-subtle));\n  background:color-mix(in srgb,var(--saker-accent) 6%,var(--saker-surface-raised));\n  box-shadow:inset 3px 0 0 var(--saker-accent)\n}\n.saker-method-detail h2{font-size:calc(var(--dsh-content-font-size,1em) * 1.15);line-height:1.5}\n.saker-method-detail h3{margin-top:16px;color:var(--saker-muted);font-weight:650}\n.saker-method-detail p{line-height:1.5;color:var(--dsh-text-primary,CanvasText)}\n.saker-method-detail>.saker-wb-eyebrow{color:var(--saker-muted);font-weight:600}\n@container (width >= 900px){\n  .saker-wb-v2 .saker-wb-nav{\n    width:100%;height:54px;flex:0 0 54px;flex-direction:row;align-items:center;gap:12px;\n    padding:8px 12px;border-right:0;border-bottom:1px solid var(--saker-border-subtle);overflow-x:auto;overflow-y:hidden;\n    background:var(--saker-surface-raised)\n  }\n  .saker-wb-v2 .saker-wb-brand{min-height:36px;padding:0 12px 0 0;border:0;border-right:1px solid var(--saker-border-subtle);border-radius:0;background:transparent;flex:0 0 auto}\n  .saker-wb-v2 .saker-wb-navtoggle{display:none}\n  .saker-wb-v2 .saker-wb-navgroup{flex:0 0 auto;flex-direction:row;gap:4px}\n  .saker-wb-v2 .saker-wb-group,.saker-wb-v2 .saker-wb-navfoot{display:none}\n  .saker-wb-v2 .saker-wb-navbtn{width:auto;height:36px;padding:0 12px;white-space:nowrap}\n  .saker-wb-v2 .saker-wb-navbtn.active{box-shadow:none;color:var(--saker-accent)}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-nav{width:100%;height:54px;flex-basis:54px;padding:8px 12px}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-brand-name,.saker-wb-v2.is-nav-collapsed .saker-wb-navlabel{display:inline}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-navbtn{justify-content:flex-start;padding:0 12px}\n  .saker-wb-v2 .saker-wb-context.is-top-level,.saker-wb-v2 .saker-wb-mobile-nav{display:none}\n}\n@container (max-width:880px){\n  .saker-methods-layout{grid-template-columns:minmax(0,1fr)}\n  .saker-methods-list,.saker-method-detail{max-height:none}\n  .saker-method-detail{order:-1}\n}\n@container (max-width:640px){\n  .saker-methods-tools{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-wb-page{padding:12px}\n  .saker-wb-v2 .saker-wb-scroll>.saker-methods-page{padding:12px}\n  .saker-wb-v2 .saker-wb-intro{align-items:flex-start;flex-direction:column}\n  .saker-wb-v2 .saker-wb-intro-actions{width:100%;justify-content:flex-start}\n  .saker-methods-list .saker-method-card p{display:none}\n}\n\n/* 2026-12-01 workbench structure pass: shared card body geometry and the\n   four-part target overview. Keep the host-owned navigation and type scale. */\n.saker-wb-v2{--saker-card-pad:18px}\n.saker-wb-with-gap{display:grid;gap:12px;min-width:0}\n.saker-wb-cardbody{padding:var(--saker-card-pad);min-width:0}\n.saker-wb-v2 .saker-wb-bandhead{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-bandfoot{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-actions{padding:0 var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-toolbar{padding:0 var(--saker-card-pad) 12px;margin:0}\n.saker-wb-v2 .saker-wb-band>.saker-wb-metadl{padding:var(--saker-card-pad);margin:0}\n.saker-wb-v2 .saker-wb-band>.saker-wb-empty,\n.saker-wb-v2 .saker-wb-band>.saker-wb-notice,\n.saker-wb-v2 .saker-wb-band>.saker-wb-callout{margin:var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-filelist{padding:var(--saker-card-pad)}\n.saker-wb-cardbody>.saker-wb-toolbar{padding:0;margin:0 0 12px}\n.saker-wb-cardbody>.saker-wb-metadl{margin:0}\n.saker-wb-cardbody>.saker-wb-notice,\n.saker-wb-cardbody>.saker-wb-callout{margin:0 0 12px}\n.saker-wb-cardbody>.saker-wb-empty{margin:0}\n.saker-wb-cards{gap:12px}\n.saker-wb-v2 .saker-wb-inspector-head{padding:12px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-inspector-body{padding:var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-inspect-tabs{padding:8px var(--saker-card-pad) 0}\n.saker-wb-v2 .saker-wb-inspector-foot{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-methods-list,.saker-wb-v2 .saker-method-detail{padding:var(--saker-card-pad)}\n.saker-wb-longvalue{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}\n.saker-wb-original{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}\n.saker-wb-logrow{min-width:0;padding:12px;border:1px solid var(--saker-border-subtle);border-radius:8px;background:var(--saker-surface-raised)}\n.saker-wb-logrow .saker-wb-cell-sub{overflow-wrap:anywhere;white-space:normal}\n.saker-wb-home-overview{display:grid;gap:16px;min-width:0}\n.saker-overview-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\n.saker-overview-metric{display:grid;gap:4px;min-width:0;min-height:98px;padding:12px 16px;border:1px solid var(--saker-border-subtle);\n  border-radius:11px;background:var(--saker-surface-raised);color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-overview-metric:hover{background:color-mix(in srgb,var(--saker-accent) 4%,var(--saker-surface-raised));border-color:var(--saker-accent-soft)}\n.saker-overview-label{display:flex;align-items:center;gap:8px;min-width:0;font-weight:580}\n.saker-overview-label svg{flex:none;color:var(--saker-muted)}\n.saker-overview-metric[data-saker-metric=\"running\"] .saker-overview-label svg{color:var(--saker-accent)}\n.saker-overview-metric[data-saker-metric=\"review\"] .saker-overview-label svg,\n.saker-overview-metric[data-saker-metric=\"attention\"] .saker-overview-label svg{color:var(--saker-warn)}\n.saker-overview-metric[data-saker-metric=\"verified\"] .saker-overview-label svg{color:var(--saker-ok)}\n.saker-overview-metric[data-saker-metric=\"assets\"] .saker-overview-label svg,\n.saker-overview-metric[data-saker-metric=\"http\"] .saker-overview-label svg{color:var(--saker-accent)}\n.saker-overview-metric strong{font-size:1.65em;line-height:1.5;font-variant-numeric:tabular-nums;font-weight:660}\n.saker-overview-secondary{grid-template-columns:minmax(0,3fr) minmax(260px,2fr);align-items:start}\n.saker-overview-columns{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(250px,1fr);gap:12px;align-items:start}\n.saker-overview-panel{min-width:0;overflow:hidden}\n.saker-overview-panel .saker-wb-bandhead{min-height:46px;padding-block:8px}\n.saker-severity-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}\n.saker-severity-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0;\n  padding:8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);\n  color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-severity-item:hover{border-color:var(--saker-accent-soft);background:var(--saker-surface-muted)}\n.saker-severity-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-severity-item strong{font-variant-numeric:tabular-nums}\n.saker-severity-dot{width:8px;height:8px;border-radius:50%;background:var(--saker-muted)}\n.saker-severity-item[data-severity=\"critical\"] .saker-severity-dot{background:var(--saker-bad)}\n.saker-severity-item[data-severity=\"high\"] .saker-severity-dot{background:var(--saker-warn)}\n.saker-severity-item[data-severity=\"medium\"] .saker-severity-dot{background:#b98b24}\n.saker-severity-item[data-severity=\"low\"] .saker-severity-dot{background:var(--saker-ok)}\n.saker-token-summary{display:grid;gap:12px}\n.saker-token-total{display:grid;gap:4px}\n.saker-token-total>strong{font-size:1.5em;line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-token-four{display:flex;flex-wrap:wrap;gap:8px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-token-four .is-input{color:var(--saker-accent)}\n.saker-token-four .is-cache-read{color:var(--saker-ok)}\n.saker-token-four .is-cache-write{color:#8a6bb8}\n.saker-token-four .is-output{color:var(--saker-warn)}\n.saker-token-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:4px;min-height:72px}\n.saker-token-day{display:grid;grid-template-rows:40px auto auto;justify-items:center;gap:4px;min-width:0;padding:4px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-token-day:hover,.saker-token-day.active{background:var(--saker-accent-faint);border-color:var(--saker-accent-soft)}\n.saker-token-bar{display:block;align-self:end;width:min(24px,70%);min-height:3px;border-radius:4px 4px 0 0;background:var(--saker-accent)}\n.saker-token-day small,.saker-token-day span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size);font-variant-numeric:tabular-nums}\n.saker-wb-round-switch{display:flex;align-items:center;gap:8px;margin:8px 0 0;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-wb-round-switch select{min-width:180px;height:32px;padding:0 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);color:inherit;font:inherit}\n.saker-wb-v2 .saker-wb-task-table th{background:var(--saker-surface-muted);color:var(--saker-muted);font-weight:580}\n.saker-wb-v2 .saker-wb-task-table td{padding-block:8px;border-top-color:var(--saker-border-subtle)}\n.saker-wb-task-result .saker-wb-cell-main{font-variant-numeric:tabular-nums}\n.saker-overview-attention-list{display:grid;padding:0 12px}\n.saker-overview-attention-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;padding:8px 0;border:0;border-top:1px solid var(--saker-border-subtle);\n  background:transparent;color:inherit;min-width:0;font:inherit;text-align:left;cursor:pointer}\n.saker-overview-attention-row:first-child{border-top:0}\n.saker-overview-attention-row:hover .saker-overview-attention-text strong{color:var(--saker-accent)}\n.saker-overview-attention-icon{display:grid;place-items:center;width:26px;height:26px;border-radius:6px;color:var(--saker-warn);background:var(--saker-warn-bg)}\n.saker-overview-attention-text{min-width:0;display:grid;gap:4px}\n.saker-overview-attention-text strong{font-weight:620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-overview-reason{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;white-space:normal}\n.saker-wb-overview-empty{margin:0;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow{display:flex;align-items:center;gap:8px;letter-spacing:.12em;font-weight:650}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro.saker-wb-intro-brand .saker-wb-eyebrow{display:flex}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow::before{content:\"\";width:7px;height:7px;border-radius:50%;background:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-intro h1{font-size:calc(var(--dsh-content-font-size,14px) * 1.714);letter-spacing:-.02em;line-height:1.5}\n.saker-wb-v2 .saker-wb-intro .saker-wb-page-sub{max-width:760px;margin-top:4px;line-height:1.5}\n.saker-ov{display:grid;gap:16px;min-width:0}\n.saker-ov-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\n.saker-ov-metric{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start;min-width:0;\n  padding:12px 16px;border:1px solid var(--saker-border-subtle);border-left:4px solid var(--metric-color);\n  border-radius:12px;background:var(--saker-surface-raised);color:inherit;font:inherit;text-align:left;cursor:pointer;\n  box-shadow:0 1px 2px color-mix(in srgb,var(--dsh-text-primary,CanvasText) 4%,transparent)}\n.saker-ov-metric:hover{background:var(--saker-surface-muted);border-color:color-mix(in srgb,var(--metric-color) 36%,var(--saker-border-subtle))}\n.saker-ov-iconwell{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;flex:none;\n  color:var(--metric-color);background:color-mix(in srgb,var(--metric-color) 12%,var(--saker-surface-raised))}\n.saker-ov-metrictext{display:grid;gap:4px;min-width:0}\n.saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.93);line-height:1.5;font-weight:650;font-variant-numeric:tabular-nums}\n.saker-ov-meta{color:var(--saker-muted);font-size:var(--saker-label-size);line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-ov-charts{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:16px;align-items:stretch}\n.saker-ov-card,.saker-ov-findingscard,.saker-ov-priority{min-width:0;border:1px solid var(--saker-border-subtle);border-radius:12px;\n  background:var(--saker-surface-raised);overflow:hidden}\n.saker-ov-card{display:flex;flex-direction:column}\n.saker-ov-cardhead{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:8px 16px;\n  border-bottom:1px solid var(--saker-border-subtle)}\n.saker-ov-cardhead h2{display:flex;align-items:center;gap:8px;margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.14);line-height:1.5;font-weight:660}\n.saker-ov-titleicon{display:grid;place-items:center;width:28px;height:28px;border-radius:8px;color:var(--saker-accent);\n  background:var(--saker-accent-faint)}\n.saker-ov-chip{padding:4px 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-donutwrap{display:grid;grid-template-columns:minmax(150px,.9fr) minmax(0,1fr);gap:16px;align-items:center;padding:12px 16px 16px}\n.saker-ov-donutcard .saker-ov-donutwrap{flex:1}\n.saker-ov-donut{display:block;width:100%;max-width:188px;height:auto;margin-inline:auto}\n.saker-ov-donut-number{fill:var(--dsh-text-primary,CanvasText);font-size:calc(var(--dsh-content-font-size,14px) * 2.43);font-weight:700;letter-spacing:-.04em}\n.saker-ov-donut-caption{fill:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-legend{display:grid;gap:4px;min-width:0}\n.saker-ov-legendrow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;padding:4px 8px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-ov-legendrow:hover:not(:disabled){background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-ov-legendrow:disabled{opacity:.5;cursor:default}\n.saker-ov-legendrow strong{font-variant-numeric:tabular-nums}\n.saker-ov-severity{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-size:var(--saker-label-size)}\n.saker-ov-severity i{width:8px;height:8px;border-radius:2px;flex:none}\n.saker-ov-token{padding-bottom:12px}\n.saker-ov-token .saker-ov-cardhead{align-items:center}\n.saker-ov-token-total{display:flex;align-items:baseline;gap:4px;font-size:calc(var(--dsh-content-font-size,14px) * 1.29);font-weight:650;font-variant-numeric:tabular-nums}\n.saker-ov-token-total small{font-size:var(--saker-label-size);font-weight:520;color:var(--saker-muted)}\n.saker-ov-tokenplot{position:relative;display:grid;grid-template-columns:40px repeat(7,minmax(0,1fr));align-items:end;column-gap:4px;margin:12px 16px 0}\n.saker-ov-tokenplot::before{content:\"\";position:absolute;inset:0 0 20px 44px;pointer-events:none;\n  background:repeating-linear-gradient(to bottom,var(--saker-border-subtle) 0 1px,transparent 1px calc(100% / 3));border-bottom:1px solid var(--saker-border-subtle)}\n.saker-ov-tokenaxis{display:flex;height:80px;margin-bottom:24px;flex-direction:column;justify-content:space-between;\n  color:var(--saker-muted);font-size:calc(var(--saker-label-size) * .85);text-align:right;font-variant-numeric:tabular-nums}\n.saker-ov-tokenday{position:relative;display:grid;grid-template-rows:80px 20px;justify-items:center;min-width:0;padding:0 4px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-ov-tokenday:hover,.saker-ov-tokenday[aria-pressed=true]{background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-ov-tokenstack{display:flex;flex-direction:column-reverse;align-self:end;width:min(30px,66%);overflow:hidden;border-radius:3px 3px 0 0}\n.saker-ov-tokenstack i{display:block;width:100%;min-height:0}\n.saker-token-input{background:#4c7bef}\n.saker-token-read{background:#3f9b91}\n.saker-token-write{background:#a0cfc5}\n.saker-token-output{background:#8a68c4}\n.saker-ov-tokenlegend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 16px 0;padding-top:8px;\n  border-top:1px solid var(--saker-border-subtle)}\n.saker-ov-tokenlegend div{min-width:0}\n.saker-ov-tokenlegend span{display:flex;align-items:center;gap:4px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-tokenlegend i{width:7px;height:7px;border-radius:2px}\n.saker-ov-tokenlegend strong{display:block;font-size:var(--saker-ui-size);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-ov-tokennote{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;margin:4px 16px 0;\n  color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-textbtn{border:0;background:transparent;color:var(--saker-accent);font:inherit;font-weight:600;padding:4px 8px;border-radius:6px;cursor:pointer}\n.saker-ov-textbtn:hover{background:var(--saker-accent-faint)}\n.saker-ov-findings{display:grid;grid-template-columns:minmax(0,2.55fr) minmax(250px,1fr);gap:16px}\n.saker-ov-findingssingle{display:block;margin-top:16px}\n.saker-ov-viewswitch{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--saker-border-subtle);\n  border-radius:8px;background:var(--saker-surface-muted)}\n.saker-ov-viewswitch button{border:1px solid transparent;border-radius:6px;background:transparent;color:var(--saker-muted);font:inherit;\n  font-size:var(--saker-label-size);font-weight:600;padding:4px 10px;cursor:pointer}\n.saker-ov-viewswitch button.active{background:var(--saker-surface-raised);color:var(--saker-accent);\n  border:1px solid color-mix(in srgb,var(--saker-accent) 28%,var(--saker-border-subtle))}\n.saker-ov-tablewrap{overflow-x:auto}\n.saker-ov-table{width:100%;border-collapse:collapse;table-layout:fixed}\n.saker-ov-table th{padding:8px 12px;background:var(--saker-surface-muted);color:var(--saker-muted);font-size:var(--saker-label-size);font-weight:580;text-align:left}\n.saker-ov-table td{padding:8px 12px;border-top:1px solid var(--saker-border-subtle);vertical-align:middle;overflow-wrap:anywhere}\n.saker-ov-table tr:hover td{background:var(--saker-surface-muted)}\n.saker-ov-record{border:0;background:transparent;color:inherit;padding:0;text-align:left;font:inherit;cursor:pointer}\n.saker-ov-record:hover strong{color:var(--saker-accent);text-decoration:underline;text-underline-offset:3px}\n.saker-ov-record strong{font-weight:630}\n.saker-ov-status{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size);font-weight:580}\n.saker-ov-status::before{content:\"\";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}\n.saker-ov-status.verified{color:var(--saker-accent)}\n.saker-ov-status.pending::before{background:var(--saker-warn)}\n.saker-ov-status.fixed{color:var(--saker-ok)}\n.saker-ov-scope{display:flex;align-items:baseline;gap:4px;min-width:0}\n.saker-ov-scope>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-ov-scope small{flex:none;color:var(--saker-muted)}\n.saker-ov-ledgerbadge{flex:none;border:1px solid var(--saker-line);border-radius:999px;padding:1px 7px;\n  color:var(--saker-muted);font-size:calc(var(--dsh-content-font-size,14px) * .78);line-height:1.5;white-space:nowrap}\n.saker-ov-priority{padding:0 0 12px;background:linear-gradient(155deg,color-mix(in srgb,var(--saker-warn) 6%,var(--saker-surface-raised)),var(--saker-surface-raised) 70%)}\n.saker-ov-prioritylist{display:grid;gap:8px;padding:12px 16px 0}\n.saker-ov-priorityitem{position:relative;display:grid;gap:4px;width:100%;padding:8px 24px 8px 12px;text-align:left;\n  border:1px solid color-mix(in srgb,var(--saker-warn) 18%,var(--saker-border-subtle));border-radius:6px;background:var(--saker-surface-raised);\n  color:inherit;font:inherit;cursor:pointer}\n.saker-ov-priorityitem::after{content:\"↗\";position:absolute;right:8px;top:50%;transform:translateY(-50%);color:var(--saker-muted)}\n.saker-ov-priorityitem:hover{border-color:color-mix(in srgb,var(--saker-warn) 42%,var(--saker-border-subtle))}\n.saker-ov-priorityitem strong{font-size:var(--saker-label-size);font-weight:620;line-height:1.5;overflow-wrap:anywhere}\n.saker-ov-priorityitem>span{display:flex;align-items:center;gap:8px;min-width:0}\n.saker-ov-priorityitem small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-empty{margin:0;padding:16px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-task-asset-bar{justify-content:flex-end;margin-bottom:8px}\n.saker-coverage-counts{margin-bottom:12px}\n.saker-wb-v2 .saker-wb-original{background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-wb-graph-links summary{cursor:pointer;padding:8px 12px;color:var(--saker-muted)}\n.saker-wb-nav-refresh{margin-inline-start:auto;flex:none}\n.saker-wb-v2 .saker-wb-navbtn,.saker-wb-v2 .saker-wb-tab,.saker-wb-v2 .saker-wb-search{font-size:var(--saker-ui-size)}\n.saker-wb-v2 .saker-wb-sub,.saker-wb-v2 .saker-wb-cell-sub,.saker-wb-v2 .saker-wb-metadl,.saker-wb-v2 .saker-graph-legend{font-size:var(--saker-label-size)}\n.saker-wb-v2 .saker-wb-band,.saker-wb-v2 .saker-wb-inspector,.saker-wb-v2 .saker-graph{border-radius:10px}\n.saker-asset-browser{display:grid;grid-template-columns:minmax(175px,225px) minmax(0,1fr);gap:16px;align-items:start;container-type:inline-size}\n.saker-asset-directory,.saker-asset-canvas{min-width:0}\n.saker-asset-directory{border:1px solid var(--saker-border-subtle);border-radius:10px;padding:8px;max-height:72vh;overflow:auto;background:var(--saker-surface-raised)}\n.saker-asset-directory .saker-wb-toolbar{margin:0;padding:4px 4px 8px}\n.saker-asset-directory .saker-wb-search{min-width:0;width:100%}\n.saker-wb-v2 .saker-asset-directory .saker-wb-pager{padding:8px 4px 0;background:var(--saker-surface-raised)}\n.saker-asset-directory-head{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-asset-select{display:none;min-width:0;width:100%;height:34px;padding:0 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);color:inherit;font:inherit}\n.saker-asset-entry{display:grid;gap:4px;width:100%;min-width:0;text-align:left;padding:8px;border:1px solid transparent;border-radius:7px;\n  color:inherit;background:transparent;font:inherit;cursor:pointer}\n.saker-asset-entry:hover{background:var(--saker-surface-muted)}\n.saker-asset-entry[aria-pressed=true]{background:var(--saker-accent-faint);border-color:color-mix(in srgb,var(--saker-accent) 34%,transparent)}\n.saker-asset-entry strong,.saker-asset-entry span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\n.saker-asset-entry strong{font-weight:650}\n.saker-asset-entry small{color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-asset-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 12px;overflow-wrap:anywhere}\n.saker-asset-heading h2,.saker-asset-heading p{margin:0}\n.saker-asset-heading h2{font-size:1.18em;font-weight:650}\n.saker-asset-heading-actions{display:flex;align-items:center;gap:12px;flex:0 0 auto}\n.saker-asset-source-link{border:0;background:transparent;color:var(--saker-accent);font:inherit;font-size:var(--saker-label-size);font-weight:650;cursor:pointer;white-space:nowrap}\n.saker-asset-source-link:hover{color:var(--sk-accent-strong,var(--saker-accent));text-decoration:underline}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs{margin:0 0 12px;background:transparent;border:0;padding:0;border-bottom:1px solid var(--sk-line);border-radius:0;gap:18px}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab{height:34px;padding:0 2px;border:0;border-radius:0;background:transparent;\n  border-bottom:2px solid transparent;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:600}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab:hover{background:transparent;color:var(--sk-ink)}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab.active{background:transparent;border-bottom-color:var(--sk-accent);color:var(--sk-accent)}\n.saker-asset-recordlink{border:0;background:transparent;padding:0;color:var(--sk-accent);font:inherit;font-weight:610;text-align:left;cursor:pointer}\n.saker-asset-recordlink:hover{text-decoration:underline}\n.saker-asset-endpointwrap{margin-top:2px;border:1px solid var(--sk-line);border-radius:10px;overflow:hidden}\n.saker-asset-endpointtable th{background:color-mix(in srgb,var(--sk-subtle) 72%,var(--sk-surface))}\n@container (width < 820px){\n  .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n  .saker-asset-directory{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:8px;max-height:none}\n  .saker-asset-directory .saker-wb-toolbar{padding:0}\n  .saker-asset-directory .saker-wb-toolbar>.saker-wb-sub:empty,.saker-asset-directory .saker-wb-toolbar>.saker-wb-spacer{display:none}\n  .saker-asset-directory .saker-wb-pager{grid-column:1/-1}\n  .saker-asset-directory-head,.saker-asset-entry{display:none}\n  .saker-asset-select{display:block}\n}\n.saker-wb-workgrid.has-detail .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n@container (max-width:840px){\n  .saker-overview-columns{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-secondary{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-overview-metrics.saker-overview-secondary{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-metric{min-height:80px;padding:8px 12px}\n  .saker-overview-metric strong{font-size:1.4em}\n  .saker-severity-strip{grid-template-columns:repeat(3,minmax(0,1fr))}\n}\n@container (max-width:900px){\n  .saker-ov-charts{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-ov-metric{padding:8px 12px;gap:8px;border-left-width:3px}\n  .saker-ov-iconwell{width:36px;height:36px;border-radius:8px}\n  .saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.71)}\n  .saker-wb-v2 .saker-wb-intro h1{font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-wb-task-head{position:static;flex-direction:column;gap:8px;padding:8px 0}\n  .saker-wb-v2 .saker-wb-task-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n    margin-top:4px;font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-wb-task-actions{max-width:100%;flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;padding-bottom:4px}\n  .saker-wb-v2 .saker-wb-round-switch{margin-top:4px}\n}\n@container (max-width:640px){\n  .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-donutwrap{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-tokenplot{grid-template-columns:32px repeat(7,minmax(0,1fr));column-gap:4px}\n  .saker-ov-tokenplot::before{left:36px}\n  .saker-ov-tokenlegend{grid-template-columns:repeat(2,minmax(0,1fr))}\n}\n@container (max-width:760px){.saker-wb-page,.saker-methods-page{--saker-card-pad:14px}}\n@container (max-width:640px){\n  .saker-wb-metadl{grid-template-columns:minmax(0,1fr);gap:4px}\n  .saker-wb-metadl dd+dt{margin-top:8px}\n}\n\n/* 2026-12-03 design pass: follow workbench-design-20261202/SAKER-WORKBENCH.html.\n   The sample uses a calm paper surface, a 60px masthead, 30px page titles,\n   white 12px-radius sections and 8px/14px table cells. Keep host navigation\n   untouched; every rule below is scoped to the Saker workbench. */\n.saker-wb{\n  --sk-paper:#f6f7f8;--sk-surface:#fff;--sk-subtle:#f7f8fa;--sk-hover:#f0f2f5;\n  --sk-ink:#1f2632;--sk-muted:#566171;--sk-line:#e0e3e8;--sk-line-strong:#c6cdd8;\n  --sk-accent:#334f8e;--sk-accent-ink:#fff;--sk-accent-soft:#edf1f9;\n  --sk-navy:#142344;--sk-orange:#f48e48;--sk-blue:#4c7bef;--sk-yellow:#f5c751;\n  --sk-red:#be554d;--sk-attention:#fff3e7;\n  --saker-accent:var(--sk-accent);--saker-accent-soft:var(--sk-accent-soft);\n  --saker-accent-text:var(--sk-accent-ink);\n  --saker-surface-raised:var(--sk-surface);--saker-surface-muted:var(--sk-subtle);\n  --saker-border-subtle:var(--sk-line);--saker-muted:var(--sk-muted);\n  --saker-card-pad:17px;\n  background:var(--sk-paper);color:var(--sk-ink);\n}\nhtml[data-ds-theme-source=\"dark\"] .saker-wb{\n  --sk-paper:#15171d;--sk-surface:#1d2028;--sk-subtle:#222631;--sk-hover:#282e3d;\n  --sk-ink:#edf0f6;--sk-muted:#aab5ca;--sk-line:#343b4b;--sk-line-strong:#515d74;\n  --sk-accent:#a7bdf8;--sk-accent-ink:#172345;--sk-accent-soft:#293751;\n  --sk-navy:#172848;--sk-orange:#ff9c53;--sk-blue:#85a8f8;--sk-yellow:#efc658;\n  --sk-red:#e08a83;--sk-attention:#412f28;\n}\n\n/* Masthead ---------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-nav{\n  width:100%;height:60px;flex:0 0 60px;flex-direction:row;align-items:center;\n  gap:16px;padding:0 24px;border:0;border-bottom:1px solid var(--sk-line);\n  background:var(--sk-surface);overflow:visible\n}\n.saker-wb-v2 .saker-wb-brand{\n  min-height:0;padding:0;border:0;border-radius:0;background:transparent;\n  gap:8px;flex:0 0 auto;align-items:center\n}\n.saker-wb-v2 .saker-wb-brand>svg{\n  width:29px;height:29px;padding:4px;border-radius:8px;\n  background:var(--sk-navy);color:#fff\n}\n.saker-wb-v2 .saker-wb-brand-name{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.286);font-weight:680;letter-spacing:-.045em;line-height:20px\n}\n.saker-wb-brandcopy{display:grid}\n.saker-wb-brand-sub{\n  color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size,14px) * .571);font-weight:600;letter-spacing:.08em;\n  text-transform:uppercase;margin-top:4px\n}\n.saker-wb-v2 .saker-wb-navgroup{\n  flex:0 0 auto;flex-direction:row;gap:4px;align-items:center\n}\n.saker-wb-v2 .saker-wb-group,.saker-wb-v2 .saker-wb-navfoot{display:none}\n.saker-wb-v2 .saker-wb-navbtn{\n  width:auto;height:35px;padding:6px 10px;gap:8px;border-radius:6px;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size,14px);font-weight:560;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-navbtn svg{color:currentColor;flex:0 0 16px;width:16px;height:16px}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:650;\n  box-shadow:none\n}\n.saker-wb-navtools{display:flex;align-items:center;gap:16px;margin-left:auto;flex:0 0 auto}\n.saker-wb-navstatus{display:inline-flex;align-items:center;gap:8px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-navstatus::before{content:\"\";width:6px;height:6px;border-radius:50%;background:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-nav-refresh{height:34px;padding:0 8px;border:0;background:transparent;color:var(--sk-accent);font-weight:600}\n.saker-wb-v2 .saker-wb-nav-refresh:hover{background:var(--sk-hover)}\n\n/* Shell ------------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-main{background:var(--sk-paper)}\n.saker-wb-v2 .saker-wb-scroll{background:var(--sk-paper)}\n.saker-wb-v2 .saker-wb-page{\n  width:100%;max-width:1440px;margin:0 auto;padding:24px\n}\n.saker-wb-v2 .saker-wb-context{\n  height:44px;min-height:44px;background:var(--sk-surface);\n  border-bottom:1px solid var(--sk-line)\n}\n.saker-wb-v2 .saker-wb-intro{\n  display:flex;align-items:flex-end;justify-content:space-between;gap:12px;\n  margin-bottom:16px;padding:0\n}\n.saker-wb-v2 .saker-wb-intro>div:first-child{min-width:0}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow{\n  display:flex;align-items:center;gap:8px;color:var(--sk-muted);\n  font-size:calc(var(--dsh-content-font-size,14px) * .786);font-weight:650;letter-spacing:.16em;text-transform:uppercase\n}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow::before{\n  content:\"\";width:7px;height:7px;border-radius:50%;background:var(--sk-accent)\n}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.714);line-height:1.5;font-weight:660;letter-spacing:-.024em;\n  margin:8px 0 0;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-wb-page-sub{\n  max-width:80ch;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-intro-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto}\n\n/* Sections ---------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-band{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  padding:0;margin:0;box-shadow:none\n}\n.saker-wb-v2 .saker-wb-bandhead{\n  min-height:48px;padding:8px 16px;display:flex;align-items:center;\n  justify-content:space-between;gap:8px;flex-wrap:wrap;\n  border-bottom:1px solid var(--sk-line)\n}\n.saker-wb-v2 .saker-wb-bandhead h2{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.143);font-weight:660;letter-spacing:-.012em;line-height:22px\n}\n.saker-wb-v2 .saker-wb-bandhead small{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:400}\n.saker-wb-v2 .saker-wb-cardbody{padding:16px}\n.saker-wb-v2 .saker-wb-bandfoot{\n  padding:8px 16px;border-top:1px solid var(--sk-line);color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-v2 .saker-wb-with-gap{gap:16px}\n.saker-wb-v2 .saker-wb-cards{gap:16px}\n\n/* Filter bar, tables, pagers --------------------------------------------- */\n.saker-wb-v2 .saker-wb-band>.saker-wb-toolbar{\n  padding:12px 16px;margin:0;border-bottom:1px solid var(--sk-line);gap:8px\n}\n.saker-wb-v2 .saker-wb-toolbar .saker-wb-search{\n  height:34px;min-width:0;max-width:420px;flex:1 1 340px;border-radius:6px;\n  border-color:var(--sk-line-strong);background:var(--sk-surface);padding:0 12px\n}\n.saker-wb-v2 .saker-wb-toolbar select{\n  height:34px;border-radius:6px;border-color:var(--sk-line-strong);\n  background:var(--sk-surface);padding:0 10px;max-width:132px\n}\n.saker-wb-v2 .saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-v2 .saker-wb-table{\n  width:100%;border-collapse:collapse;table-layout:fixed\n}\n.saker-wb-v2 .saker-wb-table th{\n  padding:8px 14px;background:var(--sk-subtle);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560;border:0;text-align:left;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-table td{\n  padding:8px 16px;border-top:1px solid var(--sk-line);border-bottom:0;\n  vertical-align:middle;white-space:normal;overflow-wrap:anywhere;\n  font-size:var(--dsh-content-font-size,14px);line-height:21px;height:auto\n}\n.saker-wb-v2 .saker-wb-table tbody tr{height:auto}\n.saker-wb-v2 .saker-wb-table tbody tr:hover td{background:var(--sk-hover)}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:var(--sk-accent-soft)}\n.saker-wb-v2 .saker-wb-cell-main{\n  max-width:none;font-weight:620;font-size:var(--dsh-content-font-size,14px);line-height:20px;\n  white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-wb-v2 .saker-wb-cell-sub{\n  max-width:none;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:20px;\n  white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-wb-v2 .saker-wb-cell-sub.saker-wb-clamp-2,\n.saker-wb-v2 .saker-wb-cell-main.saker-wb-clamp-2{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal\n}\n.saker-wb-v2 .saker-wb-pager{\n  padding:8px 12px;border-top:1px solid var(--sk-line);\n  justify-content:space-between;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-muted)\n}\n.saker-wb-v2 .saker-wb-table+.saker-wb-pager{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-empty{\n  border:0;background:transparent;color:var(--sk-muted);\n  padding:24px 16px;font-size:var(--dsh-content-font-size,14px);line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-error{\n  margin:12px 16px;border-radius:6px;padding:12px\n}\n\n/* Buttons, tabs, fields, badges ------------------------------------------ */\n.saker-wb-v2 .saker-wb-btn{\n  height:34px;padding:0 10px;border:1px solid var(--sk-line-strong);\n  border-radius:6px;background:var(--sk-surface);color:var(--sk-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:560;gap:4px\n}\n.saker-wb-v2 .saker-wb-btn:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-wb-btn.primary{\n  background:var(--sk-accent);border-color:var(--sk-accent);color:var(--sk-accent-ink)\n}\n.saker-wb-v2 .saker-wb-btn.primary:hover{\n  background:color-mix(in srgb,var(--sk-accent),var(--sk-paper) 13%)\n}\n.saker-wb-v2 .saker-wb-btn.subtle{border-color:transparent;background:transparent;color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-btn.danger{color:var(--sk-red);border-color:var(--sk-line-strong);background:var(--sk-surface)}\n.saker-wb-v2 .saker-wb-tabbar{\n  display:flex;gap:12px;border-bottom:1px solid var(--sk-line);\n  margin-bottom:16px;overflow-x:auto\n}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab{\n  height:auto;padding:7px 3px 9px;border:0;border-bottom:2px solid transparent;\n  border-radius:6px;background:transparent;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size,14px);font-weight:500;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab:hover{background:transparent;color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab.active{\n  background:transparent;color:var(--sk-ink);font-weight:640;\n  border-bottom-color:var(--sk-accent);box-shadow:none\n}\n.saker-wb-v2 .saker-wb-chip{\n  display:inline-flex;align-items:center;height:auto;min-height:0;\n  padding:2px 7px;border:1px solid var(--sk-line);border-radius:6px;\n  background:var(--sk-subtle);color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:560\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip{\n  padding:0;border:0;background:transparent;gap:4px;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip::before{\n  content:\"\";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.ok{color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn{color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn::before{background:var(--sk-orange)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.bad{color:var(--sk-red)}\n.saker-sev{display:inline-flex;align-items:center;gap:8px;font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap;color:var(--sk-ink)}\n.saker-sev::before{content:\"\";width:8px;height:8px;border-radius:2px;background:#a0b2cc;flex:none}\n.saker-sev.sev-critical::before{background:#c96045}\n.saker-sev.sev-high::before{background:var(--sk-orange)}\n.saker-sev.sev-medium::before{background:var(--sk-blue)}\n.saker-sev.sev-low::before{background:#93addf}\n.saker-wb-v2 .saker-wb-scope{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-scope select{height:34px;border-radius:6px;border-color:var(--sk-line-strong);background:var(--sk-surface)}\n.saker-wb-v2 .saker-wb-scope{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap}\n.saker-wb-v2 .saker-wb-scope select{max-width:178px}\n.saker-wb-v2 .saker-wb-scope>span{display:none}\n.saker-wb-v2 .saker-wb-toolbar>.saker-wb-row{flex-wrap:nowrap;gap:8px;min-width:0}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-toolbar>.saker-wb-row{flex-wrap:wrap}\n}\n.saker-wb-linkbtn{\n  border:0;background:transparent;padding:0;color:var(--sk-accent);\n  font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:600;cursor:pointer;text-align:left;white-space:nowrap\n}\n.saker-wb-linkbtn:hover{text-decoration:underline;text-underline-offset:3px}\n.saker-wb-v2 .saker-wb-mocknote{\n  padding:8px 16px;border-top:1px solid var(--sk-line);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px);grid-column:auto\n}\n.saker-wb-v2 .saker-wb-band>.saker-wb-notice{margin:12px 16px}\n.saker-diag-metrics{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  overflow:hidden\n}\n.saker-diag-metric{display:grid;gap:4px;padding:12px 16px;border-left:1px solid var(--sk-line)}\n.saker-diag-metric:first-child{border-left:0}\n.saker-diag-metric span{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-diag-metric strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.429);font-weight:630;line-height:28px;overflow-wrap:anywhere}\n.saker-wb-logtable{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-logrow{\n  display:grid;grid-template-columns:96px 120px minmax(0,1fr);gap:16px;\n  border:0;border-bottom:1px solid var(--sk-line);border-radius:0;\n  padding:8px 16px;background:transparent;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-ink)\n}\n.saker-wb-v2 .saker-wb-logrow:last-child{border-bottom:0}\n.saker-wb-logtime{color:var(--sk-muted);font-variant-numeric:tabular-nums;white-space:nowrap}\n.saker-wb-logkind{color:var(--sk-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-logtext{min-width:0;overflow-wrap:anywhere;line-height:1.5;}\n.saker-wb-v2 .saker-asset-band{overflow:hidden}\n.saker-wb-v2 .saker-asset-band .saker-asset-browser{\n  display:grid;grid-template-columns:minmax(198px,228px) minmax(0,1fr);\n  gap:0;align-items:stretch;min-height:478px\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory{\n  border:0;border-right:1px solid var(--sk-line);border-radius:0;padding:12px;\n  max-height:none;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-toolbar{\n  padding:0 0 8px;margin:0;border:0;display:block\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-search{\n  width:100%;max-width:none;height:34px\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-spacer,\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-toolbar>.saker-wb-sub{display:none}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory-head{padding:8px;color:var(--sk-ink)}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry{border:1px solid transparent;border-radius:6px;padding:8px}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry[aria-pressed=true]{\n  background:var(--sk-hover);border-color:transparent;box-shadow:inset 2px 0 var(--sk-accent)\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-canvas{padding:16px;min-width:0}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-heading h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.357)}\n.saker-wb-v2 .saker-asset-canvas .saker-graph-frame,\n.saker-wb-v2 .saker-asset-canvas .saker-wb-graph{\n  border-color:var(--sk-line);border-radius:9px;background:var(--sk-subtle)\n}\n@container (max-width:820px){\n  .saker-wb-v2 .saker-asset-band .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory{border-right:0;border-bottom:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory{display:block;max-height:260px;overflow:auto}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory-head{display:flex}\n  .saker-wb-v2 .saker-asset-band .saker-asset-entry{display:grid}\n  .saker-wb-v2 .saker-asset-band .saker-asset-select{display:none}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-logrow{grid-template-columns:1fr;gap:4px}\n  .saker-diag-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-diag-metric{border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-diag-metric:first-child{border-top:0}\n}\n\n/* Details and inspector --------------------------------------------------- */\n.saker-wb-v2 .saker-wb-inspector{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-inspector-head{padding:12px 16px;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-inspector-body{padding:16px}\n.saker-wb-v2 .saker-wb-inspect-tabs{padding:8px 16px 0;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-inspector-foot{padding:8px 16px;border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-metadl{\n  display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);\n  gap:8px 16px;margin:0;padding:0;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-wb-v2 .saker-wb-metadl dt{color:var(--sk-muted);font-weight:400}\n.saker-wb-v2 .saker-wb-metadl dd{margin:0;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-longvalue{overflow-wrap:anywhere;word-break:break-word;user-select:text}\n\n/* Overview metric band: one card, four columns (sample 01-OVERVIEW). */\n.saker-wb-v2 .saker-ov{gap:16px}\n.saker-wb-v2 .saker-ov-metrics{\n  grid-template-columns:repeat(4,minmax(0,1fr));gap:0;\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  overflow:hidden\n}\n.saker-wb-v2 .saker-ov-metric{\n  border:0;border-left:1px solid var(--sk-line);border-radius:0;\n  padding:12px;gap:8px;background:transparent;box-shadow:none;\n  align-items:flex-start\n}\n.saker-wb-v2 .saker-ov-metric:first-child{border-left:0}\n.saker-wb-v2 .saker-ov-metric:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-ov-iconwell{\n  width:28px;height:28px;border-radius:8px;\n  background:color-mix(in srgb,var(--metric-color,var(--sk-accent)) 12%,var(--sk-surface));\n  color:var(--metric-color,var(--sk-accent))\n}\n.saker-wb-v2 .saker-ov-metrictext strong{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.929);font-weight:630;line-height:32px\n}\n.saker-wb-v2 .saker-ov-meta{white-space:nowrap}\n.saker-wb-v2 .saker-ov-card,\n.saker-wb-v2 .saker-ov-findingscard,\n.saker-wb-v2 .saker-ov-priority{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  box-shadow:none\n}\n.saker-wb-v2 .saker-ov-cardhead{padding:12px 16px 0}\n.saker-wb-v2 .saker-ov-cardhead h2,.saker-wb-v2 .saker-ov-findingscard h2,.saker-wb-v2 .saker-ov-priority h2{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.143);font-weight:660\n}\n.saker-wb-v2 .saker-ov-findingscard>.saker-wb-table-wrap{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-ov-prioritylist{padding:0 16px}\n.saker-wb-v2 .saker-ov-priorityrow{\n  border:0;border-top:1px solid var(--sk-line);border-radius:0;\n  margin:0;padding:8px 0;background:transparent\n}\n.saker-wb-v2 .saker-ov-priorityrow:first-child{border-top:0}\n.saker-wb-v2 .saker-ov-table th{\n  padding:8px 16px;background:var(--sk-subtle);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560\n}\n.saker-wb-v2 .saker-ov-table td{\n  padding:8px 16px;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size,14px);line-height:20px\n}\n.saker-wb-v2 .saker-ov-table tr:hover td{background:var(--sk-hover)}\n.saker-wb-v2 .saker-ov-record{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}\n.saker-wb-v2 .saker-ov-record strong{font-weight:620}\n.saker-wb-v2 .saker-ov-status{font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580}\n.saker-wb-v2 .saker-ov-status.verified{color:var(--sk-accent)}\n.saker-wb-v2 .saker-ov-status.pending{color:var(--sk-ink)}\n.saker-wb-v2 .saker-ov-status.pending::before{background:var(--sk-yellow)}\n.saker-wb-v2 .saker-ov-severity{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-ov-priorityitem{\n  border:0;border-top:1px solid var(--sk-line);border-radius:6px;\n  padding:8px 16px 8px 0;background:transparent\n}\n.saker-wb-v2 .saker-ov-priorityitem:first-child{border-top:0}\n.saker-wb-v2 .saker-ov-priorityitem:hover{background:transparent}\n.saker-wb-v2 .saker-ov-priorityitem:hover strong{color:var(--sk-accent)}\n.saker-wb-v2 .saker-ov-priorityitem::after{right:0;color:var(--sk-muted)}\n\n/* Methods library: category rail + list + reading pane (sample 07-METHODS). */\n.saker-wb-v2 .saker-wb-scroll>.saker-methods-page,\n.saker-methods-page{\n  width:100%;max-width:1440px;margin:0 auto;padding:24px;gap:0\n}\n.saker-methods-page .saker-wb-tabbar{margin-bottom:16px}\n.saker-methods-modebar{\n  background:transparent;border:0;border-radius:6px;padding:0 0 8px;margin:0;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);min-height:0\n}\n.saker-methods-workspace{\n  display:grid;grid-template-columns:200px minmax(250px,320px) minmax(0,1fr);\n  gap:16px;align-items:start\n}\n.saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:200px minmax(0,1fr)}\n.saker-methods-content{min-width:0;display:flex;flex-direction:column;gap:12px}\n.saker-methods-content>div,.saker-methods-content>section{min-width:0}\n.saker-methods-nav{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  padding:8px;display:grid;gap:4px\n}\n.saker-methods-navtitle{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  padding:8px;color:var(--sk-ink);font-weight:620;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-methods-navtitle b,.saker-methods-navrow b{font-weight:560;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-methods-navrow{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  width:100%;border:0;background:transparent;border-radius:6px;\n  padding:8px;color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);\n  text-align:left;cursor:pointer\n}\n.saker-methods-navrow:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-methods-navrow.active{background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:610}\n.saker-methods-list{\n  display:flex;flex-direction:column;min-width:0;padding:0;\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  max-height:none\n}\n.saker-methods-listtools .saker-wb-toolbar{\n  display:grid;gap:8px;padding:12px;margin:0;border-bottom:1px solid var(--sk-line)\n}\n.saker-methods-listtools .saker-wb-search{width:100%;max-width:none;flex:1 1 auto;height:34px}\n.saker-methods-listtools .saker-wb-toolbar select{width:100%;max-width:none}\n.saker-methods-listtools .saker-wb-spacer,\n.saker-methods-listtools .saker-wb-toolbar>.saker-wb-sub{display:none}\n.saker-methods-listhead{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  padding:12px;border-bottom:1px solid var(--sk-line);\n  color:var(--sk-ink);font-weight:620;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-methods-listhead small{color:var(--sk-muted);font-weight:400;font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-methods-listbody{padding:8px;display:grid;gap:4px;overflow:auto;max-height:calc(100vh - 310px)}\n.saker-methods-list .saker-method-card{\n  display:block;width:100%;text-align:left;border:1px solid transparent;\n  border-radius:6px;background:transparent;padding:8px;color:var(--sk-ink);\n  font:inherit;cursor:pointer\n}\n.saker-methods-list .saker-method-card:hover{background:var(--sk-hover)}\n.saker-methods-list .saker-method-card.selected{\n  background:var(--sk-hover);box-shadow:inset 2px 0 var(--sk-accent);font-weight:600\n}\n.saker-methods-list .saker-method-card strong{\n  display:block;font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-methods-list .saker-method-card small{display:block;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-method-detail{\n  padding:0;border:1px solid var(--sk-line);border-radius:12px;\n  background:var(--sk-surface);max-height:none\n}\n.saker-method-readhead{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;\n  padding:16px 16px 12px\n}\n.saker-method-readhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.5);font-weight:660;letter-spacing:-.012em;margin:0;overflow-wrap:anywhere}\n.saker-methods-meta{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);margin-top:4px}\n.saker-methods-applicability{margin:6px 0 0;color:var(--sk-ink);line-height:1.5;max-width:72ch;overflow-wrap:anywhere}\n.saker-method-readbody{padding:0 16px 16px}\n.saker-method-versions{border-top:1px solid var(--sk-line);padding-top:8px;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-muted)}\n.saker-method-versions>summary{cursor:pointer;color:var(--sk-ink);font-weight:560}\n.saker-method-body{margin-top:12px;white-space:normal;line-height:1.5;max-width:76ch;color:var(--sk-ink)}\n.saker-method-preview{margin-top:10px;border:1px solid var(--saker-border-subtle);border-radius:8px;\n  background:var(--saker-surface-muted);overflow:hidden}\n.saker-method-preview summary{padding:8px 10px;cursor:pointer;color:var(--saker-muted);font-size:var(--saker-label-size);\n  font-weight:600}\n.saker-method-previewbody{max-height:280px;overflow:auto;padding:4px 12px 12px;background:var(--saker-surface-raised);\n  color:var(--sk-ink);font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-method-previewbody h2,.saker-method-previewbody h3,.saker-method-previewbody h4,\n.saker-method-previewbody h5,\n.saker-method-readmd h2,.saker-method-readmd h3,.saker-method-readmd h4,.saker-method-readmd h5{margin:10px 0 4px;line-height:1.5}\n.saker-method-readmd h2:first-child,.saker-method-readmd h3:first-child,.saker-method-readmd p:first-child{margin-top:0}\n.saker-method-previewbody p,.saker-method-readmd p{margin:6px 0}\n.saker-method-previewbody ul,.saker-method-previewbody ol,\n.saker-method-readmd ul,.saker-method-readmd ol{margin:6px 0;padding-left:24px}\n.saker-method-previewbody pre{margin:8px 0;padding:8px 10px;border-radius:6px;background:var(--saker-surface-muted);\n  white-space:pre-wrap;overflow-wrap:anywhere}\n.saker-method-readmd pre{margin:8px 0;padding:8px 10px;border-radius:6px;background:var(--saker-surface-muted);\n  white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-md-tablewrap{max-width:100%;overflow-x:auto;margin:10px 0;border:1px solid var(--saker-border-subtle);border-radius:8px}\n.saker-md-tablewrap table{border-collapse:collapse;width:100%;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-md-tablewrap th,.saker-md-tablewrap td{padding:6px 8px;border-bottom:1px solid var(--saker-border-subtle);\n  text-align:left;vertical-align:top;overflow-wrap:anywhere;white-space:normal}\n.saker-md-tablewrap th{background:var(--saker-surface-muted);font-weight:600}\n.saker-md-tablewrap tr:last-child td{border-bottom:0}\n.saker-method-preview-empty{margin:0;color:var(--saker-muted)}\n.saker-method-properties{margin-top:14px;padding-top:10px;border-top:1px solid var(--sk-line)}\n.saker-method-properties>summary{cursor:pointer;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-properties .saker-field{margin-top:10px}\n.saker-field-error{display:block;margin-top:4px;color:var(--sk-danger,#c62828);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92);line-height:1.5}\n.saker-method-detail .saker-method-editor .saker-method-readbody{display:grid;gap:12px}\n.saker-method-detail .saker-method-editor textarea{min-height:260px;line-height:1.5}\n.saker-method-versionhead{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--sk-ink);font-weight:560}\n.saker-method-versionlist{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}\n.saker-method-version{height:28px;padding:0 8px;border:1px solid var(--sk-line);border-radius:6px;\n  background:var(--sk-surface);color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,12px);cursor:pointer}\n.saker-method-version:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-method-version.active{border-color:var(--sk-accent);background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:610}\n.saker-method-more summary{cursor:pointer;color:var(--sk-ink);font-weight:560}\n.saker-method-summary{margin:12px 0 0;max-width:68ch;line-height:22px}\n.saker-method-facts{\n  display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px 16px;\n  margin:12px 0 0;padding:12px 0;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size,14px)\n}\n.saker-method-facts dt{color:var(--sk-muted)}\n.saker-method-facts dd{margin:0;overflow-wrap:anywhere}\n.saker-method-more{margin-top:4px;padding-top:8px;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-more p{color:var(--sk-muted);line-height:20px;margin:8px 0 0}\n.saker-method-apply{\n  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;\n  margin-top:16px;padding-top:12px;border-top:1px solid var(--sk-line)\n}\n.saker-methods-error{color:var(--sk-red);margin:0 0 8px}\n.saker-methods-notice{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);margin:12px 0 0}\n\n/* Overview detail opens as a right drawer so the dashboard keeps its width. */\n.saker-wb-v2 .saker-wb-dashboard-drawer{position:relative;min-width:0}\n.saker-wb-v2 .saker-wb-dashboard-drawer .saker-wb-inspector{\n  position:fixed;top:112px;right:20px;bottom:20px;width:min(430px,calc(100vw - 32px));\n  z-index:40;overflow:auto;box-shadow:0 8px 32px rgba(0,0,0,.18)\n}\n.saker-wb-v2 .saker-wb-inspector-head{flex-wrap:wrap;gap:8px}\n.saker-wb-v2 .saker-wb-inspector-title{min-width:0}\n.saker-wb-v2 .saker-wb-inspector-title h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.143);line-height:1.5;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-inspector-title h2:focus:not(:focus-visible){outline:none}\n.saker-wb-v2 .saker-wb-inspector-foot .saker-wb-row,\n.saker-wb-v2 .saker-wb-inspector-foot .saker-wb-actions{flex-wrap:wrap}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-dashboard-drawer .saker-wb-inspector{\n    top:104px;left:12px;right:12px;width:auto\n  }\n}\n\n.saker-compare-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}\n.saker-compare-pickers label{display:grid;gap:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-compare-pickers select{height:34px;border:1px solid var(--sk-line-strong);border-radius:6px;\n  background:var(--sk-surface);color:var(--sk-ink);padding:0 8px;font:inherit}\n.saker-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}\n.saker-compare-card{min-width:0;border:1px solid var(--sk-line);border-radius:12px;padding:16px;background:var(--sk-surface)}\n.saker-compare-card h3{margin:0 0 8px;font-size:calc(var(--dsh-content-font-size,14px) * 1.143);overflow-wrap:anywhere}\n.saker-compare-card h4{margin:12px 0 4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-compare-same{grid-column:1/-1;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-image-preview{margin:0;display:grid;gap:8px}\n.saker-image-preview img{max-width:100%;height:auto;border:1px solid var(--sk-line);border-radius:6px;background:var(--sk-subtle)}\n.saker-image-preview figcaption{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px);overflow-wrap:anywhere}\n@container (max-width:760px){\n  .saker-compare-pickers,.saker-compare-grid{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:1100px){\n  .saker-methods-workspace{grid-template-columns:180px minmax(230px,290px) minmax(0,1fr)}\n}\n@container (max-width:900px){\n  .saker-methods-workspace{grid-template-columns:minmax(0,1fr)}\n  .saker-methods-nav{display:flex;flex-wrap:wrap;gap:4px}\n  .saker-methods-navtitle{width:100%;padding-bottom:4px}\n  .saker-methods-navrow{width:auto}\n  .saker-methods-listbody{max-height:none}\n}\n\n@container (max-width:1100px){\n  .saker-wb-v2 .saker-wb-nav{gap:12px;padding:0 16px}\n  .saker-wb-v2 .saker-wb-navbtn{padding:6px 8px}\n  .saker-wb-navstatus{display:none}\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-nav{\n    display:flex;height:60px;flex:0 0 60px;flex-wrap:nowrap;\n    padding:0 12px;gap:12px;overflow-x:auto;overflow-y:hidden\n  }\n  .saker-wb-v2 .saker-wb-brand{width:auto;flex:0 0 auto;justify-content:flex-start}\n  .saker-wb-v2 .saker-wb-navgroup{flex-wrap:nowrap}\n  .saker-wb-v2 .saker-wb-navtools{display:flex;position:sticky;right:0;background:var(--sk-surface);padding-left:8px}\n  .saker-wb-v2 .saker-wb-navtoggle{display:none}\n  .saker-wb-v2 .saker-wb-context.is-top-level,\n  .saker-wb-v2 .saker-wb-mobile-nav{display:none}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-wb-v2 .saker-ov-metric:nth-child(3){border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-ov-metric:nth-child(4){border-top:1px solid var(--sk-line)}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-page{padding:16px}\n  .saker-wb-v2 .saker-wb-intro{flex-direction:column;align-items:flex-start}\n  .saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-metric{border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-ov-metric:first-child{border-top:0}\n  .saker-wb-v2 .saker-wb-table th,.saker-wb-v2 .saker-wb-table td{padding-inline:8px}\n}\n\n/* Task detail header: keep the whole title readable but bounded, and put the\n   actions in one row instead of a tall narrow column. */\n.saker-wb-v2 .saker-wb-task-head{flex-wrap:wrap;gap:12px 16px;padding:12px 0}\n.saker-wb-v2 .saker-wb-task-title{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n  margin-top:8px;font-size:calc(var(--dsh-content-font-size,14px) * 1.571);line-height:1.5;\n  font-weight:660;letter-spacing:-.024em;\n}\n.saker-wb-v2 .saker-wb-task-actions{\n  width:100%;max-width:none;justify-content:flex-start;flex-wrap:wrap\n}\n.saker-wb-v2 .saker-review-linkrow{grid-template-columns:minmax(0,1fr) auto}\n.saker-wb-v2 .saker-review-linkrow .saker-wb-btn{justify-self:end}\n.saker-wb-v2 .saker-wb-task-tabs{\n  background:var(--sk-surface);border:1px solid var(--sk-line);border-radius:6px;\n  padding:4px;gap:4px;margin-bottom:16px\n}\n.saker-wb-v2 .saker-wb-task-tabs .saker-wb-tab{border:0;border-radius:6px;padding:6px 10px;margin:0}\n.saker-wb-v2 .saker-wb-task-tabs .saker-wb-tab.active{\n  background:var(--sk-accent-soft);color:var(--sk-accent)\n}\n\n/* 2026-12-04 final sample: premium tokens, masthead, page rhythm, and the\n   compact overview. This block intentionally follows the older 12-02 rules. */\n.saker-wb{\n  --sk-paper:#f4f6fb;--sk-surface:#fff;--sk-subtle:#f7f8fc;--sk-hover:#f0f2fa;\n  --sk-ink:#171b2c;--sk-muted:#69738a;--sk-line:#e5e8f1;--sk-line-strong:#d4daea;\n  --sk-accent:#5b5bd6;--sk-accent-strong:#4747bd;--sk-accent-ink:#fff;--sk-accent-soft:#eeefff;\n  --sk-navy:#171d38;--sk-orange:#ed9a4b;--sk-blue:#657ff0;--sk-yellow:#f2bd4f;\n  --sk-red:#dc5a5e;--sk-success:#159a8c;--sk-warning:#d98a2b;--sk-info:#5b7cfa;\n  --sk-attention:#fff6e9;--sk-token-read:#43aa9d;--sk-token-write:#9bd3c8;--sk-token-out:#9272d2;\n  --sk-shadow-sm:0 1px 2px #18213f05,0 10px 28px -24px #18213f38;\n  --sk-shadow-md:0 2px 6px #18213f08,0 18px 42px -28px #18213f45;\n  --sk-shadow-lg:0 24px 70px -32px #18213f55;\n  --saker-accent:var(--sk-accent);--saker-accent-soft:var(--sk-accent-soft);\n  --saker-accent-faint:color-mix(in srgb,var(--sk-accent) 7%,transparent);\n  --saker-accent-text:var(--sk-accent-ink);\n  --saker-surface-raised:var(--sk-surface);--saker-surface-muted:var(--sk-subtle);\n  --saker-border-subtle:var(--sk-line);--saker-muted:var(--sk-muted);\n  --saker-label-size:12px;--saker-ui-size:14px;\n  color:var(--sk-ink);background:var(--sk-paper)\n}\nhtml[data-ds-theme-source=\"dark\"] .saker-wb{\n  --sk-paper:#11141d;--sk-surface:#1a1f2c;--sk-subtle:#202636;--sk-hover:#262d40;\n  --sk-ink:#eef1fa;--sk-muted:#98a3bd;--sk-line:#2b3346;--sk-line-strong:#3b4660;\n  --sk-accent:#a5a8ff;--sk-accent-strong:#c0c2ff;--sk-accent-ink:#171936;--sk-accent-soft:#2a2d4d;\n  --sk-navy:#182447;--sk-orange:#ff9c53;--sk-blue:#85a8f8;--sk-yellow:#efc658;\n  --sk-red:#ff7b80;--sk-success:#4bd1bd;--sk-warning:#f3b35b;--sk-info:#8aa7ff;\n  --sk-attention:#382d25;--sk-token-read:#6cc0b5;--sk-token-write:#bfded6;--sk-token-out:#ae94e8;\n  --sk-shadow-sm:0 1px 2px #00000024,0 12px 30px -24px #000000a6;\n  --sk-shadow-md:0 2px 8px #00000030,0 20px 46px -30px #000000b3;\n  --sk-shadow-lg:0 28px 80px -34px #000000cc\n}\n.saker-wb-v2 .saker-wb-main,\n.saker-wb-v2 .saker-wb-scroll{\n  background:\n    radial-gradient(circle at 8% -12%,color-mix(in srgb,var(--sk-accent) 10%,transparent),transparent 34rem),\n    radial-gradient(circle at 98% -8%,color-mix(in srgb,var(--sk-success) 7%,transparent),transparent 30rem),\n    var(--sk-paper)\n}\n.saker-wb-v2 .saker-wb-nav{\n  height:72px;flex-basis:72px;gap:24px;padding:0 32px;\n  border-bottom:1px solid color-mix(in srgb,var(--sk-line) 82%,transparent);\n  background:color-mix(in srgb,var(--sk-surface) 92%,transparent);\n  box-shadow:var(--sk-shadow-sm);\n  backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%)\n}\n.saker-wb-v2 .saker-wb-brand{gap:11px;min-width:176px}\n.saker-wb-v2 .saker-wb-brand>svg{\n  width:38px;height:38px;padding:7px;border-radius:12px;color:#fff;\n  background:linear-gradient(145deg,#7c7ef2 0%,#5555cf 52%,#3838a8 100%);\n  box-shadow:0 9px 20px -10px #4f46e5b3,inset 0 1px 0 #ffffff59\n}\n.saker-wb-v2 .saker-wb-brand-name{font-size:calc(var(--dsh-content-font-size,14px) * 1.4286);font-weight:720;line-height:1}\n.saker-wb-brand-sub{margin-top:6px;font-size:calc(var(--dsh-content-font-size,14px) * .6071);font-weight:700;letter-spacing:.18em;color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-navgroup{gap:5px}\n.saker-wb-v2 .saker-wb-navbtn{\n  height:38px;padding:7px 12px;gap:7px;border:1px solid transparent;border-radius:10px;\n  font-size:var(--dsh-content-font-size,14px);font-weight:550;color:var(--sk-muted)\n}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:linear-gradient(180deg,color-mix(in srgb,var(--sk-accent) 13%,var(--sk-surface)),var(--sk-accent-soft));\n  border-color:color-mix(in srgb,var(--sk-accent) 16%,transparent);\n  color:var(--sk-accent);font-weight:650;\n  box-shadow:inset 0 1px 0 #ffffff70,0 4px 12px -10px color-mix(in srgb,var(--sk-accent) 70%,transparent)\n}\n.saker-wb-navtools{gap:10px}\n.saker-wb-navstatus{\n  height:32px;padding:0 11px;border:1px solid var(--sk-line);border-radius:999px;\n  background:color-mix(in srgb,var(--sk-surface) 76%,transparent);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-navstatus::before{width:6px;height:6px;background:var(--sk-success);box-shadow:0 0 0 4px color-mix(in srgb,var(--sk-success) 12%,transparent)}\n.saker-wb-v2 .saker-wb-nav-refresh{\n  height:36px;min-width:36px;padding:0 10px;border:1px solid var(--sk-line);border-radius:10px;\n  background:color-mix(in srgb,var(--sk-surface) 82%,transparent);color:var(--sk-muted);font-weight:600;\n  box-shadow:inset 0 1px 0 #ffffffb3\n}\n.saker-wb-v2 .saker-wb-nav-refresh:hover{color:var(--sk-accent);background:var(--sk-accent-soft);border-color:color-mix(in srgb,var(--sk-accent) 24%,var(--sk-line))}\n.saker-wb-v2 .saker-wb-page,\n.saker-wb-v2 .saker-methods-page{width:100%;max-width:1480px;margin-inline:auto;padding:18px 24px 32px}\n.saker-wb-v2 .saker-wb-intro{\n  position:relative;padding-left:16px;min-height:36px;margin-bottom:14px;align-items:center\n}\n.saker-wb-v2 .saker-wb-intro::before{\n  content:\"\";position:absolute;left:0;top:3px;bottom:2px;width:3px;border-radius:99px;\n  background:linear-gradient(180deg,var(--sk-accent),color-mix(in srgb,var(--sk-success) 72%,var(--sk-accent)));\n  box-shadow:0 0 16px color-mix(in srgb,var(--sk-accent) 26%,transparent)\n}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow{display:none}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.7143);line-height:1.5;font-weight:690;letter-spacing:-.035em\n}\n.saker-wb-v2 .saker-wb-page-sub{margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-band,\n.saker-wb-v2 .saker-ov-card,\n.saker-wb-v2 .saker-ov-findingscard,\n.saker-wb-v2 .saker-ov-priority{\n  border:1px solid var(--sk-line);border-radius:16px;background:var(--sk-surface);\n  box-shadow:var(--sk-shadow-sm);overflow:hidden\n}\n.saker-wb-v2 .saker-wb-bandhead{min-height:54px;padding:13px 20px;border-bottom-color:var(--sk-line);background:linear-gradient(180deg,color-mix(in srgb,var(--sk-subtle) 58%,var(--sk-surface)),var(--sk-surface))}\n.saker-wb-v2 .saker-wb-bandhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.1071);font-weight:650;letter-spacing:-.015em}\n.saker-wb-v2 .saker-wb-cardbody{padding:18px}\n.saker-wb-v2 .saker-wb-btn,.saker-wb-v2 .saker-wb-toolbar .saker-wb-search,\n.saker-wb-v2 .saker-wb-toolbar select,saker-select{\n  height:38px;border-radius:9px;border-color:var(--sk-line-strong);background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-btn{font-weight:600}\n.saker-wb-v2 .saker-wb-btn.primary{\n  border-color:color-mix(in srgb,var(--sk-accent) 72%,var(--sk-accent-strong));\n  background:linear-gradient(180deg,color-mix(in srgb,var(--sk-accent) 88%,#fff),var(--sk-accent-strong));\n  box-shadow:0 8px 18px -10px color-mix(in srgb,var(--sk-accent) 82%,transparent),inset 0 1px 0 #ffffff38\n}\n.saker-wb-v2 .saker-wb-table th{padding:10px 16px;background:color-mix(in srgb,var(--sk-subtle) 76%,var(--sk-surface));font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8846);font-weight:650;letter-spacing:.025em}\n.saker-wb-v2 .saker-wb-table td{padding:12px 16px;font-size:calc(var(--dsh-content-font-size,14px) * .9643);line-height:1.5;border-top-color:var(--sk-line)}\n.saker-wb-v2 .saker-wb-table tbody tr:hover td{background:color-mix(in srgb,var(--sk-accent) 4%,var(--sk-surface))}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:color-mix(in srgb,var(--sk-accent-soft) 72%,var(--sk-surface))}\n.saker-wb-v2 .saker-wb-pager{background:color-mix(in srgb,var(--sk-subtle) 44%,var(--sk-surface));padding:11px 14px}\n\n.saker-wb-v2 .saker-ov{gap:18px}\n.saker-wb-v2 .saker-ov-metrics{\n  grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:0;\n  border:0;border-radius:0;background:transparent;overflow:visible\n}\n.saker-wb-v2 .saker-ov-metric{\n  --metric-color:var(--sk-accent);\n  position:relative;display:flex;align-items:center;gap:9px;min-height:74px;padding:9px 12px;\n  border:1px solid color-mix(in srgb,var(--sk-line) 84%,transparent);border-radius:14px;\n  background:linear-gradient(165deg,color-mix(in srgb,var(--metric-color) 4%,var(--sk-surface)),var(--sk-surface) 62%);\n  box-shadow:var(--sk-shadow-sm),inset 0 1px 0 #ffffffcc;overflow:hidden;text-align:left\n}\n.saker-wb-v2 .saker-ov-metric::after{\n  content:\"\";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;\n  background:linear-gradient(180deg,var(--metric-color),color-mix(in srgb,var(--metric-color) 25%,transparent))\n}\n.saker-wb-v2 .saker-ov-metric:hover{transform:none;border-color:color-mix(in srgb,var(--metric-color) 34%,var(--sk-line));background:linear-gradient(165deg,color-mix(in srgb,var(--metric-color) 6%,var(--sk-surface)),var(--sk-surface) 62%)}\n.saker-wb-v2 .saker-ov-iconwell{\n  width:30px;height:30px;border-radius:7px;\n  background:color-mix(in srgb,var(--metric-color,var(--sk-accent)) 10%,var(--sk-surface));\n  color:var(--metric-color,var(--sk-accent));\n  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--metric-color,var(--sk-accent)) 15%,transparent)\n}\n.saker-wb-v2 .saker-ov-metrictext{gap:1px}\n.saker-wb-v2 .saker-ov-meta{font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.6429);line-height:1.12;font-weight:730;letter-spacing:-.05em}\n.saker-wb-v2 .saker-ov-charts{grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:12px;margin-bottom:14px}\n.saker-wb-v2 .saker-ov-card{display:flex;flex-direction:column;box-shadow:none}\n.saker-wb-v2 .saker-ov-cardhead{min-height:unset;padding:11px 14px 0;border:0}\n.saker-wb-v2 .saker-ov-cardhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.1071);font-weight:650}\n.saker-wb-v2 .saker-ov-titleicon{width:24px;height:24px;border-radius:6px;background:color-mix(in srgb,var(--sk-accent) 9%,var(--sk-surface))}\n.saker-wb-v2 .saker-ov-severitybody{padding:7px 14px 9px}\n.saker-wb-v2 .saker-ov-severity-summary{width:100%;table-layout:fixed;border-collapse:collapse;text-align:center}\n.saker-wb-v2 .saker-ov-severity-summary th,\n.saker-wb-v2 .saker-ov-severity-summary td{padding:6px 1px;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-ov-severity-summary th:first-child{width:54px;text-align:left;font-size:var(--dsh-content-font-size-secondary,12px);color:var(--sk-ink);font-weight:600}\n.saker-wb-v2 .saker-ov-severity-summary .saker-ov-severity{justify-content:center;white-space:normal;font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-ov-severity-summary .saker-ov-severity i{display:none}\n.saker-wb-v2 .saker-ov-severity-count{width:100%;min-height:27px;padding:1px;border:0;border-radius:5px;background:transparent;color:var(--sk-accent);font-weight:650;font-variant-numeric:tabular-nums}\n.saker-wb-v2 .saker-ov-severity-count:hover:not(:disabled){background:var(--sk-accent-soft)}\n.saker-wb-v2 .saker-ov-token{padding:0 0 9px}\n.saker-wb-v2 .saker-ov-token-total{font-size:calc(var(--dsh-content-font-size,14px) * 1.6429);font-weight:700;letter-spacing:-.035em}\n.saker-wb-v2 .saker-ov-tokenplot{grid-template-columns:40px repeat(7,minmax(0,1fr));column-gap:6px;margin:4px 14px 0}\n.saker-wb-v2 .saker-ov-tokenaxis{height:88px;font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8077)}\n.saker-wb-v2 .saker-ov-tokenday{grid-template-rows:88px 20px;border:1px solid transparent;border-radius:8px}\n.saker-wb-v2 .saker-ov-tokenstack{width:min(35px,66%);border-radius:5px 5px 2px 2px;box-shadow:var(--sk-shadow-sm)}\n.saker-wb-v2 .saker-ov-tokenlegend{margin:8px 14px 0;gap:8px;border-top-color:var(--sk-line)}\n.saker-wb-v2 .saker-ov-tokenlegend strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.0357);font-weight:700}\n.saker-wb-v2 .saker-ov-tokennote{margin:4px 14px 0}\n.saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1.85fr) minmax(0,1fr);gap:12px;margin-top:0}\n.saker-wb-v2 .saker-ov-findingscard>.saker-ov-cardhead,\n.saker-wb-v2 .saker-ov-priority>.saker-ov-cardhead{padding:8px 12px;min-height:37px}\n.saker-wb-v2 .saker-ov-table th{padding:7px 10px}\n.saker-wb-v2 .saker-ov-table td{padding:7px 10px;font-size:calc(var(--dsh-content-font-size,14px) * .9643)}\n.saker-wb-v2 .saker-ov-priority{background:linear-gradient(155deg,color-mix(in srgb,var(--sk-warning) 6%,var(--sk-surface)),var(--sk-surface) 72%);border-left-color:color-mix(in srgb,var(--sk-warning) 18%,var(--sk-line))}\n.saker-ov-tokenempty{display:grid;place-items:center;gap:4px;min-height:138px;padding:16px;border:1px dashed var(--saker-border-subtle,rgba(127,127,127,.2));border-radius:8px;color:var(--saker-muted);text-align:center}\n.saker-ov-tokenempty strong{color:var(--saker-ink,inherit);font-size:var(--dsh-content-font-size,14px)}\n.saker-ov-tokenempty span{font-size:var(--dsh-content-font-size-secondary,12px);line-height:1.5}\n.saker-ov-table .saker-ov-textbtn{white-space:nowrap}\n.saker-wb-v2 .saker-ov-prioritylist{gap:6px;padding:0 8px 8px}\n.saker-wb-v2 .saker-ov-priorityitem{padding:6px 8px;border:1px solid color-mix(in srgb,var(--sk-warning) 13%,var(--sk-line));border-radius:8px;background:color-mix(in srgb,var(--sk-surface) 90%,transparent)}\n.saker-wb-v2 .saker-ov-priorityitem:hover{border-color:color-mix(in srgb,var(--sk-warning) 38%,var(--sk-line));background:color-mix(in srgb,var(--sk-warning) 5%,var(--sk-surface))}\n.saker-wb-v2 .saker-ov-priorityitem strong{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-ov-priorityitem small{font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8846)}\n.saker-wb-v2 .saker-wb-task-sections{\n  display:flex;width:max-content;max-width:100%;align-items:center;gap:2px;\n  margin:0 0 14px;padding:3px;border:1px solid var(--sk-line);border-radius:10px;\n  background:var(--sk-surface);box-shadow:var(--sk-shadow-sm);overflow-x:auto\n}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab{\n  height:32px;min-width:0;padding:0 12px;border:0;border-radius:7px;\n  color:var(--sk-muted);background:transparent;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab.active{background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:650}\n@container (min-width:901px){\n  .saker-wb-navstatus{display:inline-flex}\n}\n.saker-wb-v2 .saker-sev,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip,\n.saker-wb-v2 .saker-ov-status{\n  padding:3px 8px;border-radius:999px;font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8462);font-weight:650;letter-spacing:.01em\n}\n.saker-wb-v2 .saker-sev::before,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip::before,\n.saker-wb-v2 .saker-ov-status::before{\n  width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 2px color-mix(in srgb,currentColor 15%,transparent)\n}\n.saker-wb-v2 .saker-sev,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip,\n.saker-wb-v2 .saker-ov-status{background:color-mix(in srgb,currentColor 10%,transparent)}\n.saker-wb-v2 .saker-sev.sev-critical{color:var(--sk-red)}\n.saker-wb-v2 .saker-sev.sev-high{color:var(--sk-warning)}\n.saker-wb-v2 .saker-sev.sev-medium{color:var(--sk-info)}\n.saker-wb-v2 .saker-sev.sev-low{color:#6d8fd8}\n.saker-wb-v2 .saker-sev.sev-info,\n.saker-wb-v2 .saker-sev.sev-unrated{color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.ok,\n.saker-wb-v2 .saker-ov-status.verified{color:var(--sk-success)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn,\n.saker-wb-v2 .saker-ov-status.pending{color:var(--sk-warning)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.bad{color:var(--sk-red)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn::before,\n.saker-wb-v2 .saker-ov-status.pending::before{background:currentColor}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-wb-v2 .saker-ov-charts,.saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-table .saker-ov-scope{display:none}\n  .saker-wb-v2 .saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-methods-workspace{grid-template-columns:minmax(230px,280px) minmax(0,1fr)}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-nav{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-navtitle{display:none}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-navrow{width:auto;padding:7px 10px}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-list{grid-column:1;max-height:min(58vh,620px)}\n  .saker-wb-v2 .saker-methods-workspace .saker-method-detail{grid-column:2;order:0;max-height:min(58vh,620px)}\n  .saker-wb-v2 .saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:620px){\n  .saker-wb-v2 .saker-methods-workspace{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-list,\n  .saker-wb-v2 .saker-methods-workspace .saker-method-detail{grid-column:1;order:0;max-height:none}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-metric{min-height:68px}\n}\n@container (min-width:960px){\n  .saker-wb-v2 .saker-ov{gap:10px}\n  .saker-wb-v2 .saker-ov-metric{min-height:64px;padding:6px 12px}\n  .saker-wb-v2 .saker-ov-charts{margin-bottom:8px}\n  .saker-wb-v2 .saker-ov-findingscard>.saker-ov-cardhead{min-height:32px;padding:6px 12px}\n  .saker-wb-v2 .saker-ov-cardhead{padding:8px 14px 0}\n  .saker-wb-v2 .saker-ov-table th,.saker-wb-v2 .saker-ov-table td{padding:3px 10px}\n}\n\n/* Host window fallback: the desktop shell can keep a wider content surface\n   than the container reports while the native window is being resized. */\n@media (max-width:900px){\n  .saker-wb.saker-wb-v2{\n    width:100%;max-width:100vw;min-width:0;flex-direction:column;overflow-x:hidden\n  }\n  .saker-wb-v2 .saker-wb-nav{\n    width:100%;max-width:100vw;height:auto;flex:0 0 auto;flex-direction:column;\n    align-items:stretch;gap:8px;padding:8px 12px;overflow:visible\n  }\n  .saker-wb-v2 .saker-wb-brand{\n    width:100%;min-width:0;padding:0;border-right:0;justify-content:flex-start\n  }\n  .saker-wb-v2 .saker-wb-navgroup{\n    display:none\n  }\n  .saker-wb-v2 .saker-wb-navbtn{width:100%;justify-content:center;padding-inline:6px}\n  .saker-wb-v2 .saker-wb-context.is-top-level{\n    display:flex;height:auto;min-height:44px;padding:8px 12px;gap:8px\n  }\n  .saker-wb-v2 .saker-wb-mobile-nav{\n    display:block;width:auto;max-width:none;min-width:0;flex:1 1 auto\n  }\n  .saker-wb-v2 .saker-wb-navtools{width:100%;margin-left:0;justify-content:flex-end}\n  .saker-wb-v2 .saker-wb-main{width:100%;max-width:100vw;min-width:0}\n  .saker-wb-v2 .saker-wb-page,\n  .saker-wb-v2 .saker-methods-page{max-width:100%;padding-inline:16px}\n}\n@media (max-width:640px){\n  .saker-wb-v2 .saker-wb-page,\n  .saker-wb-v2 .saker-methods-page{padding-inline:12px}\n  .saker-wb-v2 .saker-wb-intro{flex-direction:column;align-items:flex-start}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-charts,\n  .saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n}\n.saker-wb-v2 .saker-wb-scopeswitch{\n  display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--sk-line);\n  border-radius:8px;background:var(--sk-surface);box-shadow:inset 0 1px 0 #ffffff80\n}\n.saker-wb-v2 .saker-wb-scopeswitch-btn{\n  height:28px;padding:0 9px;border:1px solid transparent;border-radius:6px;background:transparent;\n  color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,12px);font-weight:600;cursor:pointer\n}\n.saker-wb-v2 .saker-wb-scopeswitch-btn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-scopeswitch-btn.active{background:var(--sk-accent-soft);color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-management-filters{\n  display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px\n}\n.saker-wb-v2 .saker-wb-management-filters label{display:grid;gap:4px;min-width:0;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-wb-management-filters input,.saker-wb-v2 .saker-wb-management-filters select{\n  height:32px;min-width:0;border:1px solid var(--sk-line-strong);border-radius:7px;background:var(--sk-surface);\n  color:var(--sk-ink);padding:0 8px;font:inherit;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-wb-v2 .saker-wb-management-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}\n.saker-wb-v2 .saker-wb-management-rebind{\n  display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;\n  border:1px solid var(--sk-line);border-radius:9px;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-management-rebind select{\n  height:32px;min-width:220px;border:1px solid var(--sk-line-strong);border-radius:7px;\n  background:var(--sk-surface);color:var(--sk-ink);padding:0 8px;font:inherit\n}\n.saker-wb-v2 .saker-wb-management-pending{\n  display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;\n  border:1px solid color-mix(in srgb,var(--sk-warning) 28%,var(--sk-line));\n  border-radius:10px;background:color-mix(in srgb,var(--sk-warning) 7%,var(--sk-surface));\n  color:var(--sk-ink);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-v2 .saker-wb-management-pending details{flex-basis:100%;min-width:0;color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-management-pending summary{cursor:pointer}\n.saker-wb-v2 .saker-wb-management-pending ul{margin:6px 0 0;padding-left:20px;max-height:160px;overflow:auto}\n.saker-wb-v2 .saker-wb-management-pending li{overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-preview{\n  display:grid;gap:8px;margin:0 0 14px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--sk-warning) 28%,var(--sk-line));\n  border-radius:10px;background:color-mix(in srgb,var(--sk-warning) 5%,var(--sk-surface))\n}\n.saker-wb-v2 .saker-wb-management-impact{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--sk-ink);\n  font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-management-skipped{margin:0;padding-left:20px;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px);line-height:1.5}\n.saker-wb-v2 .saker-wb-management-table td strong{display:block;font-weight:620;white-space:normal;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-table td small{display:block;color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92);\n  line-height:1.5;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-table input[type=checkbox]{width:16px;height:16px;accent-color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-error{color:var(--sk-red);font-size:var(--dsh-content-font-size-secondary,13px);margin:0 0 10px}\n.saker-wb-v2 .saker-wb-success{color:var(--sk-success);font-size:var(--dsh-content-font-size-secondary,13px);margin:0 0 10px}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-management-filters{grid-template-columns:minmax(0,1fr)}\n}\n\n/* Pagination remains reachable before a long list; the bottom pager stays as\n   a second affordance for readers who scan to the end. */\n.saker-wb-toolbar-pager{display:flex;align-items:center;min-width:0}\n.saker-wb-pager.is-inline{\n  margin:0;padding:0;border:0;background:transparent;gap:6px;justify-content:flex-end;\n  font-size:var(--dsh-content-font-size-secondary,12px);color:var(--sk-muted,#667085)\n}\n.saker-wb-pager.is-inline .saker-wb-btn{height:32px;padding:0 9px}\n.saker-wb-pager.is-inline>span{white-space:nowrap;font-variant-numeric:tabular-nums}\n.saker-wb-listnav{\n  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;\n  margin:0 0 10px;color:var(--sk-muted,#667085);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-listnav .saker-wb-pager.is-inline{margin-left:auto}\n.saker-wb-management-skipped li{display:grid;gap:4px;padding:7px 0;border-top:1px solid var(--sk-line,rgba(127,127,127,.18))}\n.saker-wb-management-skipped li:first-child{border-top:0}\n.saker-wb-management-skipped strong{color:var(--sk-ink,inherit);font-size:var(--dsh-content-font-size,14px)}\n.saker-wb-management-skipped small{color:var(--sk-muted,#667085);line-height:1.5}\n.saker-wb-management-skipped details{min-width:0;color:var(--sk-muted,#667085)}\n.saker-wb-management-skipped summary{cursor:pointer}\n.saker-wb-management-skipped code{overflow-wrap:anywhere;white-space:normal;user-select:text;-webkit-user-select:text}\n.saker-wb-project-empty>strong{display:block;color:var(--sk-ink,inherit);font-size:calc(var(--dsh-content-font-size,14px) * 1.08)}\n.saker-wb-project-empty>p{max-width:760px;margin:6px 0 14px;color:var(--sk-muted,#667085);line-height:1.5}\n.saker-wb-v2 .saker-wb-management-preview{\n  position:sticky;top:8px;z-index:8;background:color-mix(in srgb,var(--sk-warning) 6%,var(--sk-surface));\n  border-color:color-mix(in srgb,var(--sk-warning) 42%,var(--sk-line))\n}\n.saker-wb-v2 .saker-wb-management-previewhead{display:grid;gap:8px;min-width:0}\n.saker-wb-v2 .saker-wb-management-previewhead>strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.05);outline:none}\n.saker-wb-v2 .saker-wb-management-previewactions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.saker-wb-v2 .saker-wb-management-skipped>summary{\n  width:fit-content;max-width:100%;cursor:pointer;color:var(--sk-ink);font-weight:600\n}\n.saker-wb-v2 .saker-wb-management-skipped>ul{margin:8px 0 0;padding-left:20px;max-height:220px;overflow:auto}\n@container (max-width:760px){\n  .saker-wb-toolbar-pager{order:20;flex:1 1 100%;min-width:0}\n  .saker-wb-pager.is-inline{width:100%;justify-content:space-between}\n}\n@media(max-width:680px){\n  .saker-wb-pager.is-inline{flex-wrap:wrap}\n  .saker-wb-pager.is-inline>span{order:-1;flex-basis:100%;text-align:left}\n}\n\n/* The dsh settings pane owns scrolling and horizontal gutters. */\n.saker-native-settings{\n  min-width:0;max-width:100%;padding-block:20px 8px;container-type:inline-size;\n}\n.saker-settings-library{\n  --library-ink:var(--dsw-alias-label-primary,CanvasText);\n  --library-muted:var(--dsw-alias-label-secondary,#61666b);\n  --library-border:var(--dsw-alias-border-l1,rgba(127,127,127,.25));\n  --library-hover:var(--dsw-alias-bg-hover,rgba(127,127,127,.08));\n  --library-accent:var(--dsw-alias-state-business-primary,#356ae0);\n  --library-accent-soft:var(--dsw-alias-state-business-primary-alpha,rgba(53,106,224,.09));\n  --library-background:var(--dsw-alias-bg-base,Canvas);\n  --sk-ink:var(--library-ink);--sk-muted:var(--library-muted);\n  --sk-line:var(--library-border);--sk-surface:var(--library-background);\n  color:var(--library-ink);font-size:var(--dsh-content-font-size,14px);line-height:1.5;\n  display:flex;flex-direction:column;gap:14px;min-width:0;max-width:100%;overflow-wrap:anywhere;\n}\n.saker-settings-library *{box-sizing:border-box}\n.saker-settings-header{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;\n}\n.saker-settings-heading{flex:1 1 220px;min-width:0}\n.saker-settings-heading h2,.saker-settings-library .saker-method-readhead h2{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.15);font-weight:650;line-height:1.5;\n}\n.saker-settings-heading h2:focus{outline:none}\n.saker-settings-heading p,.saker-settings-sub,.saker-settings-feedback{\n  margin:4px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.saker-settings-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}\n.saker-settings-header-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}\n.saker-kb-preference{\n  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;width:100%;max-width:100%;padding:12px 14px;border:1px solid var(--library-border);\n  border-radius:10px;background:color-mix(in srgb,var(--library-background) 94%,CanvasText 6%);min-width:0\n}\n.saker-kb-preference>*{min-width:0;max-width:100%}\n.saker-kb-preference-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0;max-width:100%}\n.saker-kb-preference-head>div:first-child{flex:1 1 180px;min-width:0}\n.saker-kb-preference-head>.saker-wb-row{flex:1 1 100%;min-width:0;max-width:100%;flex-wrap:wrap}\n.saker-kb-preference .saker-wb-chip{white-space:normal;overflow-wrap:anywhere;max-width:100%}\n.saker-kb-preference .saker-check,.saker-kb-preference .saker-settings-actions{min-width:0;max-width:100%;flex-wrap:wrap}\n.saker-kb-preference-head strong{display:block;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-kb-preference-head p{margin:3px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb-preference-strategy{display:grid;gap:4px;max-width:320px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-kb-preference-strategy select{\n  min-height:32px;border:1px solid var(--library-border);border-radius:6px;\n  background:var(--library-background);color:var(--library-ink);padding:4px 8px;font:inherit\n}\n.saker-settings-button,.saker-settings-library .saker-method-editor .saker-wb-btn{\n  display:inline-flex;align-items:center;justify-content:center;min-height:32px;max-width:100%;\n  padding:4px 11px;border:1px solid var(--library-border);border-radius:6px;\n  background:var(--library-background);color:var(--library-ink);\n  font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580;text-align:center;cursor:pointer;\n}\n.saker-settings-button.primary,.saker-settings-library .saker-method-editor .saker-wb-btn.primary{\n  background:var(--library-accent);border-color:var(--library-accent);color:#fff;\n}\n.saker-settings-button.danger{color:var(--saker-danger,#c62828);border-color:color-mix(in srgb,var(--saker-danger,#c62828) 52%,transparent)}\n.saker-settings-button:hover:not(:disabled),.saker-settings-library .saker-method-editor .saker-wb-btn:hover:not(:disabled){filter:brightness(.95)}\n.saker-settings-button:disabled,.saker-settings-library .saker-method-editor button:disabled{opacity:.55;cursor:default}\n.saker-settings-back{\n  align-self:flex-start;padding:4px 0;border:0;background:transparent;color:var(--library-accent);\n  font:inherit;cursor:pointer;\n}\n.saker-settings-library :focus-visible{\n  outline:2px solid var(--library-accent);outline-offset:2px;\n}\n.saker-settings-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}\n.saker-settings-filters input,.saker-settings-filters select,.saker-settings-scope select,\n.saker-settings-library .saker-method-editor input,.saker-settings-library .saker-method-editor textarea{\n  min-height:34px;min-width:0;max-width:100%;padding:5px 9px;\n  border:1px solid var(--library-border);border-radius:6px;background:var(--library-background);\n  color:var(--library-ink);font:inherit;\n}\n.saker-settings-filters input{width:100%;flex:1 1 190px}\n.saker-settings-filters select{flex:0 1 auto}\n.saker-settings-scope{display:grid;gap:4px;min-width:0;color:var(--library-muted)}\n.saker-settings-scope select{width:100%}\n.saker-settings-scope>small{line-height:1.5;overflow-wrap:anywhere;text-wrap:pretty}\n.saker-settings-tabs{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--library-border)}\n.saker-settings-tabs button{\n  min-height:34px;margin-bottom:-1px;padding:4px 4px 6px;border:0;border-bottom:2px solid transparent;\n  background:transparent;color:var(--library-muted);font:inherit;cursor:pointer;\n}\n.saker-settings-tabs button[aria-pressed=true]{border-color:var(--library-accent);color:var(--library-accent);font-weight:600}\n.saker-settings-tabs button:disabled{opacity:.55;cursor:default}\n.saker-settings-subtabs{border-bottom:0}\n.saker-settings-subtabs button{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-settings-list{\n  list-style:none;margin:0;padding:0;border:1px solid var(--library-border);border-radius:9px;min-width:0;\n}\n.saker-settings-list li{min-width:0;margin:0;padding:0}\n.saker-settings-list li+li{border-top:1px solid var(--library-border)}\n.saker-settings-row{\n  display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:10px;\n  width:100%;min-width:0;text-align:left;padding:10px 12px;border:0;border-radius:8px;\n  background:transparent;color:var(--library-ink);font:inherit;cursor:pointer;\n}\n.saker-settings-row:hover{background:var(--library-hover)}\n.saker-settings-row-text{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}\n.saker-settings-row-text strong{font-weight:600}\n.saker-settings-row-text>span,.saker-settings-row-label{\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)\n}\n.saker-settings-row-label{white-space:nowrap}\n.saker-settings-chevron{\n  grid-column:3;width:6px;height:6px;border:solid var(--library-muted);border-width:1.5px 1.5px 0 0;\n  transform:rotate(45deg);margin-inline-end:3px;\n}\n.saker-settings-empty{\n  margin:0;padding:24px 14px;border:1px dashed var(--library-border);border-radius:9px;color:var(--library-muted);\n}\n.saker-settings-empty strong{color:var(--library-ink);font-weight:600}\n.saker-settings-empty p,.saker-settings-disclosure p{margin:4px 0 0}\n.saker-settings-disclosure{\n  min-width:0;padding-block:9px;border-top:1px solid var(--library-border);\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.saker-settings-disclosure summary{width:fit-content;max-width:100%;cursor:pointer}\n.saker-settings-disclosure code{display:block;overflow-wrap:anywhere;margin-top:5px}\n.saker-settings-reading .saker-settings-header{padding-bottom:12px;border-bottom:1px solid var(--library-border)}\n.saker-settings-reading .saker-method-readmd{margin:0;min-width:0;max-width:72ch;font-size:inherit;line-height:1.5}\n.saker-settings-reading .saker-method-readmd :is(h2,h3,h4){margin:16px 0 4px;font-size:inherit}\n.saker-settings-reading .saker-method-readmd :is(h2,h3,h4):first-child{margin-top:0}\n.saker-settings-reading pre,.saker-settings-library .saker-method-previewbody{\n  max-width:100%;max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;\n}\n.saker-settings-library .saker-wb-error{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}\n.saker-settings-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;color:var(--library-muted)}\n.saker-settings-library .saker-method-readhead,.saker-settings-library .saker-method-readbody{padding:0}\n.saker-settings-library .saker-method-readhead{flex-wrap:wrap;margin-bottom:14px}\n.saker-settings-library .saker-method-readhead>.saker-wb-row{margin:0;flex-wrap:wrap;gap:8px}\n.saker-settings-library .saker-methods-meta{margin:4px 0 0}\n.saker-settings-library .saker-method-editor textarea{width:100%;min-height:10rem;resize:vertical}\n.saker-settings-library .saker-kb-preview{margin:0}\n.saker-kb-history-status{\n  display:grid;gap:6px;min-width:0;padding:12px 14px;border:1px solid var(--library-border);\n  border-radius:9px;background:var(--library-background)\n}\n.saker-kb-history-status strong{display:block;font-size:var(--dsh-content-font-size,14px)}\n.saker-kb-history-status p{margin:4px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb-history-status code{display:block;overflow-wrap:anywhere;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-settings-preferences .saker-kb-preference{max-width:760px}\n@container (max-width:340px){\n  .saker-settings-filters select{flex:1 1 100%}\n  .saker-settings-row{gap:7px;padding-inline:9px}\n  .saker-settings-header{gap:8px}\n  .saker-settings-heading{flex-basis:100%}\n}\n.dsh-chat-setup .dsh-chat-method-chip>span{font-weight:500}\r\n\n/* Method library in dsh settings. The first job is choosing the right\n   decision procedure; editing the body comes after that. */\n.saker-settings-methods{gap:18px}\n.saker-settings-methods>.saker-settings-header .saker-settings-heading h2{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.35);letter-spacing:-.015em\n}\n.saker-settings-methods>.saker-settings-header .saker-settings-heading p{\n  max-width:72ch;line-height:1.5;\n}\n.saker-method-principlebar{\n  display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,.9fr);gap:16px;align-items:center;\n  padding:12px 15px;border:1px solid var(--library-border);border-radius:9px;\n  background:color-mix(in srgb,var(--library-background) 95%,CanvasText 5%)\n}\n.saker-method-principlebar>div{min-width:0}\n.saker-method-eyebrow{\n  display:block;color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);\n  font-weight:700;letter-spacing:.08em;line-height:1.5;\n}\n.saker-method-principlebar strong{\n  display:block;margin-top:3px;color:var(--library-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:650;line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-principlebar p{\n  margin:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-filters{margin-top:-2px}\n.saker-method-filters input{\n  min-height:38px;padding-inline:11px;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-method-purpose-tabs{margin-top:-6px}\n.saker-method-purpose-tabs button[aria-pressed=true]{\n  border-color:var(--library-ink);color:var(--library-ink);font-weight:650\n}\n.saker-method-gridhead{\n  display:flex;align-items:flex-end;justify-content:space-between;gap:12px;\n  margin-top:0;padding-top:13px;border-top:1px solid var(--library-border)\n}\n.saker-method-gridhead>div{min-width:0}\n.saker-method-gridhead h3{\n  margin:0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.1);\n  font-weight:650;line-height:1.5;\n}\n.saker-method-gridhead p{\n  max-width:70ch;margin:4px 0 0;color:var(--library-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;\n}\n.saker-method-gridhead>span{\n  flex:none;padding:2px 8px;border:1px solid var(--library-border);border-radius:999px;\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);\n  font-variant-numeric:tabular-nums;white-space:nowrap\n}\n.saker-method-grid{\n  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));\n  gap:12px;align-items:stretch;min-width:0\n}\n.saker-method-library-card{\n  --method-accent:var(--library-accent);\n  display:flex;flex-direction:column;align-items:stretch;min-width:0;min-height:188px;\n  padding:16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background);color:var(--library-ink);\n  font:inherit;text-align:left;cursor:pointer;appearance:none;\n  transition:border-color .15s ease,background-color .15s ease\n}\n.saker-method-library-card:hover{\n  border-color:color-mix(in srgb,var(--method-accent) 55%,var(--library-border));\n  background:color-mix(in srgb,var(--library-background) 97%,var(--method-accent) 3%)\n}\n.saker-method-library-card:focus-visible{\n  outline:2px solid var(--method-accent);outline-offset:2px\n}\n.saker-method-library-card.wish-review{--method-accent:#7357c8}\n.saker-method-library-card.triage-evidence{--method-accent:#0f766e}\n.saker-method-library-card.nday-applicability{--method-accent:#a16207}\n.saker-method-library-card.upstream-commit-review{--method-accent:#2563a8}\n.saker-method-library-head{\n  display:flex;align-items:center;gap:8px;width:100%;min-width:0\n}\n.saker-method-card-index{\n  display:inline-flex;align-items:center;justify-content:center;flex:none;\n  min-width:28px;height:28px;padding:0 7px;border:1px solid color-mix(in srgb,var(--method-accent) 28%,var(--library-border));\n  border-radius:7px;background:color-mix(in srgb,var(--method-accent) 7%,var(--library-background));\n  color:var(--method-accent);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;line-height:1.5;\n  font-variant-numeric:tabular-nums\n}\n.saker-method-source{\n  min-width:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:560\n}\n.saker-method-card-arrow{\n  margin-left:auto;color:var(--library-muted);font-size:calc(var(--dsh-content-font-size,14px) * 1.5);\n  line-height:1.5;font-weight:400\n}\n.saker-method-card-situation{\n  display:grid;grid-template-columns:36px minmax(0,1fr);gap:6px;align-items:start;\n  margin-top:14px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-card-situation b{\n  color:var(--method-accent);font-weight:650\n}\n.saker-method-card-title{\n  display:block;margin-top:5px;color:var(--library-ink);\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.18);font-weight:660;\n  line-height:1.5;letter-spacing:-.01em;overflow-wrap:anywhere\n}\n.saker-method-question{\n  display:block;margin-top:9px;padding-left:10px;border-left:2px solid\n    color-mix(in srgb,var(--method-accent) 45%,var(--library-border));\n  color:var(--library-ink);font-size:var(--dsh-content-font-size,14px);font-weight:560;\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-question b{\n  display:block;margin-bottom:1px;color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .77);\n  font-weight:700;letter-spacing:.06em;line-height:1.5;\n}\n.saker-method-card-foot{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  margin-top:auto;padding-top:13px;color:var(--library-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-method-card-foot>span:last-child{\n  color:var(--method-accent);font-weight:620\n}\n.saker-method-blueprint{\n  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0\n}\n.saker-method-blueprint>div{\n  min-width:0;padding:9px 11px;border:1px solid var(--library-border);border-radius:7px;\n  background:color-mix(in srgb,var(--library-background) 96%,CanvasText 4%)\n}\n.saker-method-blueprint>div:first-child{\n  border-left:3px solid var(--library-accent)\n}\n.saker-method-blueprint span{\n  display:block;color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:650;line-height:1.5;\n}\n.saker-method-blueprint strong{\n  display:block;margin-top:4px;color:var(--library-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:560;line-height:1.5;overflow-wrap:anywhere\n}\n.saker-settings-reading .saker-method-blueprint+.saker-method-body{margin-top:14px}\n.saker-method-fullbody{\n  padding:0;border:1px solid var(--library-border);border-radius:8px;background:var(--library-background)\n}\n.saker-method-fullbody>summary{\n  padding:9px 11px;color:var(--library-ink);font-weight:600;list-style:none;cursor:pointer\n}\n.saker-method-fullbody>summary::-webkit-details-marker{display:none}\n.saker-method-fullbody>summary::after{\n  content:\"\";float:right;width:7px;height:7px;margin-top:5px;border:solid var(--library-muted);\n  border-width:0 1.5px 1.5px 0;transform:rotate(45deg)\n}\n.saker-method-fullbody[open]>summary::after{transform:rotate(225deg)}\n.saker-method-fullbody .saker-method-body{margin:0;padding:0 11px 12px;max-width:none}\n.saker-settings-reading .saker-method-body h1,\n.saker-settings-reading .saker-method-body h2,\n.saker-settings-reading .saker-method-body h3{\n  scroll-margin-top:16px\n}\n@container (max-width:480px){\n  .saker-method-principlebar{grid-template-columns:minmax(0,1fr);gap:7px}\n  .saker-method-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-method-library-card{min-height:0}\n  .saker-method-blueprint{grid-template-columns:minmax(0,1fr)}\n  .saker-method-gridhead{align-items:flex-start}\n}\n@container (max-width:560px){\n  .saker-settings-reading .saker-method-blueprint{grid-template-columns:minmax(0,1fr)}\n}\n@media (max-height:680px){\n  .saker-settings-methods{gap:12px}\n  .saker-settings-methods>.saker-settings-header .saker-settings-heading p,\n  .saker-method-principlebar{display:none}\n}\n\n/* Integrated method > module > workflow surface. Keep the hierarchy dense:\n   one primary method, four workflows, and a filterable module catalogue. */\n.saker-settings-library,.saker-work-mode-grid{\n  --saker-text-xs:calc(var(--dsh-content-font-size,14px) * .786);\n  --saker-text-sm:calc(var(--dsh-content-font-size,14px) * .857);\n  --saker-text-md:var(--dsh-content-font-size-secondary,13px);\n  --saker-text-base:var(--dsh-content-font-size,14px);\n  --saker-text-lg:calc(var(--dsh-content-font-size,14px) * 1.143);\n}\n.saker-method-v2-tabs{\n  display:flex;align-items:center;gap:6px;padding:4px;border:1px solid var(--library-border);\n  border-radius:10px;background:color-mix(in srgb,var(--library-background) 95%,CanvasText 5%);\n  width:fit-content;max-width:100%\n}\n.saker-method-v2-tabs button{\n  min-height:32px;padding:5px 14px;border:0;border-radius:7px;background:transparent;\n  color:var(--library-muted);font:inherit;font-weight:600;cursor:pointer\n}\n.saker-method-v2-tabs button.active{\n  color:var(--library-ink);background:var(--library-background);\n  outline:1px solid color-mix(in srgb,var(--library-border) 78%,transparent)\n}\n.saker-method-scope{max-width:460px}\n.saker-method-home,.saker-module-catalog,.saker-module-reader,.saker-workflow-catalog{\n  display:flex;flex-direction:column;gap:16px;min-width:0\n}\n.saker-method-hero{\n  display:grid;gap:16px;min-width:0;padding:20px;border:1px solid var(--library-border);\n  border-radius:14px;background:\n    linear-gradient(135deg,color-mix(in srgb,var(--library-accent) 7%,var(--library-background)) 0,var(--library-background) 44%),\n    var(--library-background)\n}\n.saker-method-hero-copy{display:block;min-width:0}\n.saker-method-kicker{\n  display:block;color:var(--library-accent);font-size:var(--saker-text-xs);font-weight:750;letter-spacing:.09em;\n  line-height:1.5;text-transform:uppercase\n}\n.saker-method-hero h3,.saker-method-runtime h3,.saker-workflow-catalog h3,.saker-module-catalog h3,.saker-module-reader h3{\n  margin:5px 0 0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.45);\n  line-height:1.5;letter-spacing:-.018em\n}\n.saker-method-hero-copy p{\n  max-width:76ch;margin:7px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5;\n}\n.saker-method-hero-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}\n.saker-method-flowline{\n  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;margin:0;padding:1px;\n  list-style:none;border:1px solid var(--library-border);border-radius:10px;overflow:hidden;\n  background:var(--library-border)\n}\n.saker-method-flowline li{\n  min-width:0;padding:12px 14px;background:var(--library-background)\n}\n.saker-method-flowline span{display:block;color:var(--library-accent);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:var(--saker-text-xs);font-weight:600;line-height:1.5}\n.saker-method-flowline strong{display:block;margin-top:3px;font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-method-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-method-facts>div{\n  min-width:0;padding:14px 16px;border:1px solid var(--library-border);border-radius:9px;\n  background:color-mix(in srgb,var(--library-background) 97%,CanvasText 3%)\n}\n.saker-method-facts span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-method-facts strong{display:block;margin-top:4px;font-size:var(--saker-text-md);line-height:1.5;font-weight:560;overflow-wrap:anywhere}\n.saker-method-coverage{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-method-coverage>span{margin-right:4px;color:var(--library-muted);font-size:var(--saker-text-sm)}\n.saker-method-coverage b{\n  padding:3px 8px;border:1px solid color-mix(in srgb,var(--library-accent) 24%,var(--library-border));\n  border-radius:999px;background:color-mix(in srgb,var(--library-accent) 5%,var(--library-background));\n  color:var(--library-ink);font-size:var(--saker-text-xs);font-weight:600;line-height:1.5;\n}\n.saker-method-runtime,.saker-module-highlight{\n  min-width:0;padding:18px;border:1px solid var(--library-border);border-radius:12px;background:var(--library-background)\n}\n.saker-method-sectionhead,.saker-module-reader-head{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap\n}\n.saker-method-sectionhead>div{flex:1 1 360px;min-width:0}\n.saker-method-sectionhead>.saker-settings-sub{flex:1 1 320px;margin:0;max-width:62ch}\n.saker-method-runtime-steps{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0 0;\n  padding:0;list-style:none\n}\n.saker-method-runtime-steps li{\n  display:grid;grid-template-columns:28px minmax(0,1fr);gap:9px;min-width:0;\n  padding:12px;border:1px solid var(--library-border);border-radius:9px\n}\n.saker-method-runtime-steps li>span{\n  display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;\n  background:var(--library-accent-soft);color:var(--library-accent);\n  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:var(--saker-text-xs);font-weight:700;line-height:1.5;\n}\n.saker-method-runtime-steps strong{display:block;font-size:var(--saker-text-md)}\n.saker-method-runtime-steps p{margin:3px 0 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-runtime-note{\n  display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:12px;padding:10px 12px;\n  border-left:3px solid var(--library-accent);border-radius:0 7px 7px 0;\n  background:color-mix(in srgb,var(--library-accent) 5%,var(--library-background))\n}\n.saker-method-runtime-note strong{font-size:var(--saker-text-sm)}\n.saker-method-runtime-note p{margin:0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-personal{padding-top:4px;border-top:1px solid var(--library-border)}\n.saker-method-personal summary{cursor:pointer;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-personal-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:8px;margin-top:10px}\n.saker-method-personal-list button{\n  display:grid;gap:4px;min-width:0;padding:11px 12px;border:1px solid var(--library-border);\n  border-radius:8px;background:var(--library-background);color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-method-personal-list button:hover{background:var(--library-hover)}\n.saker-method-personal-list button span{color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-workflow-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}\n.saker-workflow-card{\n  --flow-accent:var(--library-accent);\n  display:flex;flex-direction:column;min-width:0;padding:16px;border:1px solid var(--library-border);\n  border-top:3px solid var(--flow-accent);border-radius:10px;background:var(--library-background)\n}\n.saker-workflow-head{display:flex;align-items:center;justify-content:space-between;gap:8px}\n.saker-workflow-head span{color:var(--flow-accent);font-size:var(--saker-text-xs);font-weight:700;letter-spacing:.05em}\n.saker-workflow-head b{\n  padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--flow-accent) 9%,var(--library-background));\n  color:var(--flow-accent);font-size:var(--saker-text-xs);font-weight:700\n}\n.saker-workflow-card h4{margin:7px 0 0;font-size:var(--saker-text-lg);line-height:1.5}\n.saker-workflow-card>p{margin:5px 0 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-workflow-stages{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0 0;padding:0;list-style:none}\n.saker-workflow-stages li{\n  padding:3px 7px;border:1px solid var(--library-border);border-radius:5px;\n  color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;\n}\n.saker-workflow-card dl{display:grid;gap:7px;margin:12px 0 0}\n.saker-workflow-card dl>div{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px}\n.saker-workflow-card dt{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-workflow-card dd{margin:0;font-size:var(--saker-text-xs);line-height:1.5;overflow-wrap:anywhere}\n.saker-workflow-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:14px}\n.saker-workflow-actions>span{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-search input{\n  width:100%;min-height:38px;padding:6px 11px;border:1px solid var(--library-border);\n  border-radius:8px;background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-module-cats{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-cats button{\n  display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:4px 9px;\n  border:1px solid var(--library-border);border-radius:7px;background:var(--library-background);\n  color:var(--library-muted);font:inherit;font-size:var(--saker-text-sm);cursor:pointer;white-space:nowrap\n}\n.saker-module-cats button.active{color:var(--library-accent);border-color:color-mix(in srgb,var(--library-accent) 40%,var(--library-border));background:var(--library-accent-soft)}\n.saker-module-cats button span{font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-module-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}\n.saker-module-pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}\n.saker-module-pager>span{color:var(--library-muted);font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-module-card{\n  display:flex;flex-direction:column;align-items:stretch;min-width:0;min-height:132px;padding:13px;\n  border:1px solid var(--library-border);border-radius:9px;background:var(--library-background);\n  color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-module-card:hover,.saker-module-card:focus-visible{border-color:color-mix(in srgb,var(--library-accent) 45%,var(--library-border))}\n.saker-module-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}\n.saker-module-card-top>b{color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-card-top>span,.saker-module-reader-badges>span{\n  padding:2px 7px;border-radius:999px;font-size:var(--saker-text-xs);font-weight:650;line-height:1.5;\n}\n.saker-module-card-top>.ok,.saker-module-reader-badges>.ok,.saker-module-capabilities>.ok{color:var(--saker-ok,#18794e);background:color-mix(in srgb,var(--saker-ok,#18794e) 9%,var(--library-background))}\n.saker-module-card-top>.warn,.saker-module-reader-badges>.warn,.saker-module-capabilities>.warn{color:var(--saker-warn,#a16207);background:color-mix(in srgb,var(--saker-warn,#a16207) 10%,var(--library-background))}\n.saker-module-card-top>.bad,.saker-module-reader-badges>.bad,.saker-module-capabilities>.bad{color:var(--saker-danger,#c62828);background:color-mix(in srgb,var(--saker-danger,#c62828) 8%,var(--library-background))}\n.saker-module-card>strong{margin-top:8px;font-size:var(--saker-text-base);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-card-question{display:block;margin-top:5px;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-card>small{margin-top:auto;padding-top:10px;color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-reader-head h3{font-size:calc(var(--dsh-content-font-size,14px) * 1.4)}\n.saker-module-reader-head p{max-width:74ch;margin:6px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5}\n.saker-module-reader-head>div:first-child{flex:1 1 500px;min-width:0}\n.saker-module-reader-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-reader-badges>.maturity{color:var(--library-muted);background:color-mix(in srgb,var(--library-background) 94%,CanvasText 6%)}\n.saker-module-reader-body{display:flex;flex-direction:column;gap:14px;min-width:0}\n.saker-module-summary-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-summary-grid>div{padding:12px 13px;border:1px solid var(--library-border);border-radius:9px;min-width:0}\n.saker-module-summary-grid span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-summary-grid strong{display:block;margin-top:4px;font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-highlight{border-left:3px solid var(--saker-warn,#a16207)}\n.saker-module-highlight ul{margin:8px 0 0;padding-left:16px;columns:2;column-gap:24px}\n.saker-module-highlight li{break-inside:avoid;margin:3px 0;font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-reader-body h4{margin:0 0 8px;font-size:var(--saker-text-md)}\n.saker-module-matrix{display:grid;gap:8px}\n.saker-module-matrix>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:5px 10px;padding:11px 12px;border:1px solid var(--library-border);border-radius:8px}\n.saker-module-matrix b{grid-row:1/4;color:var(--library-accent);font-size:var(--saker-text-xs);font-weight:700}\n.saker-module-matrix strong{font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-matrix p,.saker-module-matrix small{margin:0;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-module-matrix small{color:var(--saker-warn,#a16207)}\n.saker-module-capabilities{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-capabilities>span{padding:3px 8px;border-radius:6px;font-size:var(--saker-text-xs);font-weight:600}\n.saker-module-sources{display:grid;gap:5px;margin:0;padding-left:16px}\n.saker-module-sources li{min-width:0;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-sources a{color:var(--library-accent);text-underline-offset:2px}\n.saker-module-reader-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}\n.saker-module-reader-topbar>.saker-settings-sub{margin:0}\n.saker-module-hero{\n  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px;align-items:start;\n  padding:20px;border:1px solid var(--library-border);border-radius:14px;\n  background:linear-gradient(135deg,color-mix(in srgb,var(--library-accent) 7%,var(--library-background)),var(--library-background) 52%)\n}\n.saker-module-hero-copy{min-width:0}\n.saker-module-hero h3{\n  margin:5px 0 0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.45);\n  line-height:1.5;letter-spacing:-.018em;overflow-wrap:anywhere\n}\n.saker-module-hero-copy>p{\n  max-width:76ch;margin:7px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5;\n}\n.saker-module-hero-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}\n.saker-module-hero-meta>span{\n  padding:3px 8px;border:1px solid var(--library-border);border-radius:999px;\n  color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;\n}\n.saker-module-hero-side{display:grid;gap:12px;justify-items:end;min-width:150px}\n.saker-module-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-facts>div{\n  min-width:0;padding:14px 16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background)\n}\n.saker-module-facts span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-facts strong{display:block;margin-top:4px;font-size:var(--saker-text-md);line-height:1.5;font-weight:560;overflow-wrap:anywhere}\n.saker-module-section-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}\n.saker-module-panel{\n  min-width:0;padding:16px;border:1px solid var(--library-border);border-radius:12px;\n  background:var(--library-background)\n}\n.saker-module-panel h4{margin:0 0 10px;color:var(--library-ink);font-size:var(--saker-text-md);line-height:1.5}\n.saker-module-panel-warn{\n  border-left:3px solid color-mix(in srgb,var(--saker-warn,#a16207) 62%,var(--library-border));\n  background:color-mix(in srgb,var(--saker-warn,#a16207) 3%,var(--library-background))\n}\n.saker-module-prose{margin:0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-inputlist,.saker-module-checklist{display:grid;gap:8px;margin:0;padding:0;list-style:none}\n.saker-module-inputlist li{\n  display:flex;align-items:baseline;justify-content:space-between;gap:10px;\n  padding:8px 10px;border:1px solid var(--library-border);border-radius:8px\n}\n.saker-module-inputlist strong{min-width:0;font-size:var(--saker-text-sm);font-weight:600;overflow-wrap:anywhere}\n.saker-module-inputlist small{flex:none;color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-checklist li{\n  position:relative;padding-left:16px;color:var(--library-muted);font-size:var(--saker-text-sm);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-module-checklist li::before{\n  content:\"\";position:absolute;left:0;top:.62em;width:6px;height:6px;border-radius:50%;\n  background:var(--library-accent)\n}\n.saker-module-reqgroups{display:grid;gap:6px;margin:0 0 10px}\n.saker-module-reqgroups>div{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-reqgroups span{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-reqgroups b{\n  padding:2px 7px;border:1px solid var(--library-border);border-radius:999px;\n  font-size:var(--saker-text-xs);font-weight:600\n}\n.saker-module-knowledge{display:grid;gap:10px}\n.saker-module-knowledge>div{padding:9px 10px;border:1px solid var(--library-border);border-radius:8px}\n.saker-module-knowledge strong{display:block;font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-knowledge code{\n  display:block;margin-top:4px;padding:5px 7px;border-radius:5px;background:var(--saker-surface-muted);\n  color:var(--library-ink);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;\n  font-size:var(--saker-text-xs);overflow-wrap:anywhere\n}\n.saker-module-knowledge small{display:block;margin-top:4px;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-module-matrix-label{display:block;margin-bottom:2px;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-matrix>div{grid-template-columns:42px repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-matrix b{grid-row:auto}\n.saker-module-matrix p,.saker-module-matrix small{margin:0}\n@container (max-width:760px){\n  .saker-module-hero{grid-template-columns:minmax(0,1fr);gap:14px}\n  .saker-module-hero-side{justify-items:start}\n  .saker-module-facts,.saker-module-section-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix>div{grid-template-columns:32px minmax(0,1fr)}\n  .saker-module-matrix>div>div{grid-column:2}\n}\n.saker-work-mode-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}\n.saker-work-mode{\n  display:grid;grid-template-columns:30px minmax(0,1fr);gap:9px;min-width:0;padding:12px;\n  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:9px;\n  background:var(--dsw-alias-bg-base,transparent);color:var(--dsw-alias-label-primary,inherit);\n  font:inherit;text-align:left;cursor:pointer\n}\n.saker-work-mode:hover{background:var(--dsw-alias-bg-hover,rgba(128,128,128,.08))}\n.saker-work-mode.active{border-color:var(--dsw-alias-state-business-primary,#4b74d9);background:var(--dsw-alias-state-business-primary-alpha,rgba(75,116,217,.08))}\n.saker-work-mode-icon{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:7px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.08));font-size:var(--saker-text-lg)}\n.saker-work-mode strong{display:block;font-size:var(--saker-text-md);line-height:1.5}\n.saker-work-mode small{display:block;margin-top:3px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--saker-text-xs);line-height:1.5;white-space:normal}\n@container (max-width:760px){\n  .saker-method-flowline{grid-template-columns:repeat(3,minmax(0,1fr))}\n  .saker-method-facts,.saker-module-summary-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-method-runtime-steps{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-workflow-grid,.saker-module-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-highlight ul{columns:1}\n}\n@container (max-width:480px){\n  .saker-method-flowline,.saker-method-runtime-steps{grid-template-columns:minmax(0,1fr)}\n  .saker-method-hero,.saker-method-runtime{padding:14px}\n  .saker-work-mode-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix>div{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix b{grid-row:auto}\n}\n\n.saker-settings-knowledge{max-width:1180px}\n.saker-kb-browsebar{\n  display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;min-width:0;\n  padding-bottom:2px;border-bottom:1px solid var(--library-border)\n}\n.saker-kb-browsebar>.saker-settings-tabs{flex:1 1 360px;margin:0}\n.saker-kb-search{flex:1 1 260px;min-width:0;max-width:430px}\n.saker-kb-search input{\n  width:100%;min-height:34px;padding:5px 9px;border:1px solid var(--library-border);border-radius:7px;\n  background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-kb-loaded{flex:none;padding-bottom:7px;color:var(--library-muted);font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-kb-scopeline{\n  display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;padding:9px 11px;\n  border:1px solid var(--library-border);border-radius:8px;\n  background:color-mix(in srgb,var(--library-background) 96%,CanvasText 4%)\n}\n.saker-kb-scopeline strong{font-size:var(--saker-text-sm)}\n.saker-kb-scopeline span{color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-kb-scopeline span+span::before{content:\"·\";margin-right:8px;color:var(--library-border)}\n.saker-settings-knowledge .saker-settings-list{border-radius:10px;overflow:hidden}\n.saker-settings-knowledge .saker-settings-row{min-height:56px}\n.saker-kb-emptyactions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}\n.saker-settings-knowledge .saker-kb-detailbody{\n  min-width:0;max-width:100%;padding:16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background)\n}\n.saker-settings-knowledge .saker-wb-original{\n  max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;user-select:text;\n  -webkit-user-select:text;padding:12px;border:1px solid var(--library-border);border-radius:8px;\n  background:color-mix(in srgb,var(--library-background) 97%,CanvasText 3%)\n}\n.saker-kb-remove{\n  padding:12px 14px;border:1px solid color-mix(in srgb,var(--saker-danger,#c62828) 30%,var(--library-border));\n  border-radius:9px;background:color-mix(in srgb,var(--saker-danger,#c62828) 4%,var(--library-background))\n}\n.saker-kb-remove p{margin:5px 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n@container (max-width:700px){\n  .saker-kb-browsebar{align-items:stretch}\n  .saker-kb-search{max-width:none;flex-basis:100%}\n  .saker-kb-loaded{padding-bottom:4px}\n}\n\n/* Responsive tabular views. The narrow layout keeps all operational facts,\n   but moves context below the primary record instead of shrinking cells until\n   status chips and actions touch or cross their borders. */\n.saker-wb-v2 .saker-wb-table .saker-wb-mobile-context,\n.saker-wb-v2 .saker-wb-table .saker-wb-mobile-result,\n.saker-wb-v2 .saker-wb-table .saker-findings-mobile-scope,\n.saker-wb-v2 .saker-ov-table .saker-ov-mobile-scope{display:none}\n.saker-wb-v2 .saker-wb-table .saker-wb-linkbtn,\n.saker-wb-v2 .saker-ov-table .saker-ov-textbtn{\n  white-space:normal;overflow-wrap:anywhere;line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-task-table .saker-wb-chip{\n  max-width:100%;white-space:normal;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-record{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;\n  white-space:normal;overflow:hidden;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-mobile-scope{\n  margin-top:3px;min-width:0;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-mobile-scope small{\n  display:block;color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92)\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-nav{height:60px;flex-basis:60px;padding:0 16px}\n  .saker-wb-v2 .saker-wb-context.is-top-level{height:48px;min-height:48px;padding:4px 12px}\n  .saker-wb-v2 .saker-wb-context.is-top-level>.saker-wb-btn.subtle{display:none}\n  .saker-wb-v2 .saker-wb-task-table .saker-col-project,\n  .saker-wb-v2 .saker-wb-task-table .saker-col-updated,\n  .saker-wb-v2 .saker-findings-table .saker-col-target,\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-scope{display:none}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-task{width:43%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-state{width:18%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-result{width:27%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-view{width:12%!important}\n  .saker-wb-v2 .saker-findings-table col.saker-col-finding{width:53%!important}\n  .saker-wb-v2 .saker-findings-table col.saker-col-severity{width:13%!important}\n  .saker-wb-v2 .saker-findings-table col.saker-col-check{width:18%!important}\n  .saker-wb-v2 .saker-findings-table col.saker-col-action{width:16%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-record{width:52%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-severity{width:12%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-check{width:18%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-action{width:18%!important}\n  .saker-wb-v2 .saker-wb-table .saker-wb-mobile-context,\n  .saker-wb-v2 .saker-wb-table .saker-findings-mobile-scope,\n  .saker-wb-v2 .saker-ov-mobile-scope{display:block}\n  .saker-wb-v2 .saker-wb-task-table td.saker-col-state,\n  .saker-wb-v2 .saker-wb-task-table td.saker-col-view,\n  .saker-wb-v2 .saker-findings-table td.saker-col-action,\n  .saker-wb-v2 .saker-ov-table td.saker-ov-col-action{\n    padding-inline:12px\n  }\n}\n@container (max-width:620px){\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro{display:block;text-align:left}\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro>div:first-child{text-align:left}\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro-actions{margin-top:10px}\n  .saker-wb-v2 .saker-wb-task-table .saker-col-result{display:none}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-task{width:52%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-state{width:24%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-view{width:24%!important}\n  .saker-wb-v2 .saker-wb-task-table .saker-wb-mobile-result{margin-top:2px}\n}\n@media (max-height:700px){\n  .saker-native-settings{padding-block:10px 6px}\n  .saker-settings-library,\n  .saker-settings-methods{gap:10px}\n  .saker-settings-methods>.saker-settings-header .saker-settings-heading p,\n  .saker-settings-knowledge>.saker-settings-header .saker-settings-heading p,\n  .saker-method-sectionhead .saker-method-kicker{display:none}\n  .saker-method-v2-tabs{width:100%}\n  .saker-method-v2-tabs button{flex:1 1 0;min-width:0}\n  .saker-method-sectionhead{gap:6px}\n  .saker-method-sectionhead h3{font-size:calc(var(--dsh-content-font-size,14px) * 1.25)}\n  .saker-module-search{margin-top:0}\n  .saker-module-cats{\n    flex-wrap:wrap;overflow:visible;padding-bottom:0\n  }\n  .saker-module-cats button{flex:0 0 auto}\n  .saker-module-grid{gap:8px}\n  .saker-kb-browsebar{gap:8px}\n  .saker-knowledge-editor{gap:8px}\n  .saker-knowledge-editor textarea{height:120px;min-height:120px;max-height:120px}\n}\n\n.dsh-chat-method-select{\n  display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;\n  border:1px solid var(--dsw-alias-border-l2);border-radius:7px;\n  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit\n}\n.dsh-chat-method-select>span{\n  color:var(--dsw-alias-label-secondary);font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap\n}\n.dsh-chat-method-select select{\n  max-width:138px;border:0;outline:0;background:transparent;color:inherit;font:inherit;cursor:pointer\n}\n.dsh-chat-method-select select:disabled{cursor:wait;opacity:.55}\n\n.saker-method-compact{display:flex;flex-direction:column;gap:12px}\n.saker-method-compact-head{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:16px;\n  padding:12px 14px;border:1px solid var(--library-border);border-radius:9px;background:var(--library-background)\n}\n.saker-method-compact-head>.saker-settings-button{flex:0 0 auto;white-space:nowrap}\n.saker-method-compact-head h3{margin:0 0 3px;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-method-compact-head p{margin:0;max-width:68ch;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-method-compact-facts{\n  display:grid;grid-template-columns:minmax(0,1fr);margin:0;border:1px solid var(--library-border);\n  border-radius:7px;overflow:hidden;background:var(--library-background)\n}\n.saker-method-compact-facts>div{\n  display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px;min-width:0;padding:7px 10px;\n  border-top:1px solid var(--library-border)\n}\n.saker-method-compact-facts>div:first-child{border-top:0}\n.saker-method-compact-facts dt{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-compact-facts dd{margin:0;line-height:1.5;overflow-wrap:anywhere}\n.saker-method-compact-more{\n  border:1px solid var(--library-border);border-radius:8px;background:var(--library-background)\n}\n.saker-method-compact-more>summary{\n  padding:10px 12px;color:var(--library-muted);font-weight:600;cursor:pointer\n}\n.saker-method-compact-steps{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0;padding:0 12px 8px;list-style:none\n}\n.saker-method-compact-steps li{display:flex;align-items:center;gap:7px;min-width:0;padding:7px 9px;border-radius:6px;background:color-mix(in srgb,var(--library-background) 92%,var(--library-border))}\n.saker-method-compact-steps span{color:var(--library-accent);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700}\n.saker-method-compact-steps strong{font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere}\n.saker-method-compact-more>.saker-settings-sub{margin:4px 12px}\n\n.saker-settings-methods{gap:12px}\n.saker-settings-methods>.saker-settings-header{padding-bottom:2px}\n.saker-flow-list{\n  display:flex;flex-direction:column;border:1px solid var(--library-border);border-radius:9px;overflow:hidden\n}\n.saker-flow-row{border-top:1px solid var(--library-border);background:var(--library-background)}\n.saker-flow-row:first-child{border-top:0}\n.saker-flow-row>summary{\n  display:grid;grid-template-columns:minmax(0,1fr) auto 14px;gap:12px;align-items:center;\n  padding:11px 12px;cursor:pointer;list-style:none\n}\n.saker-flow-row>summary::-webkit-details-marker{display:none}\n.saker-flow-row>summary::after{\n  content:\"\";width:7px;height:7px;border:solid var(--library-muted);border-width:0 1.5px 1.5px 0;\n  transform:rotate(45deg);transition:transform .15s ease;margin-left:2px\n}\n.saker-flow-row[open]>summary::after{transform:rotate(225deg)}\n.saker-flow-row>summary:hover{background:color-mix(in srgb,var(--library-background) 94%,var(--library-border))}\n.saker-flow-row-main{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 9px;min-width:0}\n.saker-flow-row-kicker{\n  color:var(--flow-accent,var(--library-accent));font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;letter-spacing:.05em;white-space:nowrap\n}\n.saker-flow-row-main strong{min-width:0;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-flow-row-main small{\n  grid-column:1/-1;min-width:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-flow-row-meta{display:flex;align-items:center;gap:7px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap}\n.saker-flow-row-meta b{\n  padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--flow-accent,var(--library-accent)) 9%,var(--library-background));\n  color:var(--flow-accent,var(--library-accent));font-weight:650\n}\n.saker-flow-row-meta em{font-style:normal}\n.saker-flow-row-body{display:grid;gap:10px;padding:0 12px 12px 12px}\n.saker-flow-row-stages{display:flex;flex-wrap:wrap;gap:5px;margin:0;padding:0;list-style:none}\n.saker-flow-row-stages li{\n  padding:3px 7px;border:1px solid var(--library-border);border-radius:5px;\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere\n}\n.saker-flow-row-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}\n.saker-flow-row-facts>div{\n  min-width:0;padding:7px 9px;border-radius:6px;\n  background:color-mix(in srgb,var(--library-background) 94%,var(--library-border))\n}\n.saker-flow-row-facts dt{color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:650}\n.saker-flow-row-facts dd{margin:3px 0 0;font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere}\n.saker-flow-row-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.saker-flow-row-actions>span{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n\n.saker-knowledge-page,.saker-knowledge-detail-page,.saker-knowledge-editor-page{min-width:0}\n.saker-knowledge-searchrow{\n  display:flex;align-items:center;gap:10px\n}\n.saker-knowledge-searchrow input{\n  flex:1;min-width:0;height:36px;padding:6px 11px;border:1px solid var(--library-border);border-radius:8px;\n  background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-knowledge-searchrow>span{\n  flex:none;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-variant-numeric:tabular-nums\n}\n.saker-knowledge-list{\n  display:flex;flex-direction:column;max-height:min(42vh,360px);overflow:auto;overscroll-behavior:contain;\n  border:1px solid var(--library-border);border-radius:9px\n}\n.saker-knowledge-listhead,.saker-knowledge-row{\n  display:grid;grid-template-columns:minmax(0,1fr) 64px 130px 92px;gap:10px;align-items:center\n}\n.saker-knowledge-listhead{\n  position:sticky;top:0;z-index:1;\n  padding:8px 12px;background:color-mix(in srgb,var(--library-background) 92%,var(--library-border));color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;letter-spacing:.04em\n}\n.saker-knowledge-row{\n  width:100%;min-width:0;padding:10px 12px;border:0;border-top:1px solid var(--library-border);\n  background:var(--library-background);color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-knowledge-row:hover,.saker-knowledge-row:focus-visible{background:color-mix(in srgb,var(--library-background) 92%,var(--library-border))}\n.saker-knowledge-title{display:flex;min-width:0;flex-direction:column;gap:2px}\n.saker-knowledge-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-knowledge-title small{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n  color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);line-height:1.5;overflow-wrap:anywhere\n}\n.saker-knowledge-type,.saker-knowledge-source{\n  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)\n}\n.saker-knowledge-row time{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);text-align:right;white-space:nowrap}\n.saker-knowledge-editor{display:flex;flex-direction:column;gap:12px}\n.saker-knowledge-editor textarea{\n  height:clamp(180px,30vh,260px);min-height:180px;max-height:260px;resize:vertical\n}\n.saker-knowledge-empty{padding-block:24px}\n@container (max-width:640px){\n  .saker-method-compact-steps{grid-template-columns:1fr 1fr}\n  .saker-flow-row>summary{grid-template-columns:minmax(0,1fr) 14px}\n  .saker-flow-row-meta{justify-content:flex-start}\n  .saker-flow-row-meta{grid-column:1}\n  .saker-flow-row>summary::after{grid-column:2;grid-row:1}\n  .saker-flow-row-facts{grid-template-columns:minmax(0,1fr)}\n  .saker-knowledge-listhead,.saker-knowledge-row{grid-template-columns:minmax(0,1fr) 58px 74px}\n  .saker-knowledge-source,.saker-knowledge-head-source{display:none}\n}\n@container (max-width:420px){\n  .saker-method-compact-head{flex-direction:column}\n  .saker-method-compact-facts>div{grid-template-columns:1fr;gap:2px}\n}\n@media (max-height:700px){\n  .saker-knowledge-editor textarea{height:120px;min-height:120px;max-height:120px}\n}\n";
 var SAKER_DESIGN_CSS = "/* Saker design system 1.0\n   One type scale, one spacing scale, one control rhythm. Host typography and\n   color variables stay the source of truth; this layer only replaces Saker's\n   own cards, controls and panels. */\n.saker-wb,\n.dsh-chat-setup,\n.dsh-task-workspace {\n  --saker-accent: var(--dsw-alias-state-business-primary, #4b74d9);\n  --saker-accent-soft: color-mix(in srgb, var(--saker-accent) 12%, transparent);\n  --saker-accent-faint: color-mix(in srgb, var(--saker-accent) 6%, transparent);\n  --saker-ok: color-mix(in srgb, #2f8a58 66%, CanvasText 34%);\n  --saker-ok-bg: color-mix(in srgb, #2f8a58 12%, Canvas);\n  --saker-warn: color-mix(in srgb, #b45309 62%, CanvasText 38%);\n  --saker-warn-bg: color-mix(in srgb, #b45309 12%, Canvas);\n  --saker-bad: color-mix(in srgb, #c62828 66%, CanvasText 34%);\n  --saker-bad-bg: color-mix(in srgb, #c62828 12%, Canvas);\n  --saker-danger: var(--dsh-danger, #c62828);\n  --saker-line: color-mix(in srgb, CanvasText 10%, transparent);\n  --saker-line-strong: color-mix(in srgb, CanvasText 16%, transparent);\n  --saker-surface: color-mix(in srgb, Canvas 98%, CanvasText 2%);\n  --saker-surface-strong: color-mix(in srgb, Canvas 95%, CanvasText 5%);\n  --saker-text-2: var(--dsh-text-secondary, color-mix(in srgb, CanvasText 68%, Canvas 32%));\n  --saker-text-3: var(--dsh-text-tertiary, color-mix(in srgb, CanvasText 52%, Canvas 48%));\n  --saker-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.05);\n  --saker-shadow-pop: 0 12px 40px rgba(0,0,0,.16);\n  --saker-radius-card: 12px;\n  --saker-radius-control: 6px;\n}\n\n/* ---------------------------------------------------------------- chat */\n.dsh-chat-setup .dsh-chat-compact-bar {\n  min-height: 36px;\n  height: auto;\n  max-height: none;\n  padding: 4px 0;\n  gap: 4px;\n  border: 0;\n  background: transparent;\n}\n.dsh-chat-setup .dsh-chat-method-chip,\n.dsh-chat-setup .dsh-chat-toolbar-button,\n.dsh-chat-setup .dsh-chat-status-chip {\n  height: 32px;\n  padding: 0 8px;\n  border: 1px solid transparent;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n.dsh-chat-setup .dsh-chat-method-chip:hover,\n.dsh-chat-setup .dsh-chat-toolbar-button:hover {\n  border-color: var(--saker-line);\n  background: var(--saker-surface-strong);\n  color: var(--saker-text-2);\n}\n.dsh-chat-setup .dsh-chat-method-chip { color: inherit; font-weight: 600; max-width: 360px; }\n.dsh-chat-setup .dsh-chat-method-chip > span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.dsh-chat-setup .dsh-chat-status-chip {\n  cursor: pointer;\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  color: var(--saker-text-3);\n}\n.dsh-chat-setup .dsh-chat-status-chip:hover {\n  border-color: var(--saker-line);\n  background: var(--saker-surface-strong);\n  color: var(--saker-text-2);\n}\n.dsh-chat-setup .dsh-chat-status-dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: var(--saker-ok);\n  box-shadow: 0 0 0 2px var(--saker-ok-bg);\n}\n.dsh-chat-setup .dsh-chat-more-button { margin-left: auto; }\n.dsh-chat-setup .dsh-chat-toolbar-button svg,\n.dsh-chat-setup .dsh-chat-method-chip svg { opacity: .82; }\n\n.dsh-chat-setup .dsh-chat-more,\n.dsh-chat-setup .dsh-chat-prompt {\n  max-height: min(64vh, 560px);\n  padding: 16px;\n  margin: 0;\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--dsh-bg-primary, Canvas);\n  box-shadow: var(--saker-shadow-pop);\n  display: flex;\n  flex-direction: column;\n  overflow: hidden;\n}\n.dsh-chat-setup .dsh-chat-more > .dsh-chat-panel-head,\n.dsh-chat-setup .dsh-chat-prompt > .dsh-chat-panel-head {\n  margin: 0 -16px 12px;\n  padding: 12px 16px;\n  border-bottom: 1px solid var(--saker-line);\n  background: var(--dsh-bg-primary, Canvas);\n}\n.dsh-chat-setup .dsh-chat-panel-head strong { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.dsh-chat-setup .dsh-chat-panel-head button {\n  height: 28px;\n  padding: 0 8px;\n  border: 1px solid transparent;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n}\n.dsh-chat-setup .dsh-chat-panel-head button:hover {\n  border-color: var(--saker-line);\n  background: var(--saker-surface-strong);\n}\n.dsh-chat-setup .dsh-chat-settings-actions {\n  gap: 8px;\n  margin: 12px -16px 0;\n  padding: 12px 16px;\n  border-top: 1px solid var(--saker-line);\n  background: var(--dsh-bg-primary, Canvas);\n}\n.dsh-chat-setup .dsh-chat-settings-body { flex: 1 1 auto; min-height: 0; overflow: auto; }\n.dsh-chat-setup .dsh-chat-compact-menu-body {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n}\n.dsh-chat-setup .dsh-chat-compact-menu-body button {\n  height: 36px;\n  padding: 0 12px;\n  border: 1px solid transparent;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n  text-align: left;\n}\n.dsh-chat-setup .dsh-chat-compact-menu-body button:hover {\n  border-color: var(--saker-line);\n  background: var(--saker-surface-strong);\n  color: inherit;\n}\n.dsh-chat-setup .dsh-chat-fields,\n.dsh-chat-setup .dsh-limit-row { gap: 8px; margin: 8px 0; }\n.dsh-chat-setup .dsh-chat-field { gap: 4px; margin: 8px 0; }\n.dsh-chat-setup .dsh-chat-field > span,\n.dsh-chat-setup .dsh-chat-target span,\n.dsh-chat-setup .dsh-chat-exclude span,\n.dsh-chat-setup .dsh-limit-row label {\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  color: var(--saker-text-2);\n}\n.dsh-chat-setup .dsh-chat-field > input,\n.dsh-chat-setup .dsh-chat-field > textarea,\n.dsh-chat-setup .dsh-chat-field > select,\n.dsh-chat-setup .dsh-chat-target input,\n.dsh-chat-setup .dsh-chat-target textarea,\n.dsh-chat-setup .dsh-chat-exclude textarea,\n.dsh-chat-setup .dsh-limit-row input {\n  min-height: 32px;\n  border: 1px solid var(--saker-line-strong);\n  border-radius: 6px;\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  padding: 4px 8px;\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.dsh-chat-setup .dsh-chat-field > textarea,\n.dsh-chat-setup .dsh-chat-target textarea,\n.dsh-chat-setup .dsh-chat-exclude textarea { min-height: 76px; }\n.dsh-chat-setup .dsh-chat-field > input:focus,\n.dsh-chat-setup .dsh-chat-field > textarea:focus,\n.dsh-chat-setup .dsh-chat-field > select:focus,\n.dsh-chat-setup .dsh-chat-target input:focus,\n.dsh-chat-setup .dsh-chat-target textarea:focus,\n.dsh-chat-setup .dsh-chat-exclude textarea:focus {\n  outline: none;\n  border-color: var(--saker-accent);\n  box-shadow: 0 0 0 3px var(--saker-accent-soft);\n}\n.dsh-chat-setup .dsh-settings-nav {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding: 4px;\n  border: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: var(--saker-surface);\n}\n.dsh-chat-setup .dsh-settings-nav button {\n  min-height: 48px;\n  height: auto;\n  padding: 4px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  line-height: 1.5;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  justify-content: center;\n  gap: 0;\n  text-align: left;\n  width: 100%;\n}\n.dsh-chat-setup .dsh-settings-nav button strong { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.dsh-chat-setup .dsh-settings-nav button small { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.dsh-chat-setup .dsh-settings-nav button[aria-selected=\"true\"],\n.dsh-chat-setup .dsh-settings-nav button.is-active {\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-weight: 600;\n}\n.dsh-chat-setup .saker-panel-headtext strong { font-size: var(--dsh-content-font-size, 1em); }\n.dsh-chat-setup .saker-panel-subtitle,\n.dsh-chat-setup .saker-panel-section-desc { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-2); }\n\n/* ------------------------------------------------------- task / results */\n.dsh-task-workspace {\n  max-width: 1180px;\n  padding: 24px;\n  font-size: var(--dsh-content-font-size, inherit);\n  color: var(--dsh-text-primary, CanvasText);\n}\n.dsh-task-nav {\n  display: inline-flex;\n  gap: 4px;\n  width: auto;\n  padding: 4px;\n  margin-bottom: 16px;\n  border: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: var(--saker-surface);\n}\n.dsh-task-nav button {\n  height: 30px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.dsh-task-nav button[aria-current=\"page\"] {\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-weight: 600;\n}\n.dsh-task-workspace .dsh-task-heading { margin-bottom: 16px; gap: 12px; }\n.dsh-task-workspace .dsh-task-heading h2,\n.dsh-task-workspace .dsh-task-heading h3 {\n  margin: 0;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n  letter-spacing: -.01em;\n}\n.dsh-task-workspace .dsh-task-panel,\n.dsh-task-workspace .dsh-rtr-card,\n.dsh-task-workspace .dsh-rtr-detail,\n.dsh-task-workspace .dsh-rtr-cp-card,\n.dsh-task-workspace .dsh-rtr-dist,\n.dsh-task-workspace .dsh-rtr-notice,\n.dsh-task-workspace .dsh-rtr-preview {\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--saker-surface);\n  box-shadow: none;\n}\n.dsh-task-workspace .dsh-task-panel { padding: 16px; }\n.dsh-task-workspace .dsh-task-panel h3 { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.dsh-task-workspace .dsh-task-panel p { margin: 8px 0; line-height: 1.5; }\n.dsh-task-workspace button {\n  min-height: 32px;\n  border-radius: 6px;\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.dsh-task-workspace select,\n.dsh-task-workspace input:not([type=\"checkbox\"]):not([type=\"radio\"]),\n.dsh-task-workspace textarea {\n  min-height: 32px;\n  border: 1px solid var(--saker-line-strong);\n  border-radius: 6px;\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.dsh-task-workspace :focus-visible,\n.dsh-chat-setup :focus-visible,\n.saker-wb :focus-visible {\n  outline: 2px solid var(--saker-accent);\n  outline-offset: 2px;\n}\n\n/* ------------------------------------------------------------ workbench */\n.saker-wb { font-size: var(--dsh-content-font-size, inherit); }\n.saker-wb-nav {\n  width: 200px;\n  flex: 0 0 200px;\n  padding: 12px 8px;\n  gap: 12px;\n  background: var(--saker-surface);\n  border-right: 1px solid var(--saker-line);\n}\n.saker-wb-brand {\n  height: 36px;\n  padding: 0 8px;\n  gap: 8px;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n}\n.saker-wb-brand svg { width: 20px; height: 20px; }\n.saker-wb-group {\n  padding: 8px 8px 4px;\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  font-weight: 600;\n  letter-spacing: .02em;\n  color: var(--saker-text-3);\n}\n.saker-wb-navbtn {\n  height: 34px;\n  padding: 0 8px;\n  gap: 8px;\n  border-radius: 6px;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n}\n.saker-wb-navbtn:hover { background: var(--saker-surface-strong); }\n.saker-wb-navbtn.active {\n  background: var(--saker-accent-soft);\n  color: var(--saker-accent);\n  font-weight: 600;\n}\n.saker-wb-main { background: var(--dsh-bg-primary, Canvas); }\n.saker-wb-head {\n  min-height: 60px;\n  padding: 16px 24px;\n  gap: 8px;\n  border-bottom: 1px solid var(--saker-line);\n}\n.saker-wb-title {\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n  letter-spacing: -.01em;\n}\n.saker-wb-headtext { min-width: 0; }\n.saker-wb-headtext .saker-wb-sub { margin-top: 4px; }\n.saker-wb-sub { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-wb-content {\n  padding: 24px;\n  max-width: 1320px;\n  width: 100%;\n  margin: 0 auto;\n}\n.saker-wb-card {\n  padding: 16px;\n  margin-bottom: 12px;\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--saker-surface);\n}\n.saker-wb-card h3 { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; margin: 0 0 8px; }\n.saker-wb-kpis { gap: 12px; margin-bottom: 16px; }\n.saker-wb-kpi {\n  padding: 16px;\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--saker-surface);\n}\n.saker-wb-kpi b {\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n  letter-spacing: -.01em;\n  font-variant-numeric: tabular-nums;\n}\n.saker-wb-kpi span { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-dash-grid {\n  display: grid;\n  grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr);\n  gap: 16px;\n  align-items: start;\n}\n.saker-dash-grid .saker-wb-table th:nth-child(n+4),\n.saker-dash-grid .saker-wb-table td:nth-child(n+4) { display: none; }\n.saker-dash-grid .saker-wb-table { table-layout: fixed; }\n.saker-dash-grid .saker-wb-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.saker-dash-grid .saker-wb-table th:nth-child(1) { width: 58%; }\n.saker-dash-grid .saker-wb-table th:nth-child(2) { width: 16%; }\n.saker-dash-grid .saker-wb-table th:nth-child(3) { width: 26%; }\n.saker-dash-grid .saker-wb-table td:nth-child(3) { font-size: var(--dsh-content-font-size-secondary, 0.93em); }\n.saker-dash-side { display: flex; flex-direction: column; gap: 16px; }\n.saker-card-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 8px;\n}\n.saker-card-head h3 { margin: 0; }\n.saker-card-head .saker-wb-btn { height: 28px; padding: 0 8px; font-size: var(--dsh-content-font-size-secondary, 0.93em); }\n.saker-dash-list { display: flex; flex-direction: column; }\n.saker-dash-row {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr);\n  align-items: center;\n  gap: 4px 8px;\n  width: 100%;\n  padding: 8px;\n  border: 0;\n  border-top: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n.saker-dash-row:hover { background: var(--saker-surface-strong); }\n.saker-dash-kicker { font-size: var(--dsh-content-font-size-secondary, 0.93em); font-weight: 600; color: var(--saker-warn); white-space: nowrap; }\n.saker-dash-row-main {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n}\n.saker-dash-row .saker-wb-sub { grid-column: 2; }\n.saker-dash-all {\n  width: 100%;\n  height: 30px;\n  margin-top: 4px;\n  border: 0;\n  border-top: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  cursor: pointer;\n}\n.saker-dash-all:hover { background: var(--saker-surface-strong); }\n.saker-dash-empty {\n  padding: 16px 8px;\n  color: var(--saker-text-3);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n}\n.saker-dash-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }\n.saker-dash-stats b {\n  display: block;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n.saker-dash-stats span { display: block; margin-top: 4px; font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-wb-btn {\n  height: 32px;\n  padding: 0 12px;\n  gap: 4px;\n  border: 1px solid var(--saker-line-strong);\n  border-radius: 6px;\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 500;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n.saker-wb-btn:hover {\n  background: var(--saker-surface-strong);\n  border-color: var(--saker-line-strong);\n}\n.saker-wb-btn.primary {\n  border-color: var(--saker-accent);\n  background: var(--saker-accent);\n  color: #fff;\n}\n.saker-wb-btn.primary:hover { background: color-mix(in srgb, var(--saker-accent) 88%, #000); }\n.saker-wb-btn.danger { border-color: color-mix(in srgb, var(--saker-danger) 55%, transparent); color: var(--saker-danger); }\n.saker-wb-btn:disabled { opacity: .45; }\n.saker-wb-table { font-size: var(--dsh-content-font-size, 1em); border-collapse: separate; border-spacing: 0; }\n.saker-wb-table th {\n  padding: 0 12px 8px;\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  font-weight: 600;\n  color: var(--saker-text-3);\n  border-bottom: 1px solid var(--saker-line);\n}\n.saker-wb-table td {\n  height: 40px;\n  padding: 8px 12px;\n  border-top: 1px solid var(--saker-line);\n}\n.saker-wb-table tbody tr:hover { background: var(--saker-surface-strong); }\n.saker-wb-cell-main { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; max-width: 560px; }\n.saker-wb-cell-sub { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); max-width: 560px; }\n.saker-wb-chip {\n  min-height: 22px;\n  height: 22px;\n  padding: 0 8px;\n  border-radius: 6px;\n  border: 1px solid var(--saker-line);\n  background: var(--saker-surface-strong);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  font-weight: 500;\n}\n.saker-wb-chip.ok { background: var(--saker-ok-bg); border-color: color-mix(in srgb, var(--saker-ok) 35%, transparent); color: var(--saker-ok); }\n.saker-wb-chip.warn { background: var(--saker-warn-bg); border-color: color-mix(in srgb, var(--saker-warn) 35%, transparent); color: var(--saker-warn); }\n.saker-wb-chip.bad { background: var(--saker-bad-bg); border-color: color-mix(in srgb, var(--saker-bad) 35%, transparent); color: var(--saker-bad); }\n.saker-wb-tabs {\n  display: inline-flex;\n  gap: 4px;\n  padding: 4px;\n  margin-bottom: 16px;\n  border: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: var(--saker-surface);\n}\n.saker-wb-tab {\n  height: 30px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.saker-wb-tab.active {\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-weight: 600;\n}\n.saker-wb-empty,\n.saker-wb-error {\n  padding: 24px;\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--saker-surface);\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n  text-align: center;\n}\n.saker-wb-error { text-align: left; border-color: color-mix(in srgb, var(--saker-bad) 28%, var(--saker-line)); background: var(--saker-bad-bg); color: var(--saker-bad); }\n.saker-wb-notice {\n  padding: 8px 12px;\n  margin-bottom: 12px;\n  border: 1px solid color-mix(in srgb, var(--saker-accent) 22%, var(--saker-line));\n  border-radius: 6px;\n  background: var(--saker-accent-faint);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n}\n.saker-wb-notice.warn { border-color: color-mix(in srgb, var(--saker-warn) 30%, transparent); background: var(--saker-warn-bg); }\n.saker-wb-toolbar { gap: 8px; margin-bottom: 12px; }\n.saker-wb-search,\n.saker-wb-toolbar select,\n.saker-wb-scope select {\n  height: 32px;\n  border: 1px solid var(--saker-line-strong);\n  border-radius: 6px;\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-size: var(--dsh-content-font-size, 1em);\n  padding: 0 8px;\n}\n.saker-wb-search { flex: 1 1 240px; max-width: 360px; }\n.saker-wb-scope { gap: 8px; font-size: var(--dsh-content-font-size-secondary, 0.93em); }\n.saker-wb-pager { padding: 12px 0; font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-wb-pager .saker-wb-btn { height: 30px; }\n.saker-mod { grid-template-columns: 200px minmax(0, 1fr); gap: 16px; }\n.saker-mod-cats { padding: 8px; border: 1px solid var(--saker-line); border-radius: var(--saker-radius-card); background: var(--saker-surface); }\n.saker-mod-cat { height: 32px; padding: 0 8px; gap: 8px; font-size: var(--dsh-content-font-size, 1em); border-radius: 6px; }\n.saker-mod-cat.active { background: var(--saker-accent-soft); color: var(--saker-accent); }\n.saker-mod-subcat { min-height: 30px; padding: 0 8px; font-size: var(--dsh-content-font-size-secondary, 0.93em); border-radius: 6px; }\n.saker-mod-search { gap: 8px; flex-wrap: wrap; }\n.saker-mod-search input,\n.saker-mod-search select { height: 32px; font-size: var(--dsh-content-font-size, 1em); }\n.saker-mod-grid { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }\n.saker-mod-item { padding: 16px; gap: 12px; border: 1px solid var(--saker-line); border-radius: 6px; background: var(--saker-surface); transition: border-color 120ms ease, box-shadow 120ms ease; }\n.saker-mod-item.active { border-color: var(--saker-accent); background: var(--saker-accent-faint); }\n.saker-mod-item-title { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.saker-mod-item-sub { margin-top: 4px; font-size: var(--dsh-content-font-size-secondary, 0.93em); line-height: 1.5; color: var(--saker-text-2); }\n.saker-mod-fav { width: 28px; height: 28px; padding: 0; border-radius: 6px; font-size: var(--dsh-content-font-size, 1em); }\n.saker-mod-detail { width: min(480px, 94vw); padding: 24px; border-left: 1px solid var(--saker-line); box-shadow: -16px 0 40px rgba(0,0,0,.12); }\n.saker-mod-detail h3 { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.saker-mod-detail h4 { margin: 16px 0 8px; font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-mod-detail pre { padding: 12px; border: 1px solid var(--saker-line); border-radius: 6px; background: var(--saker-surface-strong); font-size: var(--dsh-content-font-size, 1em); line-height: 1.5; }\n.saker-roles { gap: 12px; }\n.saker-roles .saker-wb-card { padding: 16px; }\n.saker-roles select { height: 32px; font-size: var(--dsh-content-font-size, 1em); }\n.saker-wb-field { margin: 8px 0; font-size: var(--dsh-content-font-size-secondary, 0.93em); }\n.saker-wb-field input { height: 32px; font-size: var(--dsh-content-font-size, 1em); }\n.saker-graph { border: 1px solid var(--saker-line); border-radius: var(--saker-radius-card); background: var(--saker-surface); }\n.saker-graph-toolbar { gap: 8px; padding: 12px; border-bottom: 1px solid var(--saker-line); }\n.saker-graph-legend { gap: 8px; padding: 8px 12px; font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-graph-canvas { background: radial-gradient(circle at 1px 1px, var(--saker-line) 1px, transparent 0) 0 0 / 16px 16px, var(--dsh-bg-primary, Canvas); padding: 12px; }\n.saker-graph-node-title { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.saker-graph-node .saker-graph-node-sub { font-size: var(--dsh-content-font-size-secondary, 0.93em); fill: var(--saker-text-3); }\n.saker-graph-detail { padding: 12px; border-top: 1px solid var(--saker-line); }\n.saker-knowledge { gap: 16px; }\n.saker-knowledge .saker-wb-detail { flex-basis: min(440px, 40%); padding-left: 16px; }\n.saker-knowledge .saker-wb-card { padding: 12px 16px; }\n\n@media (max-width: 1100px) {\n  .saker-dash-grid { grid-template-columns: 1fr; }\n  .saker-wb-content { padding: 16px; }\n  .saker-mod { grid-template-columns: 1fr; }\n  .saker-mod-cats { display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: thin; }\n  .saker-mod-cat { width: auto; white-space: nowrap; }\n}\n@media (max-width: 760px) {\n  .saker-wb-head { padding: 12px 16px; }\n  .saker-wb-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .saker-mod-grid { grid-template-columns: 1fr; }\n}\n";
 function installDesignSystemStyles() {
 	if (typeof document === "undefined") return function () {};
@@ -5820,12 +6066,111 @@ function attentionLabel(kind) {
 function wbVerificationLabel(state) {
 	return ({ verified: "已验证", candidate: "待确认", "needs-recheck": "待复核", "not-reproduced": "未复现", fixed: "已处置" })[state] || state || "未知";
 }
+function wbReceiptCheckValue(row) {
+	var value = String((row && row.receiptCheck) || "");
+	return ["unchecked", "passed", "failed", "missing"].indexOf(value) >= 0 ? value : "unchecked";
+}
+function wbReceiptCheckLabel(value) {
+	return ({ unchecked: "未校验", passed: "校验通过", failed: "校验失败", missing: "缺原文" })[value] || "未校验";
+}
+function wbReceiptCheckTone(value) {
+	return value === "passed" ? "ok" : value === "failed" ? "bad" : value === "missing" ? "warn" : "";
+}
+function wbReceiptReasonLabel(value) {
+	var text = String(value || "");
+	var exact = {
+		"receipt original bytes missing": "缺少已保存的请求或响应原文",
+		"receipt digests not recorded": "未记录请求或响应摘要",
+		"receipt request bytes failed integrity validation": "请求原文与摘要不一致",
+		"receipt response bytes failed integrity validation": "响应原文与摘要不一致",
+		"receipt response bytes are not canonical base64": "响应原文编码不可核对",
+		"receipt status differs from saved response head": "状态码与保存的响应头不一致",
+		"receipt captured byte count differs from saved response body": "已保存字节数与响应正文不一致",
+		"receipt response byte count differs from saved response body": "已收到字节数与响应正文不一致",
+		"receipt byte check failed": "回执字节校验失败",
+		"no response received; byte check not performed": "未收到响应，未做字节校验",
+		"response original not received; byte check not performed": "未收到响应原文，未做字节校验",
+		"receipt request basis not recorded": "未记录请求基线",
+		"project receipt request basis incomplete": "项目请求基线不完整",
+		"project request basis changed": "项目请求已变化",
+		"receipt request version not recorded": "未记录请求版本",
+		"receipt request revision changed": "请求版本已变化",
+		"receipt belongs to a historical request version": "历史请求版本",
+		"current request version not found": "未找到当前请求版本",
+		"request version could not be checked": "无法核对请求版本"
+	};
+	return exact[text] || text;
+}
+function wbHttpStatusText(row) {
+	if (row && Number.isInteger(Number(row.statusCode)) && Number(row.statusCode) >= 100) return String(row.statusCode);
+	if (row && Number.isInteger(Number(row.status)) && Number(row.status) >= 100) return String(row.status);
+	if (row && (row.statusState === "no-response" || row.outcome)) return "无响应";
+	return "未记录";
+}
+function wbRequestVersionState(row) {
+	var value = String((row && row.requestVersionState) || "");
+	if (["current", "historical", "unchecked"].indexOf(value) >= 0) return value;
+	if (row && row.current === false) return "historical";
+	if (row && row.current === true) return "current";
+	return "unchecked";
+}
+function wbRequestVersionLabel(value) {
+	return ({ current: "与当前请求一致", historical: "历史请求版本", unchecked: "未核对" })[value] || "未核对";
+}
+function wbByteLabel(value) {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value + " 字节" : "未记录";
+}
+function wbPartialResponse(row) {
+	if (row && row.partialResponse === true) return true;
+	return !!(row && typeof row.capturedBytes === "number" && Number.isSafeInteger(row.capturedBytes)
+		&& typeof row.responseBytes === "number" && Number.isSafeInteger(row.responseBytes)
+		&& row.responseBytes > row.capturedBytes);
+}
+function wbScopeState(row) {
+	var value = String((row && row.scopeState) || "");
+	if (["in", "out", "unknown"].indexOf(value) >= 0) return value;
+	if (row && row.inScope === true) return "in";
+	if (row && row.inScope === false) return "out";
+	return "unknown";
+}
+function wbScopeStateLabel(value) {
+	return ({ in: "范围内", out: "范围外", unknown: "范围未记录" })[value] || "范围未记录";
+}
+function wbConfirmationState(row) {
+	var value = String((row && row.confirmationState) || "");
+	if (["confirmed", "unconfirmed", "unknown"].indexOf(value) >= 0) return value;
+	if (row && row.valid === true) return "confirmed";
+	if (row && row.valid === false) return "unconfirmed";
+	return "unknown";
+}
+function wbConfirmationLabel(value) {
+	return ({ confirmed: "已确认", unconfirmed: "未确认", unknown: "确认状态未记录" })[value] || "确认状态未记录";
+}
+function wbSourceLabel(value) {
+	var text = String(value || "");
+	return ({ "host-http-execution": "宿主执行", "host-project-http-execution": "项目执行",
+		import: "导入记录", manual: "手工登记" })[text] || (text || "未记录");
+}
+function wbOutcomeLabel(value) {
+	var text = String(value || "");
+	return ({ response: "已收到响应", "redirect-not-followed": "已收到响应（未跟随跳转）",
+		"response-limit": "已收到响应（达到采集上限）", timeout: "无响应 · 超时",
+		"transport-error": "无响应 · 传输失败", interrupted: "无响应 · 已中断" })[text] || wbNodeStateLabel(text || "未记录");
+}
+function wbIdentityLabel(value) {
+	var text = String(value || "");
+	return text === "anonymous" ? "匿名" : (text || "未记录");
+}
 function wbTime(value) {
 	if (!value) return "—";
 	var n = typeof value === "number" ? value : Date.parse(value);
 	if (!Number.isFinite(n)) return String(value).slice(0, 19);
 	try { return new Date(n).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }); }
 	catch (_) { return String(value).slice(0, 19); }
+}
+function wbByteSize(value) {
+	var n = Number(value) || 0;
+	return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? (n / 1024).toFixed(1) + " KB" : n + " 字节";
 }
 function wbReasonLabel(value) {
 	var text = String(value || "");
@@ -6047,10 +6392,24 @@ function wbCommandPendingError(commandId, message) {
 	error.commandId = commandId;
 	return error;
 }
+function wbQueryNotices(states) {
+	var seen = Object.create(null), notices = [];
+	(states || []).forEach(function (state) {
+		var list = state && state.meta && Array.isArray(state.meta.notices) ? state.meta.notices : [];
+		list.forEach(function (notice) {
+			var text = String(notice == null ? "" : notice).trim();
+			if (!text || seen[text]) return;
+			seen[text] = true;
+			notices.push(text);
+		});
+	});
+	return notices;
+}
 function useWorkbenchQuery(kind, context, tick, enabled, options) {
 	var filter = (options && options.filter) || {};
 	var page = (options && options.page) || { limit: 50 };
-	var key = wbQueryKey(kind, context, filter, page);
+	var sort = (options && options.sort) || {};
+	var key = wbQueryKey(kind, context, { filter: filter, sort: sort }, page);
 	var state = useState({ key: key, loading: enabled !== false, data: null, error: "", meta: null, kind: kind, stale: false });
 	var value = state[0], setValue = state[1];
 	var requestSeq = useRef(0);
@@ -6069,7 +6428,7 @@ function useWorkbenchQuery(kind, context, tick, enabled, options) {
 		var sessionId = String(base.entrySessionId || base.sessionId || "");
 		(sessionId ? scopeContextFor(sessionId) : Promise.resolve({}))
 			.then(function (scope) {
-				return api("workbench.query", { kind: kind, context: Object.assign({}, base, scope), filter: filter, page: page });
+				return api("workbench.query", { kind: kind, context: Object.assign({}, base, scope), filter: filter, sort: sort, page: page });
 			})
 			.then(function (response) {
 				if (current !== requestSeq.current) return;
@@ -6095,40 +6454,45 @@ function SakerWorkbenchIcon() {
 		h(SakerFalcon, { size: 22 }));
 }
 var SAKER_WB_NAV_V2 = [
-	{ group: "测试", items: [
-		{ id: "dashboard", label: "概览", icon: "dashboard" },
-		{ id: "tasks", label: "测试任务", icon: "tasks" },
-		{ id: "evidence", label: "发现与证据", icon: "findings" },
-		{ id: "attention", label: "待办事项", icon: "attention" },
+	{ group: "工作台", items: [
+		{ id: "dashboard", label: "总览", icon: "dashboard" },
+		{ id: "tasks", label: "任务", icon: "tasks" },
+		{ id: "evidence", label: "发现", icon: "findings" },
+		{ id: "assetmap", label: "资产", icon: "assets" },
+		{ id: "resources", label: "更多", icon: "more" },
 	] },
-	{ group: "资源", items: [
-		{ id: "resources", label: "配置与资料", icon: "modules" },
-		{ id: "logs", label: "执行日志", icon: "logs" },
-	] },
+];
+var SAKER_HOME_TABS_V2 = [
+	{ id: "overview", label: "概览" },
+	{ id: "projects", label: "项目与目标" },
+	{ id: "rounds", label: "轮次" },
+	{ id: "attention", label: "待办" },
 ];
 var SAKER_EVIDENCE_TABS_V2 = [
 	{ id: "findings", label: "发现" },
-	{ id: "traffic", label: "HTTP 记录" },
-	{ id: "assets", label: "资产与文件" },
 ];
 var SAKER_RESOURCE_TABS_V2 = [
-	{ id: "modules", label: "测试模块" },
-	{ id: "roles", label: "协作角色" },
-	{ id: "knowledge", label: "知识库" },
 	{ id: "capabilities", label: "工具清单" },
+	{ id: "http", label: "HTTP 记录" },
+	{ id: "files", label: "文件" },
+	{ id: "data", label: "数据管理" },
+	{ id: "diagnostics", label: "诊断" },
 ];
 var SAKER_TASK_TABS_V2 = [
-	{ id: "overview", label: "概览" },
-	{ id: "execution", label: "执行记录" },
-	{ id: "exploration", label: "测试路径" },
+	{ id: "overview", label: "总览" },
+	{ id: "execution", label: "记录" },
+	{ id: "exploration", label: "探索链路" },
 	{ id: "findings", label: "发现" },
-	{ id: "assets", label: "资产与文件" },
+	{ id: "assets", label: "测试资产" },
 ];
 function wbBusinessLabel(state) {
 	return ({
 		running: "运行中", "waiting-user": "待你处理", "turn-ended": "本回合结束",
 		paused: "已暂停", ended: "已结束", stopped: "已停止", failed: "失败", ready: "待开始",
 	})[state] || state || "未知";
+}
+function wbRoundScopeLabel(scope) {
+	return ({ current: "当前轮次", archived: "已归档轮次", all: "全部轮次" })[scope] || "当前轮次";
 }
 function wbBusinessTone(state) {
 	if (state === "running") return "ok";
@@ -6152,7 +6516,7 @@ function wbAttentionKindLabel(kind) {
 	})[kind] || "待办事项";
 }
 function wbGraphKindLabel(kind) {
-	return ({ root: "测试任务", work: "工作项", workflow: "测试流程", step: "步骤", attempt: "尝试",
+	return ({ root: "测试任务", project: "项目", service: "服务", work: "工作项", workflow: "测试流程", step: "步骤", attempt: "尝试",
 		asset: "资产", request: "请求", endpoint: "接口", check: "检查项", receipt: "HTTP 回执", finding: "发现", material: "文件", file: "文件" })[kind] || kind || "节点";
 }
 function wbNodeStateLabel(state) {
@@ -6161,9 +6525,11 @@ function wbNodeStateLabel(state) {
 		"cleanup-failed": "释放未确认", failed: "失败", pending: "待开始",
 		verified: "已验证", unverified: "未验证", candidate: "候选",
 		done: "已完成", "needs-recheck": "待复核",
-		settled: "已结算", reserved: "等待发送", dispatched: "传输中", cancelled: "未发送",
+		settled: "已结算", reserved: "等待发送", dispatched: "传输中", cancelled: "未发送", archived: "已归档",
 		current: "当前可用", historical: "历史可读", invalid: "完整性未通过",
-		completed: "已完成", "not-hit": "未命中", blocked: "受阻",
+		in: "范围内", out: "范围外", recorded: "已记录",
+		completed: "已完成", "not-hit": "已测未命中", blocked: "受阻",
+		confirmed: "已确认", unconfirmed: "待确认",
 		captured: "已采集", "not-tested": "未测", unknown: "未知" })[state] || state || "未知";
 }
 function wbExecutionKindLabel(kind) {
@@ -6173,21 +6539,51 @@ function wbEvidenceRefKindLabel(kind) {
 	return ({ request: "请求", execution: "执行回执", receipt: "执行回执", http: "执行回执",
 		file: "文件", material: "文件", asset: "资产", source: "来源", command: "命令" })[kind] || kind || "引用";
 }
+function wbFindingRequestRef(row) {
+	var refs = row && Array.isArray(row.evidenceRefs) ? row.evidenceRefs : [];
+	return refs.find(function (ref) {
+		return ref && String(ref.kind) === "request" && ref.id;
+	}) || null;
+}
+function wbTargetLabel(value, fallback) {
+	var text = String(value || "").trim();
+	if (!text) return fallback || "范围未记录";
+	var url = text.match(/https?:\/\/([^\s/?#]+)/i);
+	if (url) return url[1];
+	var ip = text.match(/\b((?:\d{1,3}\.){3}\d{1,3}(?::\d+)?)\b/);
+	if (ip) return ip[1];
+	var tokens = text.split(/\s+/);
+	var token = tokens.find(function (item) {
+		return /^[\w.-]+\.[a-z]{2,}(?::\d+)?$/i.test(item) || /^[\w.-]+\.[a-z0-9]+:\d+/i.test(item);
+	}) || tokens.find(function (item) { return /^[\w.-]+\/[\w./:-]+$/.test(item); }) || tokens[0];
+	return token.length > 48 ? token.slice(0, 46) + "…" : token;
+}
 function wbEvidenceQualityLabel(quality) {
 	return ({ current: "当前可用", historical: "历史可读", invalid: "完整性未通过",
 		unknown: "未核", "not-applicable": "不适用" })[quality] || quality || "未核";
 }
 function wbSelectionKey(ref) {
-	return ref ? [ref.kind, ref.rootId || "", ref.id || ""].join(":") : "";
+	return ref ? [ref.kind, ref.rootId || "", ref.roundId || "", ref.id || ""].join(":") : "";
+}
+function wbFindingRowKey(row) {
+	return ["finding", row && (row.sessionId || row.rootId || ""), row && (row.roundId || ""),
+		row && (row.findingId || row.id || "")].join(":");
 }
 function wbRootTitle(row) {
 	return String((row && row.title) || (row && row.rootId) || "未命名任务");
+}
+function wbRoundRowKey(row) {
+	return row && row.archived && row.roundId
+		? "task:" + row.roundId
+		: "task:" + ((row && (row.rootId || row.roundId)) || "");
 }
 function SakerWorkbenchNav(props) {
 	var collapsed = props.collapsed;
 	return h("nav", { className: "saker-wb-nav", "aria-label": "Saker 工作区导航" },
 		h("div", { className: "saker-wb-brand" }, h(SakerFalcon, { size: 22 }),
-			h("span", { className: "saker-wb-brand-name" }, "Saker"),
+			h("span", { className: "saker-wb-brandcopy" },
+				h("span", { className: "saker-wb-brand-name" }, "Saker"),
+				null),
 			h("button", { type: "button", className: "saker-wb-navtoggle",
 				title: collapsed ? "展开导航" : "收起导航", "aria-label": collapsed ? "展开导航" : "收起导航",
 				onClick: props.onToggle }, h(SakerNavIcon, { name: collapsed ? "expand" : "collapse", size: 14 }))),
@@ -6195,18 +6591,23 @@ function SakerWorkbenchNav(props) {
 			return h("div", { key: group.group, className: "saker-wb-navgroup" },
 				h("div", { className: "saker-wb-group" }, group.group),
 				group.items.map(function (item) {
+					var active = props.page === item.id
+						|| (item.id === "dashboard" && ["attention", "target"].indexOf(props.page) >= 0)
+						|| (item.id === "tasks" && props.page === "task")
+						|| (item.id === "resources" && ["logs", "resources"].indexOf(props.page) >= 0);
 					return h("button", { key: item.id, type: "button", title: item.label,
 						"aria-label": item.label,
-						className: "saker-wb-navbtn" + (props.page === item.id ? " active" : ""),
-						"aria-current": props.page === item.id ? "page" : undefined,
+						className: "saker-wb-navbtn" + (active ? " active" : ""),
+						"aria-current": active ? "page" : undefined,
 						onClick: function () { props.onNavigate(item.id); } },
 						h(SakerNavIcon, { name: item.icon, size: 16 }),
 						h("span", { className: "saker-wb-navlabel" }, item.label));
 				}));
 		}),
-		h("div", { className: "saker-wb-navfoot" },
-			h("span", null, collapsed ? "本地" : "本地工作台"),
-			collapsed ? null : h("small", null, "只读查询，不自动启动模型")));
+		h("div", { className: "saker-wb-navtools" },
+			h("span", { className: "saker-wb-navstatus" }, "本地工作空间"),
+			props.onRefresh ? h("button", { type: "button", className: "saker-wb-nav-refresh",
+				onClick: props.onRefresh, disabled: props.refreshing }, props.refreshing ? "刷新中…" : "刷新") : null));
 }
 function SakerDetailFrame(props) {
 	return h("aside", { className: "saker-wb-inspector", "aria-label": props.label || "详情" },
@@ -6215,8 +6616,8 @@ function SakerDetailFrame(props) {
 				props.eyebrow ? h("div", { className: "saker-wb-eyebrow" }, props.eyebrow) : null,
 				h("h2", { tabIndex: -1, ref: props.headingRef }, props.title || "详情")),
 			h("div", { className: "saker-wb-row" },
-				props.back ? h("button", { type: "button", className: "saker-wb-btn", onClick: props.back }, "返回上一条") : null,
-				h("button", { type: "button", className: "saker-wb-btn", onClick: props.onClose }, "关闭"))),
+				props.back && !props.returnLabel ? h("button", { type: "button", className: "saker-wb-btn", onClick: props.back }, "返回上一条") : null,
+				h("button", { type: "button", className: "saker-wb-btn", onClick: props.onClose }, props.returnLabel || "关闭"))),
 		props.tabs ? h("div", { className: "saker-wb-inspect-tabs", role: "tablist", "aria-label": "详情分区" }, props.tabs) : null,
 		h("div", { className: "saker-wb-inspector-body" }, props.children),
 		props.footer ? h("div", { className: "saker-wb-inspector-foot" }, props.footer) : null);
@@ -6224,50 +6625,98 @@ function SakerDetailFrame(props) {
 function SakerTaskTableV2(props) {
 	var rows = props.rows || [];
 	var compact = props.compact === true;
-	var columns = compact ? ["测试任务 / 范围", "状态", "结果 / 下一步"] : ["测试任务 / 范围", "状态", "结果 / 下一步", "资源释放", "更新时间"];
-	var widths = compact ? ["54%", "18%", "28%"] : ["38%", "14%", "28%", "10%", "10%"];
+	var columns = compact
+		? [
+			{ label: "测试任务 / 范围", className: "saker-col-task", width: "54%" },
+			{ label: "状态", className: "saker-col-state", width: "18%" },
+			{ label: "结果 / 下一步", className: "saker-col-result", width: "28%" }
+		]
+		: [
+			{ label: "任务", className: "saker-col-task", width: "26%" },
+			{ label: "项目 / 环境", className: "saker-col-project", width: "16%" },
+			{ label: "状态", className: "saker-col-state", width: "11%" },
+			{ label: "结果", className: "saker-col-result", width: "24%" },
+			{ label: "更新", className: "saker-col-updated", width: "12%" },
+			{ label: "视图", className: "saker-col-view", width: "11%" }
+		];
 	if (!rows.length) return h("div", { className: "saker-wb-empty" }, props.emptyText || "还没有测试任务。回到会话输入目标即可开始；这里不会自动启动模型。");
 	return h("div", { className: "saker-wb-table-wrap" },
 		h("table", { className: "saker-wb-table saker-wb-task-table" },
-			h("colgroup", null, widths.map(function (width, index) {
-				return h("col", { key: index, style: { width: width }, className: !compact && index >= 3 ? "saker-col-secondary" : "" });
+			h("colgroup", null, columns.map(function (column, index) {
+				return h("col", { key: index, className: column.className, style: { width: column.width } });
 			})),
-			h("thead", null, h("tr", null, columns.map(function (label, index) {
-				return h("th", { key: label, className: !compact && index >= 3 ? "saker-col-secondary" : "" }, label);
+			h("thead", null, h("tr", null, columns.map(function (column) {
+				return h("th", { key: column.label, className: column.className }, column.label);
 			}))),
 			h("tbody", null, rows.map(function (row) {
-				var key = "task:" + row.rootId;
-				var next = row.attentionReason || (row.reason ? wbReasonLabel(row.reason) :
-				row.cleanupState !== "clear" ? "并行任务待释放" :
-					"验证 " + (row.outcomeSummary?.verified || 0) + " · 待确认 " + (row.outcomeSummary?.pending || 0));
-				return h("tr", { key: row.rootId, tabIndex: 0, "data-saker-row": key,
-					className: props.selectedRoot === row.rootId ? "selected" : "",
-					onClick: function () { props.onOpen(row.rootId); },
-					onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onOpen(row.rootId); } } },
-					h("td", null, h("div", { className: "saker-wb-cell-main" }, wbRootTitle(row)),
-						h("div", { className: "saker-wb-cell-sub" },
-							[row.targetSummary, row.taskKind, "会话 " + String(row.rootId).slice(-8)].filter(Boolean).join(" · "))),
-					h("td", null, h("span", { className: "saker-wb-chip " + wbBusinessTone(row.businessState) }, wbBusinessLabel(row.businessState))),
-					h("td", null, next),
-					compact ? null : h("td", { className: "saker-col-secondary" }, row.cleanupState === "clear" ? "已核对" : row.cleanupState === "pending" ? "清理中" : "待确认"),
-					compact ? null : h("td", { className: "saker-col-secondary" }, wbTime(row.updatedAt)));
+				var rowKey = row.roundId || row.rootId;
+				var key = row.archived && row.roundId
+					? "task:" + row.roundId
+					: "task:" + (row.rootId || row.roundId);
+				var selected = props.selectedRowKey
+					? props.selectedRowKey === key
+					: props.selectedRoot === row.rootId;
+				var next = row.attentionReason || (row.cleanupState && row.cleanupState !== "clear"
+					? "并行任务待释放" : row.reason ? wbReasonLabel(row.reason) : "");
+				var outcome = row.outcomeSummary || {};
+				var target = row.targetSummary || "范围未记录";
+				var contextParts = row.archived ? ["历史轮次", target] : [target];
+				if (props.showContext) contextParts.push(row.projectKey || "", row.environmentId || "");
+				if (row.manuallyArchived) contextParts.push("手动归档");
+				if (row.workspaceState === "removed") contextParts.push("工作区已移除");
+				if (compact) contextParts.push(row.updatedAt ? wbTime(row.updatedAt) : "");
+				var projectEnv = [row.projectKey || "未归属", row.environmentId || ""].filter(Boolean).join(" · ");
+				var mobileResult = [
+					outcome.total ? (outcome.verified || 0) + " 已验证 · " + (outcome.pending || 0) + " 待核对" : "",
+					next
+				].filter(Boolean).join(" · ") || "未记录发现";
+				return h("tr", { key: rowKey, tabIndex: 0, "data-saker-row": key,
+					"aria-selected": selected ? "true" : "false",
+					className: selected ? "selected" : "",
+					onClick: function () { props.onOpen(row); },
+					onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onOpen(row); } } },
+					h("td", { className: "saker-col-task" },
+						compact
+							? h("div", { className: "saker-wb-cell-main", title: wbRootTitle(row) }, wbRootTitle(row))
+							: h("div", { className: "saker-wb-cell-main", title: wbRootTitle(row) }, wbRootTitle(row)),
+						h("div", { className: "saker-wb-cell-sub", title: target },
+							compact ? contextParts.filter(Boolean).join(" · ") : target),
+						compact ? null : h("div", { className: "saker-wb-cell-sub saker-wb-mobile-context" },
+							[projectEnv, row.updatedAt ? wbTime(row.updatedAt) : ""].filter(Boolean).join(" · ")),
+						compact ? null : h("div", { className: "saker-wb-cell-sub saker-wb-mobile-result" }, mobileResult)),
+					compact ? null : h("td", { className: "saker-col-project", title: projectEnv }, projectEnv),
+					h("td", { className: "saker-col-state" }, h("span", { className: "saker-wb-chip " + wbBusinessTone(row.businessState) }, wbBusinessLabel(row.businessState))),
+					h("td", { className: "saker-col-result saker-wb-task-result" },
+						outcome.total ? h("div", { className: "saker-wb-cell-main" },
+							(outcome.verified || 0) + " 已验证 · " + (outcome.pending || 0) + " 待核对") : null,
+						next ? h("div", { className: outcome.total ? "saker-wb-cell-sub" : "saker-wb-cell-main", title: next }, next)
+							: !outcome.total ? h("span", { className: "saker-wb-sub" }, "未记录发现") : null),
+					compact ? null : h("td", { className: "saker-col-updated num" }, wbTime(row.updatedAt)),
+					compact ? null : h("td", { className: "saker-col-view" },
+						h("button", { type: "button", className: "saker-wb-linkbtn",
+							onClick: function (event) { event.stopPropagation(); if (props.onOpenPath) props.onOpenPath(row); else props.onOpen(row); } }, "探索链路")));
 			}))));
 }
 function SakerTaskListToolbar(props) {
-	return h(SakerListToolbar, { text: props.text, onText: props.onText, placeholder: "搜索测试任务、目标或会话 ID",
-		filters: h("select", { "aria-label": "按状态筛选测试任务", value: props.state,
-			onChange: function (event) { props.onState(event.target.value); } },
-			h("option", { value: "" }, "全部状态"),
-			[["running", "运行中"], ["waiting-user", "待你处理"], ["turn-ended", "本回合结束"], ["paused", "已暂停"],
-				["ended", "已结束"], ["stopped", "已停止"], ["failed", "失败"]].map(function (item) {
-				return h("option", { key: item[0], value: item[0] }, item[1]);
-			})),
-		dirty: !!(props.text || props.state), onClear: props.onClear, loadedLabel: props.loadedLabel });
+	return h(SakerListToolbar, { text: props.text, onText: props.onText, placeholder: "搜索任务、目标或会话",
+		filters: h("span", { className: "saker-wb-row" },
+			h("select", { "aria-label": "按状态筛选测试任务", value: props.state,
+				onChange: function (event) { props.onState(event.target.value); } },
+				h("option", { value: "" }, "全部状态"),
+				[["running", "运行中"], ["waiting-user", "待你处理"], ["turn-ended", "本回合结束"], ["paused", "已暂停"],
+					["ended", "已结束"], ["stopped", "已停止"], ["failed", "失败"]].map(function (item) {
+					return h("option", { key: item[0], value: item[0] }, item[1]);
+				})),
+			props.onUnfiled ? h("select", { "aria-label": "按归属筛选测试任务", value: props.unfiled ? "unfiled" : "",
+				onChange: function (event) { props.onUnfiled(event.target.value === "unfiled"); } },
+				h("option", { value: "" }, "全部归属"), h("option", { value: "unfiled" }, "未归属")) : null),
+		dirty: !!(props.text || props.state || props.unfiled), onClear: props.onClear, loadedLabel: props.loadedLabel,
+		pagination: props.pagination });
 }
 function SakerPageIntro(props) {
-	return h("div", { className: "saker-wb-intro" },
+	return h("div", { className: "saker-wb-intro" + (props.eyebrow === "SAKER WORKSPACE" ? " saker-wb-intro-brand" : "") },
 		h("div", null,
-			props.eyebrow ? h("div", { className: "saker-wb-eyebrow" }, props.eyebrow) : null,
+			props.eyebrow === "SAKER WORKSPACE" ? h("div", { className: "saker-wb-eyebrow" }, props.eyebrow) : null,
 			h("h1", { className: "saker-wb-page-title" }, props.title),
 			props.subtitle ? h("p", { className: "saker-wb-page-sub" }, props.subtitle) : null),
 		props.actions ? h("div", { className: "saker-wb-intro-actions" }, props.actions) : null);
@@ -6280,6 +6729,703 @@ function SakerDetailTabs(props) {
 			onClick: function () { props.onChange(item.id); } }, item.label);
 	});
 }
+function SakerSettingsHeader(props) {
+	return h("header", { className: "saker-settings-header" },
+		h("div", { className: "saker-settings-heading" },
+			h("h2", { ref: props.titleRef, tabIndex: props.titleRef ? -1 : undefined }, props.title),
+			props.description ? h("p", null, props.description) : null),
+		props.actions ? h("div", { className: "saker-settings-actions" }, props.actions) : null);
+}
+function SakerSettingsListRow(props) {
+	return h("li", null, h("button", { type: "button", className: "saker-settings-row",
+		ref: props.buttonRef, onClick: props.onClick },
+		h("span", { className: "saker-settings-row-text" },
+			h("strong", null, props.title),
+			props.description ? h("span", null, props.description) : null),
+		props.label ? h("small", { className: "saker-settings-row-label" }, props.label) : null,
+		h("span", { className: "saker-settings-chevron", "aria-hidden": "true" })));
+}
+
+var SAKER_CORE_WORKFLOWS = [
+	{ id: "web-default", title: "Web 黑盒初测", kicker: "入口与攻击面", accent: "#4f46e5",
+		description: "从授权目标、身份和已有材料出发，建立页面与接口面，选择 2–3 条机理不同的验证路线。",
+		stages: ["范围与入口", "页面 / 接口", "JS / 参数", "定向验证", "证据复核"],
+		input: "授权 URL/域名、可用身份、JS/请求/日志", output: "攻击面、模块调用、确认/待补证/证伪" },
+	{ id: "api-auth-review", title: "API 越权核查", kicker: "对象与身份", accent: "#0f766e",
+		description: "还原业务对象、租户和角色，用 A→A / A→B 对照确认对象级权限是否真正成立。",
+		stages: ["业务建模", "身份基线", "接口契约", "A→B 验证", "独立复核"],
+		input: "接口、对象 ID、两个授权身份", output: "权限矩阵、原始对照、影响与缺口" },
+	{ id: "nday-default", title: "Nday 评估", kicker: "组件与公告", accent: "#7c5e10",
+		description: "把组件身份、发行方和版本对上公告条件，再判断现场配置、模块与入口是否适用。",
+		stages: ["组件身份", "版本证据", "公告匹配", "适用性", "现场核对"],
+		input: "组件/部署清单、版本证据、离线公告", output: "适用 / 不适用 / 未知矩阵与依据" },
+	{ id: "patch-review", title: "补丁审查", kicker: "差异与包含性", accent: "#2563a8",
+		description: "从真实 diff 理解修了什么、影响哪些入口，再核对现场版本是否包含修复。",
+		stages: ["固定基线", "读取 diff", "安全语义", "版本包含性", "现场验证"],
+		input: "上游提交/diff、版本清单、发布说明", output: "变更影响、包含性、复现或缺口" },
+];
+
+function SakerMethodHome(props) {
+	var method = props.method;
+	var guide = analysisMethodGuide(method || {});
+	return h("div", { className: "saker-method-home saker-method-compact" },
+		h("section", { className: "saker-method-compact-head" },
+			h("div", null,
+				h("h3", null, "Web 安全测试"),
+				h("p", null, guide.useWhen || "从授权范围、材料或一条疑点出发，按证据选择模块，执行最小验证并交付可复核结论。")),
+			h("button", { type: "button", className: "saker-settings-button primary",
+				onClick: function () { if (method) props.onOpen(method); } }, "查看正文")),
+		h("dl", { className: "saker-method-compact-facts" },
+			h("div", null, h("dt", null, "要回答"), h("dd", null, guide.decisionQuestion)),
+			h("div", null, h("dt", null, "至少需要"), h("dd", null, guide.minimumInput)),
+			h("div", null, h("dt", null, "交付"), h("dd", null, guide.deliverable))),
+		h("details", { className: "saker-method-compact-more" },
+			h("summary", null, "查看 6 个执行步骤与模块入口"),
+			h("ol", { className: "saker-method-compact-steps" },
+				["确认范围与身份", "收集入口、JS/API 与参数", "按证据选择模块", "执行最小验证", "保存原件与回执", "复核并交付"]
+					.map(function (label, index) { return h("li", { key: label }, h("span", null, String(index + 1).padStart(2, "0")), h("strong", null, label)); })),
+			h("p", { className: "saker-settings-sub" }, "模块执行具体检查；流程只组合模块；知识在需要时检索。"),
+			h("button", { type: "button", className: "saker-settings-button", onClick: props.onOpenModules }, "浏览测试模块")));
+}
+
+function SakerWorkflowCatalog(props) {
+	var activeState = useState(""), activeId = activeState[0], setActiveId = activeState[1];
+	activeId = activeId || String(props.activeId || "");
+	var rows = [];
+	for (var index = 0; index < SAKER_CORE_WORKFLOWS.length; index += 1) {
+		var spec = SAKER_CORE_WORKFLOWS[index];
+		var found = (props.rows || []).find(function (row) { return row.methodId === spec.id; });
+		rows.push({ spec: spec, row: found || null });
+	}
+	return h("section", { className: "saker-workflow-catalog", "aria-label": "核心测试流程" },
+		h("div", { className: "saker-method-sectionhead" },
+			h("p", { className: "saker-settings-sub" }, "需要多步组合时再选；流程只安排模块顺序，具体测试仍由模块完成。")),
+		h("div", { className: "saker-flow-list" }, rows.map(function (item) {
+			var spec = item.spec, found = item.row;
+			var selected = !!found?.selected || activeId === spec.id;
+			return h("details", { key: spec.id, className: "saker-flow-row", style: { "--flow-accent": spec.accent } },
+				h("summary", null,
+					h("span", { className: "saker-flow-row-main" },
+						h("span", { className: "saker-flow-row-kicker" }, spec.kicker),
+						h("strong", null, spec.title),
+						h("small", null, spec.description)),
+					h("span", { className: "saker-flow-row-meta" },
+						h("b", null, found ? (selected ? "当前" : "可用") : "未安装"),
+						h("em", null, spec.stages.length + " 步"))),
+				h("div", { className: "saker-flow-row-body" },
+					h("ol", { className: "saker-flow-row-stages" }, spec.stages.map(function (stage) {
+						return h("li", { key: stage }, stage);
+					})),
+					h("dl", { className: "saker-flow-row-facts" },
+						h("div", null, h("dt", null, "输入"), h("dd", null, spec.input)),
+						h("div", null, h("dt", null, "交付"), h("dd", null, spec.output))),
+					h("div", { className: "saker-flow-row-actions" },
+						h("button", { type: "button", className: "saker-settings-button primary",
+							disabled: !found || !props.rootId || !props.onUse,
+							title: !props.rootId ? "先选择一个测试会话" : !found ? "当前包缺少该流程定义" : "只影响下一次测试",
+							onClick: function () {
+								if (!found || !props.onUse) return;
+								var result = props.onUse({
+									id: found.methodId, version: found.version, digest: found.contentHash || found.digest || "",
+								});
+								if (result && typeof result.then === "function") result.then(function () { setActiveId(spec.id); });
+							} }, "用于下一次测试"),
+						h("span", null, found ? "只影响下一轮组合" : "当前包缺少定义"))));
+		})));
+}
+
+var SAKER_MODULE_INPUT_LABELS = {
+	context: "当前会话上下文",
+	materials: "已有材料",
+	material: "原文或文件",
+	target: "授权入口",
+	identity: "身份与权限",
+	request: "请求与响应",
+	control: "正常对照",
+	observation: "观察通道",
+	execution: "受管执行入口",
+	contract: "接口契约",
+	component: "组件与版本",
+	inventory: "部署清单",
+	knowledge: "知识资料",
+	advisory: "公告原文",
+	config: "配置与入口",
+	object: "对象与身份",
+	finding: "待复核结论",
+};
+function sakerModuleInputLabel(input) {
+	var value = input || {};
+	return value.label || SAKER_MODULE_INPUT_LABELS[value.kind] || value.kind || "输入";
+}
+function sakerModuleMinimumInput(detail, inputs) {
+	var explicit = String(detail && detail.minimumInput || "").trim();
+	if (explicit && !/^打开正文/.test(explicit)) return explicit;
+	var rows = Array.isArray(inputs) ? inputs : [];
+	var required = rows.filter(function (input) { return input && input.required; });
+	var selected = required.length ? required : rows;
+	var labels = selected.map(sakerModuleInputLabel).filter(Boolean);
+	return labels.length ? labels.join(" / ") : "当前授权上下文；执行前读取完整说明，材料不足时保留 blocked";
+}
+function sakerModuleDeliverable(detail, evidence) {
+	var explicit = String(detail && (detail.evidence && detail.evidence.completion || detail.deliverable || detail.outputSummary) || "").trim();
+	if (explicit) return explicit;
+	var rows = Array.isArray(evidence) ? evidence.filter(Boolean) : [];
+	return rows.length ? "至少保存：" + rows.slice(0, 2).join("；") : "结果、原始材料、对象与身份、未确认条件";
+}
+function SakerModuleCatalogV2(props) {
+	var textState = useState(""), text = textState[0], setText = textState[1];
+	var draftState = useState(null), draft = draftState[0], setDraft = draftState[1];
+	var debouncedState = useState(""), debounced = debouncedState[0], setDebounced = debouncedState[1];
+	var retryState = useState(0), retry = retryState[0], setRetry = retryState[1];
+	var categoryState = useState(""), category = categoryState[0], setCategory = categoryState[1];
+	var cursorState = useState(""), cursor = cursorState[0], setCursor = cursorState[1];
+	var stackState = useState([]), stack = stackState[0], setStack = stackState[1];
+	var selectedState = useState(null), selected = selectedState[0], setSelected = selectedState[1];
+	var composing = useRef(false);
+	useEffect(function () {
+		var timer = setTimeout(function () { setDebounced(text.trim()); }, 220);
+		return function () { clearTimeout(timer); };
+	}, [text]);
+	var query = useWorkbenchQuery("modules.list", { rootId: props.rootId || "" }, (props.tick || 0) + retry, true,
+		{ filter: { text: debounced, categoryId: category }, page: { limit: 20, cursor: cursor } });
+	var data = query.data || {};
+	var items = data.items || [];
+	var taxonomy = data.taxonomy || { primaryCategories: [] };
+	var totalModules = Number((data.facetCounts && data.facetCounts.total) || (data.page && data.page.total) || items.length);
+	var matchedModules = Number((data.page && data.page.total) || items.length);
+	var detailQuery = useWorkbenchQuery("modules.detail", {
+		rootId: props.rootId || "",
+		moduleId: selected && selected.id || "",
+		version: selected && selected.version || "",
+		ownerKey: selected && selected.moduleRef && selected.moduleRef.ownerKey || "",
+		moduleRef: selected && selected.moduleRef || null,
+	}, (props.tick || 0) + retry, !!selected, {});
+	var detail = selected ? detailQuery.data : null;
+	if (selected) {
+		var inputRows = (detail && detail.inputs) || [];
+		var evidenceRows = (detail && detail.evidence && detail.evidence.required) || [];
+		var capabilityRows = (detail && detail.capabilities) || [];
+		var requirementGroups = (detail && detail.requiredCapabilities) || [];
+		var knowledgeRows = (detail && detail.knowledgeNeeds) || [];
+		var statusTone = detail && detail.runtimeStatus === "available" ? "ok" : detail && detail.runtimeStatus === "blocked" ? "bad" : "warn";
+		return h("section", { className: "saker-module-reader" },
+			h("div", { className: "saker-module-reader-topbar" },
+				h("button", { type: "button", className: "saker-settings-back",
+					onClick: function () { setSelected(null); requestAnimationFrame(function () { document.querySelector(".saker-module-search input")?.focus(); }); } }, "‹ 模块目录"),
+				h("span", { className: "saker-settings-sub" }, "模块说明只读；浏览不会执行工具或发送请求")),
+			h("header", { className: "saker-module-hero" },
+				h("div", { className: "saker-module-hero-copy" },
+					h("span", { className: "saker-method-kicker" }, (detail && detail.familyLabel) || selected.familyLabel || "测试模块"),
+					h("h3", null, (detail && detail.title) || selected.title || "模块详情"),
+					h("p", null, (detail && detail.decisionQuestion) || (detail && detail.userSummary) || selected.decisionQuestion || "读取模块输入、测试矩阵与证据要求。"),
+					h("div", { className: "saker-module-hero-meta" },
+						h("span", null, "v" + ((detail && detail.version) || selected.version || 1)),
+						h("span", null, (detail && detail.source === "builtin") || selected.source === "builtin" ? "内置模块" : "个人模块"),
+						h("span", null, (detail && detail.workflowRefs || []).length
+							? String((detail.workflowRefs || []).length) + " 个流程引用"
+							: "未接入固定流程"))),
+				h("div", { className: "saker-module-hero-side" },
+					h("div", { className: "saker-module-reader-badges" },
+						h("span", { className: statusTone }, (detail && detail.statusLabel) || selected.statusLabel || "未探测"),
+						h("span", { className: "maturity" }, (detail && detail.maturityLabel) || selected.maturityLabel || "初稿")),
+					props.rootId && props.onUse ? h("button", { type: "button", className: "saker-settings-button primary",
+						disabled: detail && detail.runtimeStatus === "blocked",
+						onClick: function () { if (detail) props.onUse(detail.moduleRef || { id: detail.id, version: detail.version, digest: detail.digest, ownerKey: detail.ownerKey }); } },
+						detail && detail.runtimeStatus === "blocked" ? "缺少能力，不能执行" : "设为下次优先模块") : null)),
+			detailQuery.loading ? h("p", { role: "status", className: "saker-settings-empty" }, "正在读取模块要求…") :
+				detailQuery.error ? h(SakerQueryError, { state: detailQuery, label: "模块详情", onRetry: function () { setRetry(function (value) { return value + 1; }); } }) :
+				detail ? h("div", { className: "saker-module-reader-body" },
+					h("section", { className: "saker-module-facts" },
+						h("div", null, h("span", null, "要回答"), h("strong", null, detail.decisionQuestion || detail.userSummary || "—")),
+						h("div", null, h("span", null, "最少输入"), h("strong", null, sakerModuleMinimumInput(detail, inputRows))),
+						h("div", null, h("span", null, "完成后交付"), h("strong", null, sakerModuleDeliverable(detail, evidenceRows)))),
+					h("div", { className: "saker-module-section-grid" },
+						h("section", { className: "saker-module-panel" },
+							h("h4", null, "输入"),
+							inputRows.length ? h("ul", { className: "saker-module-inputlist" }, inputRows.map(function (input, index) {
+								return h("li", { key: index },
+									h("strong", null, sakerModuleInputLabel(input) || "输入 " + (index + 1)),
+									h("small", null, input.required ? "必需" : input.optional ? "可选" : "按模块需要"));
+							})) : h("p", { className: "saker-settings-sub" }, "未登记结构化输入；按完整说明准备上下文和材料。")),
+						h("section", { className: "saker-module-panel" },
+							h("h4", null, "前置与能力"),
+							requirementGroups.length ? h("div", { className: "saker-module-reqgroups" }, requirementGroups.map(function (group, index) {
+								return h("div", { key: index }, h("span", null, "组 " + (index + 1)),
+									(group || []).map(function (key) { return h("b", { key: key }, key); }));
+							})) : h("p", { className: "saker-settings-sub" }, "无额外能力组；仍需当前会话的上下文和真实材料。"),
+							capabilityRows.length ? h("div", { className: "saker-module-capabilities" }, capabilityRows.map(function (cap) {
+								return h("span", { key: cap.key, className: cap.status === "verified" ? "ok" : cap.status === "missing" ? "bad" : "warn" },
+									(cap.label || cap.key) + " · " + (cap.status === "verified" ? "可用" : cap.status === "present" ? "仅二进制" : "缺失"));
+							})) : null)),
+					h("section", { className: "saker-module-panel" },
+						h("h4", null, "正常对照"),
+						h("p", { className: detail.normalControl ? "saker-module-prose" : "saker-settings-sub" },
+							detail.normalControl || "未登记固定对照方案。执行时至少保存合法身份、合法对象和原参数基线。")),
+					h("section", { className: "saker-module-panel" },
+						h("h4", null, "测试矩阵"),
+						(detail.testMatrix || []).length ? h("div", { className: "saker-module-matrix" }, detail.testMatrix.map(function (row, index) {
+							return h("div", { key: index },
+								h("b", null, "0" + (index + 1)),
+								h("div", null, h("span", { className: "saker-module-matrix-label" }, "变体"), h("strong", null, row.vary)),
+								h("div", null, h("span", { className: "saker-module-matrix-label" }, "预期"), h("p", null, row.expect)),
+								h("div", null, h("span", { className: "saker-module-matrix-label" }, "排除"), h("small", null, row.rejectWhen)));
+						})) : h("p", { className: "saker-settings-sub" }, "当前版本未登记结构化变体。完整说明仍是原定义，执行前不要自行扩展为全量 payload。")),
+					h("div", { className: "saker-module-section-grid" },
+						h("section", { className: "saker-module-panel" },
+							h("h4", null, "证据与完成"),
+							evidenceRows.length ? h("ul", { className: "saker-module-checklist" }, evidenceRows.map(function (item) { return h("li", { key: item }, item); }))
+								: h("p", { className: "saker-settings-sub" }, "未登记固定证据字段。至少保存原始请求或命令、正常对照、对象与身份、时间和错误码。"),
+							h("p", { className: "saker-module-prose" }, detail.evidence && detail.evidence.completion || detail.deliverable || "—")),
+						h("section", { className: "saker-module-panel saker-module-panel-warn" },
+							h("h4", null, "误报与安全边界"),
+							(detail.falsePositives || []).length ? h("ul", { className: "saker-module-checklist" }, detail.falsePositives.map(function (item) { return h("li", { key: item }, item); }))
+								: h("p", { className: "saker-settings-sub" }, "未登记固定误报项。至少核对缓存、软 404、认证跳转、共享对象、旧数据与测试夹具。"),
+							h("p", { className: "saker-module-prose" }, detail.safetyBoundary || "只做授权范围内最小验证；不扩大目标、不执行破坏性动作。"))),
+					h("div", { className: "saker-module-section-grid" },
+						h("section", { className: "saker-module-panel" },
+							h("h4", null, "知识需求"),
+							knowledgeRows.length ? h("div", { className: "saker-module-knowledge" }, knowledgeRows.map(function (need, index) {
+								return h("div", { key: index },
+									h("strong", null, need.when || "按需查询"),
+									h("code", null, need.query || "—"),
+									h("small", null, (need.scope || []).join(" / ") + " · 最多 " + (need.maxHits || 5) + " 条 · " + (need.readPolicy || "excerpt-first")));
+							})) : h("p", { className: "saker-settings-sub" }, "无额外知识查询。若执行时识别到产品或版本，再按需检索并保留来源。")),
+						h("section", { className: "saker-module-panel" },
+							h("h4", null, "交接"),
+							h("p", { className: "saker-module-prose" }, detail.handoff || "完成后把结果、证据和缺口交给证据复核或下一条流程。"),
+							(detail.workflowRefs || []).length ? h("div", { className: "saker-module-capabilities" }, detail.workflowRefs.map(function (id) {
+								return h("span", { key: id, className: "warn" }, id);
+							})) : null)),
+					(detail.sourceRefs || []).length ? h("section", { className: "saker-module-panel" }, h("h4", null, "来源"),
+						h("ul", { className: "saker-module-sources" }, detail.sourceRefs.map(function (source, index) {
+							return h("li", { key: index },
+								source.url ? h("a", { href: source.url, target: "_blank", rel: "noreferrer noopener" }, source.label || source.url)
+									: h("span", null, source.label || "来源未记录"));
+						}))) : null,
+					h("details", { className: "saker-settings-disclosure" },
+						h("summary", null, "完整执行说明"),
+						h("pre", { className: "saker-wb-longvalue" }, detail.instructions || detail.purpose || "—"))) : null);
+	}
+	return h("section", { className: "saker-module-catalog" },
+		h("div", { className: "saker-method-sectionhead" },
+			h("div", null, h("span", { className: "saker-method-kicker" }, "模块"),
+				h("h3", null, "能独立测试、留证和退出的能力")),
+			h("span", { className: "saker-settings-sub" },
+				debounced || category ? "匹配 " + String(matchedModules) + " / 共 " + String(totalModules) + " 个" : "共 " + String(totalModules) + " 个")),
+		h("div", { className: "saker-module-search" },
+			h("input", { type: "search", value: draft !== null ? draft : text, "aria-label": "搜索测试模块",
+				placeholder: "搜索名称、适用问题、工具或误报…",
+				onChange: function (event) {
+					var value = event.target.value;
+					if (composing.current || (event.nativeEvent && event.nativeEvent.isComposing)) {
+						setDraft(value);
+						return;
+					}
+					setText(value); setCursor(""); setStack([]);
+				},
+				onCompositionStart: function () { composing.current = true; setDraft(text); },
+				onCompositionEnd: function (event) {
+					composing.current = false; setDraft(null);
+					setText(event.target.value); setCursor(""); setStack([]);
+				} })),
+		h("div", { className: "saker-module-cats", role: "group", "aria-label": "模块分类" },
+			[{ id: "", title: "全部" }].concat(taxonomy.primaryCategories || []).map(function (cat) {
+				var count = cat.id ? Number((data.facetCounts && data.facetCounts.categories || {})[cat.id] || 0) : totalModules;
+				return h("button", { key: cat.id || "all", type: "button", className: category === cat.id ? "active" : "",
+					onClick: function () { setCategory(cat.id); setCursor(""); setStack([]); } }, cat.title || cat.id, h("span", null, String(count)));
+			})),
+		query.loading ? h("p", { role: "status", className: "saker-settings-empty" }, "正在读取模块…") :
+			query.error ? h(SakerQueryError, { state: query, label: "模块目录", onRetry: function () { setRetry(function (value) { return value + 1; }); } }) :
+			items.length ? h("div", { className: "saker-module-grid" }, items.map(function (item) {
+				var key = item.id + "@" + item.version + "@" + (item.moduleRef && item.moduleRef.ownerKey || "builtin");
+				return h("button", { key: key, type: "button", className: "saker-module-card",
+					onClick: function () { setSelected(item); } },
+					h("span", { className: "saker-module-card-top" },
+						h("b", null, item.familyLabel || item.family || "模块"),
+						h("span", { className: item.runtimeStatus === "available" ? "ok" : item.runtimeStatus === "blocked" ? "bad" : "warn" },
+							item.statusLabel || "未探测")),
+					h("strong", null, item.title),
+					h("span", { className: "saker-module-card-question" }, item.decisionQuestion || item.userSummary || "打开模块查看输入、矩阵与证据。"),
+					h("small", null, (item.maturityLabel || "初稿") + " · " +
+						(Number(item.matrixCount || 0) ? Number(item.matrixCount || 0) + " 个变体" : "未登记变体") + " · " +
+						((item.workflowRefs || []).length ? (item.workflowRefs || []).length + " 个流程引用" : "可按需调用")));
+			})) : h("div", { className: "saker-settings-empty" }, "没有匹配的模块。清除筛选后再看。"),
+		h("div", { className: "saker-module-pager" },
+			h("button", { type: "button", className: "saker-settings-button", disabled: !stack.length,
+				onClick: function () {
+					var previous = stack[stack.length - 1] || "";
+					setStack(stack.slice(0, -1)); setCursor(previous);
+				} }, "上一页"),
+			h("span", null, "第 " + (stack.length + 1) + " 页 · 当前 " + items.length + " / 共 " + String((data.page && data.page.total) || items.length) + " 个"),
+			h("button", { type: "button", className: "saker-settings-button", disabled: !(data.page && data.page.nextCursor),
+				onClick: function () {
+					if (!data.page || !data.page.nextCursor) return;
+					setStack(stack.concat([cursor])); setCursor(data.page.nextCursor);
+				} }, "下一页")));
+}
+
+function SakerMethodsPage(props) {
+	var sectionState=useState("methods"), section=sectionState[0], setSection=sectionState[1];
+	var scope=useState({}), scopeValue=scope[0], setScope=scope[1];
+	var selectedState=useState(null), selected=selectedState[0], setSelected=selectedState[1];
+	var editorState=useState(false), editor=editorState[0], setEditor=editorState[1];
+	var draftState=useState(null), draft=draftState[0], setDraft=draftState[1];
+	var busyState=useState(false), busy=busyState[0], setBusy=busyState[1];
+	var errorState=useState(''), error=errorState[0], setError=errorState[1];
+	var noticeState=useState(''), notice=noticeState[0], setNotice=noticeState[1];
+	var fieldErrorsState=useState({title:'',body:''}), fieldErrors=fieldErrorsState[0], setFieldErrors=fieldErrorsState[1];
+	var textState=useState(''), text=textState[0], setText=textState[1];
+	var categoryState=useState(''), category=categoryState[0], setCategory=categoryState[1];
+	var sourceState=useState(''), sourceFilter=sourceState[0], setSourceFilter=sourceState[1];
+	var editorTriggerRef=useRef(null);
+	var pageTitleRef=useRef(null), listSearchRef=useRef(null), methodRowRefs=useRef(new Map()), lastMethod=useRef(null);
+	var lastMethodTrigger=useRef(null);
+	useEffect(function(){
+		var live=true;
+		if(!props.rootId){setScope({});return function(){live=false;};}
+		scopeContextFor(props.rootId).then(function(value){if(live)setScope(value);});
+		return function(){live=false;};
+	},[props.rootId]);
+	var query=useWorkbenchQuery("analysisMethods.list", Object.assign({}, scopeValue, { sessionId: props.rootId || "", ownerKey: "personal" }),
+		props.tick, true, { filter: { text: text }, page: { limit: 100 } });
+	var rolesQuery=useWorkbenchQuery("roles.list", { rootId: props.rootId }, props.tick,
+		!props.settingsMode, { filter: { text: "" }, page: { limit: 100 } });
+	var workflowQuery=useWorkbenchQuery("methods.list", { rootId: props.rootId || "" }, props.tick,
+		!!props.settingsMode, { filter: { text: "" }, page: { limit: 100 } });
+	var methods=query.data||[];
+	var nextChoice=query.meta&&query.meta.nextChoice||{mode:'recommend'};
+	useEffect(function(){
+		if(props.settingsMode)return;
+		if(!selected&&methods.length)setSelected(methods[0]);
+	},[props.settingsMode,methods.length,selected&&selected.ref&&selected.ref.id]);
+	function browse(method){
+		setSelected(method);setError('');
+	}
+	function openSettingsMethod(method,trigger){
+		lastMethod.current=method.ref.ownerKey+':'+method.id;
+		lastMethodTrigger.current=trigger||null;
+		browse(method);setNotice('');
+		requestAnimationFrame(function(){pageTitleRef.current?.focus();});
+	}
+	function applyChoice(method){
+		setSelected(method);setError('');
+		if(!props.rootId){
+			setNotice('方法已可浏览和编辑；请在会话输入框上方选择要使用的方法。');
+			if(props.onChooseSession)props.onChooseSession();
+			return;
+		}
+		setBusy(true);wbCommand(props.ctx,"analysisMethod.select",Object.assign({sessionId:props.rootId},scopeValue),{
+			mode:"reference",methodRef:method.ref,expectedRevision:Number(query.meta&&query.meta.selectionRevision)||0,
+		}).then(function(){setNotice('已选择 '+analysisMethodDisplayTitle(method)+'；下一次发送使用该方法。');props.onRefresh&&props.onRefresh();})
+			.catch(function(failure){setError(failure.message||String(failure));}).finally(function(){setBusy(false);});
+	}
+	function beginEdit(method,copy){
+		editorTriggerRef.current=document.activeElement;
+		var value=analysisMethodDraft(method||{});
+		if(!method){value.id='';value.version=0;value.ownerKey='personal';value.title='';}
+		else if(copy||method.ownerKey==='builtin'){
+			var sourceRef=method.ref||{kind:'analysis-method',ownerKey:method.ownerKey,id:method.id,version:method.version,digest:method.digest};
+			value.id='';value.version=0;value.digest='';value.ownerKey='personal';value.title=(value.title||'新方法')+' 副本';
+			value.sourceRef=sourceRef;value.copyOf=true;
+		}
+		value.tagsText=(value.tags||[]).join(', ');
+		setDraft(value);setEditor(true);setError('');setNotice('');setFieldErrors({title:'',body:''});
+		setTimeout(function(){
+			try{ document.querySelector('.saker-method-editor [data-field="title"]')?.focus(); }catch(_error){}
+		},0);
+	}
+	useEffect(function(){
+		if(!props.seedDraft)return;
+		var seeded=analysisMethodDraft(props.seedDraft);seeded.tagsText=(seeded.tags||[]).join(', ');
+		setSelected(null);setDraft(seeded);setEditor(true);setError('');setFieldErrors({title:'',body:''});
+		setNotice('已从选中结果生成草稿；只包含摘要片段和引用，保存后才会成为个人方法。');
+		if(props.onSeedConsumed)props.onSeedConsumed();
+		setTimeout(function(){
+			try{ document.querySelector('.saker-method-detail')?.scrollIntoView({block:'start',behavior:'smooth'}); }catch(_error){}
+		},0);
+	},[props.seedDraft]);
+	function patch(value){setDraft(Object.assign({},draft,value));}
+	function cancelEdit(){
+		setEditor(false);setDraft(null);setFieldErrors({title:'',body:''});setError('');setNotice('');
+		var trigger=editorTriggerRef.current;
+		setTimeout(function(){
+			if(trigger?.isConnected)trigger.focus();
+			else (selected ? pageTitleRef.current : listSearchRef.current)?.focus();
+		},0);
+	}
+	function leaveDetail(){
+		setSelected(null);setError('');setNotice('');
+		requestAnimationFrame(function(){
+			var trigger=lastMethodTrigger.current;
+			if(trigger&&trigger.isConnected)trigger.focus();
+			else (methodRowRefs.current.get(lastMethod.current)||listSearchRef.current)?.focus();
+		});
+	}
+	function save(copy){
+		if(!draft)return;
+		var fieldProblems=analysisMethodFieldErrors(draft);
+		if(fieldProblems.title||fieldProblems.body){
+			setFieldErrors(fieldProblems);setError('');
+			setTimeout(function(){
+				try{var field=document.querySelector('.saker-method-editor [data-field="'+(fieldProblems.title?'title':'body')+'"]');if(field){field.focus();field.scrollIntoView({block:'center',behavior:'smooth'});}}catch(_error){}
+			},0);
+			return;
+		}
+		setFieldErrors({title:'',body:''});
+		setBusy(true);setError('');
+		var copyIntent=!!copy||draft.copyOf===true||(!draft.version&&!!draft.sourceRef);
+		var method=Object.assign({},draft,{id:copyIntent?'':draft.id,expectedVersion:copyIntent?0:Number(draft.version||0),
+			ref:copyIntent?null:undefined,copyOf:copyIntent});
+		if(copyIntent)method.sourceRef=analysisMethodCopySource(draft);else delete method.sourceRef;
+		wbCommand(props.ctx,'analysisMethod.save',Object.assign({sessionId:props.rootId||'',projectKey:scopeValue.projectKey||''},scopeValue),{
+			method:method,
+		}).then(function(result){var saved=result&&result.result?result.result:result;
+			var sameObject=!!(selected&&String(selected.id)===String(saved.id)&&
+				String(selected.ownerKey||selected.ref&&selected.ref.ownerKey||'')===String(saved.ownerKey||saved.ref&&saved.ref.ownerKey||'personal'));
+			var versions=(sameObject?((selected&&selected.versions)||[]):[]).map(function(row){return Object.assign({},row,{current:false});})
+				.filter(function(row){return Number(row.version)!==Number(saved.version);});
+			versions.unshift({version:saved.version,digest:saved.digest||'',createdAt:saved.createdAt||'',
+				title:saved.title,applicability:saved.bodyMarkdown||saved.applicability||'',category:saved.category||'',
+				format:saved.format||'markdown-v3',current:true});
+			versions.sort(function(left,right){return Number(right.version)-Number(left.version);});
+			setNotice('已保存 '+analysisMethodDisplayTitle(saved)+'；旧正文和现有引用保持可读。');setEditor(false);setDraft(null);
+			setSelected(Object.assign({},saved,{versions:versions}));props.onRefresh&&props.onRefresh();
+			setTimeout(function(){pageTitleRef.current?.focus();},0);})
+			.catch(function(failure){
+				var current=failure&&failure.details&&failure.details.current;
+				if(current)setNotice('保存冲突：已有更新后的正文；你的编辑稿已保留，可对照后重试。');
+				else setNotice('');
+				setError(failure.message||String(failure));
+			}).finally(function(){setBusy(false);});
+	}
+	var methodCategories=[
+		{ id:'initial', label:'问题初判', words:['问题','零散','初判','未知','结论'] },
+		{ id:'materials', label:'材料与证据', words:['材料','日志','配置','记录','原件','请求','证据','疑点'] },
+		{ id:'components', label:'组件与公告', words:['组件','版本','公告','nday','指纹'] },
+		{ id:'code', label:'代码与变更', words:['代码','提交','commit','diff','依赖','上游'] },
+		{ id:'scope', label:'范围与归属', words:['资产','项目','环境','范围','归属'] },
+	];
+	function methodCategory(method){
+		if(method&&method.id==='wish-review'&&method.ownerKey==='builtin')return 'initial';
+		if(method&&method.category==='default'&&method.ownerKey==='builtin')return 'initial';
+		if(method&&method.category&&methodCategories.some(function(rule){return rule.id===method.category;}))return method.category;
+		var tags=(method.tags||[]).map(function(value){return String(value||'').toLowerCase();});
+		var hit=methodCategories.find(function(rule){
+			return rule.words.some(function(word){ return tags.some(function(tag){ return tag.indexOf(word)>=0; }); });
+		});
+		return hit?hit.id:'other';
+	}
+	var categoryCounts={};
+	methods.forEach(function(method){var key=methodCategory(method);categoryCounts[key]=(categoryCounts[key]||0)+1;});
+	var shownMethods=methods.filter(function(method){
+		if(category&&methodCategory(method)!==category)return false;
+		if(sourceFilter==='builtin'&&method.ownerKey==='builtin')return true;
+		if(sourceFilter==='personal'&&method.ownerKey!=='builtin')return true;
+		if(sourceFilter==='draft'&&!(method.version>0))return true;
+		return !sourceFilter;
+	});
+	var categoryLabel=function(method){
+		var hit=methodCategories.find(function(rule){return rule.id===methodCategory(method);});
+		return hit?hit.label:'其他';
+	};
+	var displayed=selected;
+	var activeSelection=query.meta&&query.meta.activeSelection||null;
+	var methodEditor=editor?h("div",{className:"saker-method-editor"},
+		h("div",{className:"saker-method-readhead"},
+			h("div",null,h("h2",null,draft&&draft.version?"编辑方法":"新方法"),
+				h("p",{className:"saker-methods-meta"},"保存后旧正文仍可回读，现有会话引用不会改变")),
+			h("div",{className:"saker-wb-row"},
+				h("button",{type:"button",className:"saker-wb-btn primary",disabled:busy,onClick:function(){save(false);}},"保存方法"),
+				!props.settingsMode?h("button",{type:"button",className:"saker-wb-btn",disabled:busy,onClick:function(){save(true);}},"另存副本"):null,
+				h("button",{type:"button",className:"saker-wb-btn",onClick:cancelEdit},"取消"))),
+		h("div",{className:"saker-method-readbody"},
+			h("label",{className:"saker-field"},h("span",null,"名称"),h("input",{value:draft&&draft.title||"","data-field":"title",
+				"aria-invalid":fieldErrors.title?"true":"false","aria-describedby":"wb-method-title-error",
+				onChange:function(event){setFieldErrors(Object.assign({},fieldErrors,{title:""}));patch({title:event.target.value});}}),
+				fieldErrors.title?h("small",{id:"wb-method-title-error",className:"saker-field-error",role:"alert"},fieldErrors.title):null),
+			h("label",{className:"saker-field"},h("span",null,"适用说明"),
+				h("input",{value:draft&&draft.applicability||"",placeholder:"一句话说明什么时候使用；会话快捷选择会显示这句",
+					onChange:function(event){patch({applicability:event.target.value});}})),
+			h("label",{className:"saker-field"},h("span",null,"正文"),h("textarea",{rows:18,value:draft&&(draft.bodyMarkdown||draft.guidance)||"","data-field":"body",
+				"aria-invalid":fieldErrors.body?"true":"false","aria-describedby":"wb-method-body-error",
+				placeholder:"建议按输入、适用条件、证据整理、可核对的交付结果分段。",
+				onChange:function(event){setFieldErrors(Object.assign({},fieldErrors,{body:""}));patch({bodyMarkdown:event.target.value,guidance:event.target.value});}}),
+				fieldErrors.body?h("small",{id:"wb-method-body-error",className:"saker-field-error",role:"alert"},fieldErrors.body):null),
+			h("details",{className:"saker-method-preview"},h("summary",null,"Markdown 预览"),
+				h("div",{className:"saker-method-previewbody"},sakerMarkdownPreview(draft&&draft.bodyMarkdown))),
+			h("details",{className:"saker-method-properties"},h("summary",null,"属性与分类"),
+				h("label",{className:"saker-field"},h("span",null,"分类"),h("input",{value:draft&&draft.category||"",
+					placeholder:"例如：材料与证据",onChange:function(event){patch({category:event.target.value});}})),
+				h("label",{className:"saker-field"},h("span",null,"标签"),h("input",{value:draft&&(draft.tagsText!==undefined?draft.tagsText:(draft.tags||[]).join(", "))||"",
+					onChange:function(event){var text=event.target.value;patch({tagsText:text,tags:text.split(",").map(function(value){return value.trim();}).filter(Boolean)});}})))))
+		:displayed&&!props.settingsMode?h("div",{className:"saker-method-read"},
+			h("div",{className:"saker-method-readhead"},
+				h("div",null,h("h2",{tabIndex:-1},analysisMethodDisplayTitle(displayed)),
+					h("p",{className:"saker-methods-applicability"},analysisMethodApplicability(displayed)),
+					h("p",{className:"saker-methods-meta"},categoryLabel(displayed))),
+				h("div",{className:"saker-wb-row"},
+					props.settingsMode?h("button",{type:"button",className:"saker-wb-btn",onClick:leaveDetail},"返回方法列表"):null,
+					h("button",{type:"button",className:"saker-wb-btn",onClick:function(){beginEdit(displayed,false);}},"编辑"),
+					h("button",{type:"button",className:"saker-wb-btn",onClick:function(){beginEdit(displayed,true);}},"复制"))),
+			h("div",{className:"saker-method-readbody"},
+				h("div",{className:"saker-method-body saker-method-readmd saker-wb-longvalue"},sakerMarkdownPreview(sakerMethodBodyText(displayed.bodyMarkdown||displayed.guidance||"正文未记录",displayed.title))),
+				(displayed.applicability||displayed.completion)?h("details",{className:"saker-method-more"},
+					h("summary",null,"补充属性"),
+					displayed.applicability?h("p",null,"适用资料："+displayed.applicability):null,
+					displayed.completion?h("p",null,"完成条件："+displayed.completion):null):null,
+				h("div",{className:"saker-method-apply"},
+					props.settingsMode
+						?h("span",{className:"saker-wb-sub"},"在会话输入框上方点「方法」即可选择；选择后面板自动关闭。这里只管理正文、适用说明和分类。")
+						:h("span",{className:"saker-wb-sub"},props.rootId
+							?"目标会话 "+String(props.rootId).slice(-8)+" · 只影响下一次发送"
+							:"打开一个会话后可在输入框上方选择这个方法"),
+					!props.settingsMode&&props.rootId?h("button",{type:"button",className:"saker-wb-btn primary",disabled:busy,onClick:function(){applyChoice(displayed);}},
+						"用于下一回合"):null)))
+		:h("div",{className:"saker-wb-empty"},"选择左侧方法查看适用条件、判断要点和完成依据。");
+	var libraryNav=h("aside",{className:"saker-methods-nav","aria-label":"方法库分区"},
+		h("div",{className:"saker-methods-navtitle"},h("span",null,"方法"),h("b",null,methods.length)),
+		h("button",{type:"button",className:"saker-methods-navrow"+((section==="methods"&&category==='')?' active':''),
+			onClick:function(){setSection("methods");setCategory('');setError('');}},
+			h("span",null,"全部"),h("b",null,methods.length)),
+		section==="methods"?methodCategories.map(function(rule){
+			if(!categoryCounts[rule.id])return null;
+			return h("button",{type:"button",key:rule.id,className:"saker-methods-navrow"+(category===rule.id?' active':''),
+				onClick:function(){setCategory(rule.id);}},h("span",null,rule.label),h("b",null,categoryCounts[rule.id]));
+		}):null,
+		section==="methods"&&categoryCounts.other?h("button",{type:"button",className:"saker-methods-navrow"+(category==='other'?' active':''),
+			onClick:function(){setCategory('other');}},h("span",null,"其他"),h("b",null,categoryCounts.other)):null,
+		h("div",{className:"saker-methods-navtitle"},h("span",null,"资料与协作")),
+		h("button",{type:"button",className:"saker-methods-navrow"+(section==="roles"?' active':''),
+			onClick:function(){setSection("roles");setError('');}},
+			h("span",null,"角色"),h("b",null,(rolesQuery.data||[]).length||"")),
+		h("button",{type:"button",className:"saker-methods-navrow"+(section==="legacy"?' active':''),
+			onClick:function(){setSection("legacy");setError('');}},
+			h("span",null,"流程"),h("b",null,"")),
+		h("div",{className:"saker-methods-navtitle"},h("span",null,"更多")),
+		h("button",{type:"button",className:"saker-methods-navrow"+(section==="abilities"?' active':''),
+			onClick:function(){setSection("abilities");setError('');}},
+			h("span",null,"模块库"),h("b",null,"")));
+	var methodListSection=h("section",{className:"saker-methods-list"},
+			h("div",{className:"saker-method-next",role:"status"},
+				h("span",null,activeSelection?"本轮正在使用":"下一条消息"),
+				h("strong",null,analysisSelectionLabel(activeSelection||nextChoice,methods,activeSelection&&activeSelection.method)),
+				activeSelection?h("small",null,"下一条："+analysisSelectionLabel(nextChoice,methods,nextChoice&&nextChoice.method)):null),
+			h("div",{className:"saker-methods-listtools"},
+				h(SakerListToolbar,{text:text,onText:setText,placeholder:"搜索方法",
+					filters:h("select",{"aria-label":"按来源筛选方法",value:sourceFilter,
+						onChange:function(event){setSourceFilter(event.target.value);}},
+						h("option",{value:""},"全部来源"),h("option",{value:"builtin"},"内置"),
+						h("option",{value:"personal"},"我的方法"),h("option",{value:"draft"},"模型草稿")),
+					dirty:!!(text||sourceFilter||category),onClear:function(){setText('');setSourceFilter('');setCategory('');}})),
+			h("div",{className:"saker-methods-listhead"},h("span",null,category?(methodCategories.find(function(rule){return rule.id===category;})?.label||"其他"):"常用方法"),
+				h("small",null,shownMethods.length+" 项")),
+			h("div",{className:"saker-methods-listbody"},
+				shownMethods.map(function(method){return h("button",{type:"button",key:method.ref.ownerKey+':'+method.id+':'+method.version,
+					className:"saker-method-card"+(selected&&selected.id===method.id?' selected':''),onClick:function(){browse(method);}},
+					h("strong",null,analysisMethodDisplayTitle(method)),h("small",null,analysisMethodApplicability(method)));}),
+				!shownMethods.length&&!query.loading?h("div",{className:"saker-wb-empty"},"没有匹配的方法。清除搜索或新建一个。"):null));
+	var methodDetailSection=h("section",{className:"saker-method-detail"},methodEditor);
+	var methodWorkspace=h("div",{className:"saker-methods-workspace"},
+		libraryNav,
+		methodListSection,
+		methodDetailSection);
+	var settingsShowingDetail=props.settingsMode&&!!(editor||selected);
+	if(props.settingsMode){
+		var noticeRow=notice?h("p",{role:"status",className:"saker-settings-feedback"},notice):null;
+		var errorRow=error?h("p",{role:"alert",className:"saker-wb-error"},error):null;
+		if(editor)return h("div",{className:"saker-settings-library saker-settings-methods"},
+			errorRow,methodEditor,noticeRow);
+		if(settingsShowingDetail)return h("section",{className:"saker-settings-library saker-settings-methods saker-settings-reading"},
+			h("button",{type:"button",className:"saker-settings-back",onClick:leaveDetail},"‹ 方法库"),
+			h(SakerSettingsHeader,{title:analysisMethodDisplayTitle(displayed),titleRef:pageTitleRef,description:analysisMethodGuide(displayed).useWhen,
+				actions:displayed.ref?.ownerKey==="builtin"
+					?h("button",{type:"button",className:"saker-settings-button",onClick:function(){beginEdit(displayed,true);}},"另存副本")
+					:[h("button",{key:"edit",type:"button",className:"saker-settings-button primary",onClick:function(){beginEdit(displayed,false);}},"编辑"),
+						h("button",{key:"copy",type:"button",className:"saker-settings-button",onClick:function(){beginEdit(displayed,true);}},"复制")]}),
+			errorRow,noticeRow,
+			h("section",{className:"saker-method-blueprint","aria-label":"方法摘要"},
+				h("div",null,h("span",null,"要回答"),h("strong",null,analysisMethodGuide(displayed).decisionQuestion)),
+				h("div",null,h("span",null,"至少需要"),h("strong",null,analysisMethodGuide(displayed).minimumInput)),
+				h("div",null,h("span",null,"完成后交付"),h("strong",null,analysisMethodGuide(displayed).deliverable)),
+				analysisMethodGuide(displayed).avoidWhen?h("div",null,h("span",null,"不要用于"),h("strong",null,analysisMethodGuide(displayed).avoidWhen)):null),
+			h("details",{className:"saker-settings-disclosure saker-method-fullbody"},
+				h("summary",null,"展开完整执行正文"),
+				h("article",{className:"saker-method-body saker-method-readmd"},
+					sakerMarkdownPreview(sakerMethodBodyText(displayed.bodyMarkdown||displayed.guidance||"正文未记录",displayed.title))),
+				displayed.completion?h("p",{className:"saker-settings-sub"},"完成条件："+displayed.completion):null));
+		var primaryMethod=methods.find(function(method){return method.id==="wish-review"&&method.ref&&method.ref.ownerKey==="builtin";})||null;
+		var personalMethods=methods.filter(function(method){return method.primary!==true&&method.ref&&method.ref.ownerKey!=="builtin";});
+		var workflowRows=workflowQuery.data||[];
+		var modeTabs=h("div",{className:"saker-method-v2-tabs",role:"tablist","aria-label":"方法库资源"},
+			h("button",{type:"button",role:"tab","aria-selected":section==="methods",className:section==="methods"?"active":"",onClick:function(){setSection("methods");setError("");}},"方法"),
+			h("button",{type:"button",role:"tab","aria-selected":section==="abilities",className:section==="abilities"?"active":"",onClick:function(){setSection("abilities");setError("");}},"模块"),
+			h("button",{type:"button",role:"tab","aria-selected":section==="legacy",className:section==="legacy"?"active":"",onClick:function(){setSection("legacy");setError("");}},"流程"));
+		return h("section",{className:"saker-settings-library saker-settings-methods"},
+			h(SakerSettingsHeader,{title:"Saker 方法库",description:"选择工作方式；模块负责具体检查，流程只组合步骤。"}),
+			modeTabs,
+			query.error?h(SakerQueryError,{state:query,label:"方法库",onRetry:props.onRefresh}):
+				query.loading&&!primaryMethod?h("p",{role:"status",className:"saker-settings-empty"},"正在读取方法…"):
+				section==="methods"?h(React.Fragment,null,
+					primaryMethod?h(SakerMethodHome,{method:primaryMethod,onOpen:function(method){openSettingsMethod(method,listSearchRef.current);},onOpenModules:function(){setSection("abilities");}}):
+						h("div",{className:"saker-settings-empty"},"内置 Web 安全测试方法不可用。"),
+					personalMethods.length?h("details",{className:"saker-method-personal"},
+						h("summary",null,"个人与旧方法（"+personalMethods.length+"）"),
+						h("p",{className:"saker-settings-sub"},"这些方法仍可回读和编辑，已有会话引用不会改变；它们不再出现在新的工作方式选择器中。"),
+						h("div",{className:"saker-method-personal-list"},personalMethods.map(function(method){
+							var key=method.ref.ownerKey+":"+method.id;
+							return h("button",{key:key,type:"button","data-method-id":method.id,
+								ref:function(element){if(element)methodRowRefs.current.set(key,element);else methodRowRefs.current.delete(key);},
+								onClick:function(event){openSettingsMethod(method,event.currentTarget);}},
+								h("strong",null,analysisMethodDisplayTitle(method)),
+								h("span",null,analysisMethodApplicability(method)));
+						}))):null)
+				:section==="abilities"?h(SakerModuleCatalogV2,{rootId:props.rootId,tick:props.tick,
+					onUse:function(ref){
+						setError("");setNotice("");
+						props.run("module.prefer",{moduleSnapshotRef:ref || {},operation:"auto",sessionRef:props.rootId},{rethrow:true})
+							.then(function(){setNotice("已设为下一项优先模块；只影响下一次测试。");})
+							.catch(function(failure){setError(wbErrorText(failure));});
+					}})
+				:h(React.Fragment,null,
+					props.scopeControl?h("div",{className:"saker-method-scope"},props.scopeControl):null,
+					props.scopeError?h("p",{role:"alert",className:"saker-wb-error"},props.scopeError,
+						props.onRetryScope?h("button",{type:"button",className:"saker-settings-button",onClick:props.onRetryScope},"重试"):null):null,
+					workflowQuery.loading&&!workflowRows.length?h("p",{role:"status",className:"saker-settings-empty"},"正在读取流程…"):
+						workflowQuery.error?h(SakerQueryError,{state:workflowQuery,label:"流程",onRetry:props.onRefresh}):
+						h(SakerWorkflowCatalog,{rows:workflowRows,rootId:props.rootId,
+							onUse:function(ref){
+								setError("");setNotice("");
+								return api("workflow.select",{sessionId:props.rootId,workflowRef:{id:ref.id,version:ref.version,digest:ref.digest}})
+									.then(function(response){
+										var failure=wbResponseError(response,"选择流程失败");
+										if(failure)throw failure;
+										setNotice("已选择流程；下一轮开始测试时生效。");
+										props.onRefresh&&props.onRefresh();
+									})
+									.catch(function(failure){setError(wbErrorText(failure));});
+							}})),
+			errorRow,noticeRow);
+	}
+	var sectionContent=section==="methods"?methodWorkspace
+		:h("div",{className:"saker-methods-workspace saker-methods-sectionworkspace"},
+			libraryNav,
+			h("section",{className:"saker-methods-content"},
+				section==="abilities"?h(SakerModulesPage,{rootId:props.rootId,tick:props.tick,run:props.run})
+				:section==="roles"?h("div",null,h(SakerQueryError,{state:rolesQuery,label:"角色",scope:props.rootId||"个人与内置",onRetry:props.onRefresh}),
+					!props.rootId?h("div",{className:"saker-wb-notice"},"当前显示角色定义；从目标页打开一个轮次后，这里同时显示实例、消息和停止状态。"):null,
+					h(SakerRolesPage,{rows:rolesQuery.data||[],run:props.run,rootId:props.rootId,tick:props.tick,onOpenConversation:props.onOpenConversation}))
+				:h(SakerMethodCombos,{rootId:props.rootId,tick:props.tick,run:props.run})));
+	return h("div",{className:"saker-methods-page"},
+		h(SakerPageIntro,{title:"方法库",subtitle:"管理系统与个人方法的正文、适用说明和分类；会话中只做快速选择。",
+			actions:section!=="methods"?null:h("div",{className:"saker-wb-row"},
+				props.settingsMode?null:h("span",{className:"saker-wb-sub"},props.rootId?"当前轮次 "+String(props.rootId).slice(-8):"未选择轮次"),
+				h("button",{type:"button",className:"saker-wb-btn primary",onClick:function(){beginEdit(null,false);}},"新建方法"))}),
+		props.settingsMode?null:h("div",{className:"saker-methods-modebar"},h("span",null,(props.rootId?"本轮方式：":"首选方法：")+analysisSelectionLabel(nextChoice,methods))),
+		error?h("p",{role:"alert",className:"saker-methods-error"},error):null,
+		sectionContent,
+		notice?h("p",{role:"status",className:"saker-methods-notice"},notice):null);
+	function setSelectedStackSafe(){setError("");}
+}
 function SakerWorkbenchPageLegacy(props) {
 	var ctx = props.ctx;
 	var viewState = useState("dashboard"), view = viewState[0], setView = viewState[1];
@@ -6287,6 +7433,9 @@ function SakerWorkbenchPageLegacy(props) {
 	var tabState = useState("overview"), tab = tabState[0], setTab = tabState[1];
 	var explorationNodeState = useState(null), explorationNode = explorationNodeState[0], setExplorationNode = explorationNodeState[1];
 	var coverageModeState = useState(false), coverageMode = coverageModeState[0], setCoverageMode = coverageModeState[1];
+	var compareOpenState = useState(false), compareOpen = compareOpenState[0], setCompareOpen = compareOpenState[1];
+	var compareAState = useState(""), compareA = compareAState[0], setCompareA = compareAState[1];
+	var compareBState = useState(""), compareB = compareBState[0], setCompareB = compareBState[1];
 	var tickState = useState(0), tick = tickState[0], setTick = tickState[1];
 	var busyState = useState(""), busy = busyState[0], setBusy = busyState[1];
 	var noticeState = useState(""), notice = noticeState[0], setNotice = noticeState[1];
@@ -6388,7 +7537,7 @@ function SakerWorkbenchPageLegacy(props) {
 	}
 	function openConversationFor(id) {
 		if (id && ctx.uiWorkspace && typeof ctx.uiWorkspace.openSession === "function") {
-			try { ctx.uiWorkspace.openSession(id); return; } catch (error) { setNotice("无法返回原会话：" + (error.message || error)); return; }
+			try { saveRoute(); ctx.uiWorkspace.openSession(id); return; } catch (error) { setNotice("无法返回原会话：" + (error.message || error)); return; }
 		}
 		setNotice("当前 Host 没有可用的会话打开接口；请从左侧原生会话列表打开该任务。");
 	}
@@ -6396,7 +7545,10 @@ function SakerWorkbenchPageLegacy(props) {
 		if (busy) return;
 		setBusy(kind); setNotice("");
 		var effectiveRootId = (contextOverride && contextOverride.rootId) || rootId;
-		var commandContext = Object.assign({ rootId: effectiveRootId, sessionId: effectiveRootId, generation: detail.data?.root?.generation || 0 }, contextOverride || {});
+		var commandRoot = detail.data?.root || {};
+		var commandContext = Object.assign({ rootId: effectiveRootId, sessionId: effectiveRootId,
+			generation: commandRoot.generation || 0, roundId: commandRoot.roundId || "",
+			startedAt: commandRoot.startedAt || 0 }, contextOverride || {});
 		wbCommand(ctx, kind, commandContext, payload)
 			.then(function (result) { setBusy(""); if (after) after(result); refresh(); })
 			.catch(function (error) {
@@ -6415,7 +7567,8 @@ function SakerWorkbenchPageLegacy(props) {
 			setNotice("无法确认这条记录所属任务；请先打开所属任务再执行动作，工作台不会猜测 root。");
 			return;
 		}
-		run(kind, payload, null, { rootId: owner, sessionId: owner, generation: row.generation || 0 });
+		run(kind, payload, null, { rootId: owner, sessionId: owner, generation: row.generation || 0,
+			roundId: row.roundId || "", startedAt: row.startedAt || 0 });
 	}
 	function reconcileUnknown() {
 		if (!unknownCommand || busy) return;
@@ -6581,7 +7734,10 @@ function SakerWorkbenchPageLegacy(props) {
 					loadedLabel: "显示 " + taskFindings.length + " / 共 " + taskFindingsAll.length + " 条" }),
 				h(SakerFindingsTable, { rows: taskFindings, showRoot: false, onSelect: function (id) { setSelectedFinding(id); setSelectedFindingRoot(rootId); } }),
 				h(SakerFindingDetail, { selected: selectedFinding, state: findingDetailState, onClose: function () { setSelectedFinding(""); setSelectedFindingRoot(""); }, onRetry: refresh,
-					onRetest: function () { run("work.retest", { findingRef: { id: selectedFinding }, reason: "从发现详情发起复测" }); },
+					onRetest: function () {
+						if (findingDetailState.data?.attribution?.archived) { setNotice("历史轮次是只读快照；需要复测时请从当前轮发起新观察。"); return; }
+						run("work.retest", { findingRef: { id: selectedFinding }, reason: "从发现详情发起复测" });
+					},
 					onOpenConversation: openConversation,
 					onOpenEvidence: function (ref) { setTab("execution"); setSelectedExecution({ id: ref.id, kind: ref.kind === "request" ? "http" : "" }); } }));
 		} else {
@@ -6705,12 +7861,15 @@ function SakerWorkbenchPageLegacy(props) {
 			onClear: function () { resetList("global.findings", { text: "", verification: "", severity: "" }); },
 			loadedLabel: global.loading ? "读取中…" : "当前 " + (global.data || []).length + " 条" + (global.meta && global.meta.page ? " · 共 " + global.meta.page.total + " 条" : "") }),
 		h(SakerQueryError, { state: global, label: "发现", scope: scopeLabel, onRetry: refresh }),
-		h("div", { className: "saker-wb-table-wrap" }, h(SakerFindingsTable, { rows: global.data || [], showRoot: true,
+		h("div", { className: "saker-wb-table-wrap" }, h(SakerFindingsTable, { rows: global.data || [], showRoot: true, compact: true,
 			onSelect: function (id, sessionId) { setSelectedFinding(id); setSelectedFindingRoot(sessionId || ""); } })),
 		h(SakerPager, { page: global.meta && global.meta.page, loaded: (global.data || []).length, hasPrev: globalList.stack.length > 0,
 			onPrev: function () { setPage("global.findings", "prev", global); }, onNext: function () { setPage("global.findings", "next", global); } }),
 		h(SakerFindingDetail, { selected: selectedFinding, state: findingDetailState, onClose: function () { setSelectedFinding(""); setSelectedFindingRoot(""); }, onRetry: refresh,
-			onRetest: function () { run("work.retest", { findingRef: { id: selectedFinding }, reason: "从发现详情发起复测" }); },
+			onRetest: function () {
+				if (findingDetailState.data?.attribution?.archived) { setNotice("历史轮次是只读快照；需要复测时请从当前轮发起新观察。"); return; }
+				run("work.retest", { findingRef: { id: selectedFinding }, reason: "从发现详情发起复测" });
+			},
 			onOpenConversation: function () { openConversationFor(findingDetailState.data?.sessionId || selectedFindingRoot); },
 			onOpenEvidence: function (ref) { var owner = findingDetailState.data?.sessionId || selectedFindingRoot; if (owner) { setRootId(owner); setView("task"); setTab("execution"); setSelectedExecution({ id: ref.id, kind: ref.kind === "request" ? "http" : "" }); } } }));
 	else if (view === "traffic") content = h("div", null,
@@ -6721,6 +7880,8 @@ function SakerWorkbenchPageLegacy(props) {
 			loadedLabel: global.loading ? "读取中…" : "当前 " + (global.data || []).length + " 条" + (global.meta && global.meta.page ? " · 共 " + global.meta.page.total + " 条" : "") }),
 		h(SakerQueryError, { state: global, label: "流量", scope: scopeLabel, onRetry: refresh }),
 		h("div", { className: "saker-wb-table-wrap" }, h(SakerTrafficTable, { rows: global.data || [],
+			filtered: !!(globalList.text || globalList.status),
+			onClearFilter: function () { resetList("global.traffic", { text: "", status: "" }); },
 			onSelect: function (row) { setSelectedGlobalExecution({ rootId: row.rootId, id: row.id, kind: "http" }); } })),
 		h(SakerPager, { page: global.meta && global.meta.page, loaded: (global.data || []).length, hasPrev: globalList.stack.length > 0,
 			onPrev: function () { setPage("global.traffic", "prev", global); }, onNext: function () { setPage("global.traffic", "next", global); } }),
@@ -6768,7 +7929,7 @@ function SakerWorkbenchPageLegacy(props) {
 	if (rootId && !scopeChoices.some(function (row) { return row.rootId === rootId; })) scopeChoices.unshift({ rootId: rootId, title: rootId });
 	var scopePicker = scopedView ? h("label", { className: "saker-wb-scope" }, h("span", null, "范围"),
 		h("select", { value: rootId, onChange: function (event) { setRootId(event.target.value); resetList("global." + view); setSelectedFinding(""); setSelectedFindingRoot(""); setSelectedGlobalExecution(null); setSelectedAsset(null); } },
-	h("option", { value: "" }, view === "modules" ? "个人与内置" : view === "capabilities" || view === "logs" ? "请选择任务" : "全部测试任务（按项目聚合）"),
+	h("option", { value: "" }, view === "modules" ? "个人与内置" : view === "capabilities" || view === "logs" ? "请选择任务" : "全部测试任务"),
 			scopeChoices.map(function (row) { return h("option", { key: row.rootId, value: row.rootId }, (row.title || row.rootId).slice(0, 32)); }))) : null;
 	var globalHeader = h("header", { className: "saker-wb-head" },
 		h("div", { className: "saker-wb-headtext" }, h("div", { className: "saker-wb-title" }, title),
@@ -6790,18 +7951,27 @@ function SakerWorkbenchPageLegacy(props) {
 class SakerRenderBoundary extends React.Component {
 	constructor(props) {
 		super(props);
-		this.state = { error: null };
+		this.state = { error: null, retrying: false, sawBusy: false };
 		this.retry = this.retry.bind(this);
 		this.back = this.back.bind(this);
 	}
 	static getDerivedStateFromError(error) {
-		return { error: error };
+		return { error: error, retrying: false, sawBusy: false };
 	}
 	componentDidCatch(error, info) {
 		try { console.error("Saker page render failed", error, info); } catch (_error) { /* 宿主可能没有 console */ }
 	}
+	componentDidUpdate() {
+		if (!this.state.error || !this.state.retrying) return;
+		if (this.props.retryBusy) {
+			if (!this.state.sawBusy) this.setState({ sawBusy: true });
+			return;
+		}
+		if (this.state.sawBusy) this.setState({ error: null, retrying: false, sawBusy: false });
+	}
 	retry() {
-		this.setState({ error: null });
+		if (this.state.retrying) return;
+		this.setState({ retrying: true, sawBusy: false });
 		if (this.props.onRetry) this.props.onRetry();
 	}
 	back() {
@@ -6816,28 +7986,559 @@ class SakerRenderBoundary extends React.Component {
 					h("p", null, String(this.state.error && this.state.error.message || this.state.error)),
 			h("p", null, "页面数据没有因此重跑；可以重试当前页或返回测试任务。"),
 					h("div", { className: "saker-wb-row" },
-						h("button", { type: "button", className: "saker-wb-btn", onClick: this.retry }, "重试"),
+						h("button", { type: "button", className: "saker-wb-btn", onClick: this.retry, disabled: this.state.retrying },
+							this.state.retrying ? "正在重新读取…" : "重试"),
 			h("button", { type: "button", className: "saker-wb-btn", onClick: this.back }, "返回测试任务"))));
 		}
 		return this.props.children;
 	}
 }
 function SakerBoundaryContent(props) {
+	// Acceptance-only fault injection: the V15 check needs to prove that a
+	// controlled content-build failure surfaces in the official Desktop while
+	// navigation and retry remain usable. No product surface sets this flag.
+	if (typeof window !== "undefined" && window.__SAKER_ACCEPTANCE_RENDER_FAULT__ === "1")
+		throw new Error("V15_CONTROLLED_RENDER_FAILURE");
 	return props.build();
+}
+var SAKER_OVERVIEW_SEVERITY = {
+	critical: { label: "严重", color: "#c96045" },
+	high: { label: "高危", color: "#f48e48" },
+	medium: { label: "中危", color: "#4c7bef" },
+	low: { label: "低危", color: "#93addf" },
+	info: { label: "信息", color: "#8d9bb2" },
+	unrated: { label: "未评级", color: "#aab3c2" },
+};
+function SakerOverviewSeverityDonut(props) {
+	var total = Number(props.total) || 0;
+	var groups = props.groups || [];
+	var offset = 0;
+	var arcs = groups.filter(function (group) { return Number(group.total) > 0; }).map(function (group) {
+		var share = total ? 100 * Number(group.total) / total : 0;
+		var color = (SAKER_OVERVIEW_SEVERITY[group.severity] || SAKER_OVERVIEW_SEVERITY.unrated).color;
+		var arc = h("circle", { key: group.severity, className: "saker-ov-donut-arc", cx: 82, cy: 73, r: 52,
+			pathLength: 100, fill: "none", stroke: color, strokeWidth: 17,
+			strokeDasharray: Math.max(0.6, share - 1.3) + " 100", strokeDashoffset: -offset,
+			transform: "rotate(-90 82 73)" });
+		offset += share;
+		return arc;
+	});
+	return h("svg", { role: "img", "aria-label": total + " 条已验证漏洞", viewBox: "0 0 164 146", className: "saker-ov-donut" },
+		h("circle", { cx: 82, cy: 73, r: 52, fill: "none", stroke: "var(--saker-border-subtle)", strokeWidth: 17 }),
+		arcs,
+		h("text", { className: "saker-ov-donut-number", x: 82, y: 77, textAnchor: "middle" }, String(total)),
+		h("text", { className: "saker-ov-donut-caption", x: 82, y: 96, textAnchor: "middle" }, "已验证"));
+}
+function SakerOverviewSeveritySummary(props) {
+	var keys = ["critical", "high", "medium", "low", "info", "unrated"];
+	var verified = props.verifiedGroups || [];
+	var pending = props.pendingGroups || [];
+	function count(groups, severity) {
+		return Number((groups.find(function (group) { return group.severity === severity; }) || {}).total || 0);
+	}
+	function label(severity) {
+		return (SAKER_OVERVIEW_SEVERITY[severity] || SAKER_OVERVIEW_SEVERITY.unrated).label;
+	}
+	function row(labelText, verification, groups) {
+		return h("tr", null,
+			h("th", { scope: "row" }, labelText),
+			keys.map(function (severity) {
+				var total = count(groups, severity);
+				return h("td", { key: severity },
+					h("button", { type: "button", className: "saker-ov-severity-count",
+						disabled: !total,
+						"aria-label": labelText + " " + label(severity) + " " + total + " 条",
+						onClick: function () { props.onOpenFindings({ verification: verification, severity: severity }); } },
+						String(total)));
+			}));
+	}
+	return h("table", { className: "saker-ov-severity-summary" },
+		h("thead", null, h("tr", null,
+			h("th", { scope: "col" }, "状态"),
+			keys.map(function (severity) {
+				var item = SAKER_OVERVIEW_SEVERITY[severity] || SAKER_OVERVIEW_SEVERITY.unrated;
+				return h("th", { key: severity, scope: "col" },
+					h("span", { className: "saker-ov-severity" }, h("i", { style: { background: item.color } }), item.label));
+			}))),
+		h("tbody", null, row("已验证", "verified", verified), row("待复核", "needs-recheck", pending)));
+}
+function SakerOverviewV2(props) {
+	var findingViewState = useState("recent");
+	var findingView = findingViewState[0], setFindingView = findingViewState[1];
+	var summary = props.summary || {};
+	var severity = summary.findingSeverities || { total: 0, groups: [] };
+	var priority = summary.priorityFindings || { total: 0, rows: [], groups: [] };
+	var activity = summary.activityCounts || { assets: 0, endpoints: 0, http: {} };
+	var token = summary.tokenUsage || { days: [], totals: {}, available: false };
+	var groups = severity.groups || [];
+	var priorityGroups = priority.groups || [];
+	var highVerified = (groups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
+	var criticalVerified = (groups.find(function (group) { return group.severity === "critical"; }) || {}).total || 0;
+	var highPending = (priorityGroups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
+	var selectedDay = (token.days || []).find(function (day) { return day.date === props.tokenDay; }) || null;
+	var shown = selectedDay || token.totals || {};
+	var shownAvailable = selectedDay ? selectedDay.available === true : token.available === true;
+	var shownUnknown = selectedDay ? Number(selectedDay.unknownCalls) || 0 : Number(token.unknownCount) || 0;
+	var shownUnsettled = selectedDay ? Number(selectedDay.unsettledCalls) || 0 : Number(token.unsettledCount) || 0;
+	var shownSettled = selectedDay ? Number(selectedDay.settledCalls) || 0 : Number(token.settledUsageCount) || 0;
+	var tokenFields = [["inputTokens", "输入", "input"], ["cacheReadTokens", "缓存读", "read"],
+		["cacheWriteTokens", "缓存写", "write"], ["outputTokens", "输出", "output"]];
+	var maxDay = Math.max(1, ...(token.days || []).map(function (day) { return Number(day.totalTokens) || 0; }));
+	var scale = maxDay <= 3000 ? Math.max(1, Math.ceil(maxDay / 10) * 10)
+		: Math.ceil(maxDay / 3000) * 3000;
+	var total = shownAvailable ? (Number(shown.totalTokens) || 0) : null;
+	var tokenHasData = token.available === true && (Number(token.settledUsageCount) > 0
+		|| (token.days || []).some(function (day) { return Number(day.settledCalls) > 0; }));
+	function fmt(value) { return value === null || value === undefined ? "—" : Number(value).toLocaleString("zh-CN"); }
+	function compact(value) {
+		try { return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value); }
+		catch (_error) { return String(value); }
+	}
+	function statusClass(state) {
+		if (state === "verified") return "verified";
+		if (state === "not-reproduced" || state === "fixed") return "fixed";
+		return "pending";
+	}
+	function statusLabel(state) {
+		return ({ verified: "已验证", candidate: "待确认", "needs-recheck": "待复核",
+			"not-reproduced": "未复现", fixed: "已处置" })[state] || state || "待复核";
+	}
+	function severityPill(value) {
+		var item = SAKER_OVERVIEW_SEVERITY[value] || SAKER_OVERVIEW_SEVERITY.unrated;
+		return h("span", { className: "saker-ov-severity" }, h("i", { style: { background: item.color } }), item.label);
+	}
+	var metrics = [
+		{ id: "verified", label: "已验证漏洞", total: severity.total, detail: "严重 " + criticalVerified + " · 高危 " + highVerified,
+			icon: "findings", color: "#c96045", action: props.onOpenFindings.bind(null, { verification: "verified" }) },
+		{ id: "pending", label: "待复核发现", total: summary.pending || 0, detail: "高危 " + highPending + " 条",
+			icon: "attention", color: "#e3a13b", action: props.onOpenFindings.bind(null, { verification: "needs-recheck" }) },
+		{ id: "assets", label: "资产", total: activity.assets || 0, detail: (activity.endpoints || 0) + " 个已记录接口",
+			icon: "assets", color: "#4c7bef", action: props.onOpenAssets },
+		{ id: "http", label: "HTTP 记录", total: activity.http?.total || 0,
+			detail: "2xx " + (activity.http?.success2xx || 0) + " · 4xx " + (activity.http?.client4xx || 0),
+			icon: "traffic", color: "#6b7a91", action: props.onOpenHttp },
+	];
+	var metricsView = h("div", { className: "saker-ov-metrics" }, metrics.map(function (metric) {
+		return h("button", { type: "button", key: metric.id, className: "saker-ov-metric", "data-metric": metric.id,
+			"data-saker-metric": metric.id,
+			style: { "--metric-color": metric.color }, onClick: metric.action },
+			h("span", { className: "saker-ov-iconwell" }, h(SakerNavIcon, { name: metric.icon, size: 21 })),
+			h("span", { className: "saker-ov-metrictext" }, h("span", { className: "saker-ov-meta" }, metric.label),
+				h("strong", null, fmt(metric.total)), h("span", { className: "saker-ov-meta" }, metric.detail)));
+	}));
+	var severityCard = h("section", { className: "saker-ov-card saker-ov-severitycard", "data-saker-overview": "severity" },
+		h("div", { className: "saker-ov-cardhead" }, h("h2", null, h("span", { className: "saker-ov-titleicon" },
+			h(SakerNavIcon, { name: "findings", size: 16 })), "漏洞等级")),
+		h("div", { className: "saker-ov-severitybody" },
+			h(SakerOverviewSeveritySummary, { verifiedGroups: groups, pendingGroups: priorityGroups,
+				onOpenFindings: props.onOpenFindings })));
+	var tokenCard = h("section", { className: "saker-ov-card saker-ov-token", "data-saker-overview": "tokens" },
+		h("div", { className: "saker-ov-cardhead" }, h("h2", null, h("span", { className: "saker-ov-titleicon" },
+			h(SakerNavIcon, { name: "traffic", size: 16 })), "Token 用量"),
+			h("span", { className: "saker-ov-ledgerbadge", title: token.scopeNote || "" }, token.scopeLabel || "当前范围"),
+			h("span", { className: "saker-ov-token-total" }, shownAvailable ? fmt(total) : "未结算",
+				h("small", null, shownAvailable ? " 已结算 · " + shownSettled + " 笔" : "已结算用量"))),
+		!tokenHasData ? h("div", { className: "saker-ov-tokenempty" },
+			h("strong", null, "暂无 Token 记录"),
+			h("span", null, "输入、缓存读、缓存写、输出均未记录。")) : h("div", { className: "saker-ov-tokenplot" },
+			h("div", { className: "saker-ov-tokenaxis", "aria-hidden": "true" },
+				[scale, scale * 2 / 3, scale / 3, 0].map(function (value, index) {
+					return h("span", { key: index }, compact(Math.round(value)));
+				})),
+			(token.days || []).map(function (day) {
+				var dayTotal = Number(day.totalTokens) || 0;
+				var stackHeight = Math.min(80, 80 * dayTotal / scale);
+				var pressed = props.tokenDay === day.date;
+				return h("button", { type: "button", key: day.date, className: "saker-ov-tokenday",
+					"aria-pressed": pressed ? "true" : "false", title: day.date + " · " + fmt(dayTotal) + " tokens",
+					onClick: function () { props.onSetTokenDay(pressed ? "" : day.date); } },
+					h("span", { className: "saker-ov-tokenstack", style: { height: stackHeight + "px" } },
+						tokenFields.map(function (field) {
+							var value = Number(day[field[0]]) || 0;
+							var height = dayTotal ? stackHeight * value / dayTotal : 0;
+							return h("i", { key: field[2], className: "saker-token-" + field[2], style: { height: height + "px" } });
+						})),
+					h("span", { className: "saker-ov-meta" }, day.date.slice(5)));
+			})),
+		h("div", { className: "saker-ov-tokenlegend" }, tokenFields.map(function (field) {
+			return h("div", { key: field[0] }, h("span", null, h("i", { className: "saker-token-" + field[2] }), field[1]),
+			h("strong", null, shownAvailable && tokenHasData ? fmt(shown[field[0]]) : "未记录"));
+		})),
+		h("div", { className: "saker-ov-tokennote" },
+			h("span", null, (token.scopeLabel || "当前范围") + " · " + (selectedDay ? selectedDay.date : "最近 7 个自然日"),
+				shownUnknown || shownUnsettled || token.undatedCount || token.outsideScopeCount
+					? " · " + [shownUnknown ? "未知 " + shownUnknown : "",
+						shownUnsettled ? "未结算 " + shownUnsettled : "",
+						token.undatedCount ? "缺日期 " + token.undatedCount : "",
+						token.outsideScopeCount ? "范围外 " + token.outsideScopeCount : ""].filter(Boolean).join(" · ")
+					: ""),
+			selectedDay ? h("button", { type: "button", className: "saker-ov-textbtn",
+				onClick: function () { props.onSetTokenDay(""); } }, "恢复区间") : null));
+	var recentRows = (summary.recentFindings || []).slice(0, 5);
+	var priorityRows = (priority.rows || []).slice(0, 5);
+	var findingRows = findingView === "priority" ? priorityRows : recentRows;
+	var findingsCard = h("section", { className: "saker-ov-findingscard saker-ov-findingssingle", "data-saker-overview": "findings" },
+		h("div", { className: "saker-ov-cardhead" }, h("h2", null, "发现"),
+			h("div", { className: "saker-ov-viewswitch", role: "tablist", "aria-label": "发现视图" },
+				h("button", { type: "button", role: "tab", "aria-selected": findingView === "recent" ? "true" : "false",
+					className: findingView === "recent" ? "active" : "", "data-saker-overview": "recent",
+					onClick: function () { setFindingView("recent"); } }, "最近发现"),
+				h("button", { type: "button", role: "tab", "aria-selected": findingView === "priority" ? "true" : "false",
+					className: findingView === "priority" ? "active" : "", "data-saker-overview": "priority",
+					onClick: function () { setFindingView("priority"); } }, "优先复核")),
+			h("button", { type: "button", className: "saker-ov-textbtn",
+				onClick: function () { props.onOpenFindings(findingView === "priority"
+					? { verification: "needs-recheck", sortBy: "severity" } : {}); } }, "全部发现")),
+		findingRows.length ? h("div", { className: "saker-ov-tablewrap" }, h("table", { className: "saker-ov-table" },
+			h("thead", null, h("tr", null,
+				h("th", { className: "saker-ov-col-record", style: { width: "30%" } }, "发现"),
+				h("th", { className: "saker-ov-col-severity", style: { width: "10%" } }, "等级"),
+				h("th", { className: "saker-ov-col-check", style: { width: "13%" } }, "复核"),
+				h("th", { className: "saker-ov-col-scope", style: { width: "29%" } }, "目标 / 环境"),
+				h("th", { className: "saker-ov-col-action", style: { width: "18%" } }, "依据"))),
+			h("tbody", null, findingRows.map(function (row) {
+				var rowKey = wbFindingRowKey(row);
+				var titleMarker = (findingView === "priority" ? "overview-priority:" : "overview-title:") + rowKey;
+				return h("tr", { key: rowKey },
+					h("td", { className: "saker-ov-col-record" }, h("button", { type: "button", className: "saker-ov-record",
+						"data-saker-row": titleMarker,
+						onClick: function () { props.onOpenFinding(row, titleMarker); } }, h("strong", null, row.title || row.findingId)),
+						h("span", { className: "saker-ov-mobile-scope" },
+							h("span", null, row.targetLabel || wbTargetLabel(row.target, "目标未记录")),
+							h("small", null, row.environmentId || "环境未记录"))),
+					h("td", { className: "saker-ov-col-severity" }, severityPill(row.severity)),
+					h("td", { className: "saker-ov-col-check" }, h("span", { className: "saker-ov-status " + statusClass(row.verificationState) },
+						statusLabel(row.verificationState))),
+					h("td", { className: "saker-ov-col-scope" }, h("span", { className: "saker-ov-scope", title: row.target || "" },
+						h("span", null, row.targetLabel || wbTargetLabel(row.target, "目标未记录")),
+						h("small", null, row.environmentId ? " · " + row.environmentId : " · 环境未记录"))),
+					h("td", { className: "saker-ov-col-action" }, h("button", { type: "button", className: "saker-ov-textbtn",
+						"data-saker-row": "overview-original:" + rowKey,
+						disabled: row.evidenceState === "missing" || row.evidenceState === "none",
+						onClick: function () { props.onOpenOriginal(row, "overview-original:" + rowKey); } },
+						row.evidenceHint || (row.evidenceState === "available" ? "查看依据" : "原件未保存"))));
+			})))) : h("p", { className: "saker-ov-empty" },
+			findingView === "priority" ? "暂无待复核发现" : "暂无发现"));
+	return h("div", { className: "saker-ov" }, metricsView,
+		h("div", { className: "saker-ov-charts" }, severityCard, tokenCard),
+		findingsCard);
+}
+function SakerScopeSwitch(props) {
+	var items = [["current", "当前"], ["archived", "已归档"], ["all", "全部"]];
+	return h("div", { className: "saker-wb-scopeswitch", role: "group", "aria-label": "轮次范围" },
+		items.map(function (item) {
+			return h("button", { key: item[0], type: "button", "aria-pressed": props.value === item[0] ? "true" : "false",
+				className: "saker-wb-scopeswitch-btn" + (props.value === item[0] ? " active" : ""),
+				onClick: function () { props.onChange(item[0]); } }, item[1]);
+		}));
+}
+function SakerDataManagement(props) {
+	var filterState = useState({ projectKey: props.projectKey || "", environmentId: "", endedFrom: "", endedTo: "", state: "current" });
+	var filter = filterState[0], setFilter = filterState[1];
+	var rowsState = useState([]), rows = rowsState[0], setRows = rowsState[1];
+	var metaState = useState(null), meta = metaState[0], setMeta = metaState[1];
+	var cursorState = useState(""), cursor = cursorState[0], setCursor = cursorState[1];
+	var stackState = useState([]), stack = stackState[0], setStack = stackState[1];
+	var selectedState = useState([]), selected = selectedState[0], setSelected = selectedState[1];
+	var selectAllState = useState(false), selectAll = selectAllState[0], setSelectAll = selectAllState[1];
+	var previewHeading = useRef(null), previewFocus = useRef(null);
+	var previewState = useState(null), preview = previewState[0], setPreview = previewState[1];
+	var loadingState = useState(false), loading = loadingState[0], setLoading = loadingState[1];
+	var busyState = useState(""), busy = busyState[0], setBusy = busyState[1];
+	var listErrorState = useState(""), listError = listErrorState[0], setListError = listErrorState[1];
+	var actionErrorState = useState(""), actionError = actionErrorState[0], setActionError = actionErrorState[1];
+	var noticeState = useState(""), notice = noticeState[0], setNotice = noticeState[1];
+	var workspacesState = useState([]), workspaces = workspacesState[0], setWorkspaces = workspacesState[1];
+	var rebindState = useState(""), rebindWorkspaceId = rebindState[0], setRebindWorkspaceId = rebindState[1];
+	var pendingFilesState = useState([]), pendingFiles = pendingFilesState[0], setPendingFiles = pendingFilesState[1];
+	var requestRef = useRef(0);
+	var selectedCount = selectAll ? Math.max(0, (meta?.total ?? rows.length) - selected.length) : selected.length;
+	function patchFilter(value) {
+		requestRef.current++;
+		setFilter(function (previous) { return Object.assign({}, previous, value); });
+		setRows([]); setMeta(null); setLoading(true);
+		setCursor(""); setStack([]); setSelected([]); setSelectAll(false); setPreview(null); setNotice(""); setActionError("");
+	}
+	function load() {
+		var current = ++requestRef.current;
+		setLoading(true); setListError("");
+		var page = {}; if (cursor) page.cursor = cursor;
+		api("workbench.query", { kind: "manage.list", filter: filter, page: { limit: 50, ...page } })
+			.then(function (result) {
+				if (current !== requestRef.current) return;
+				if (!result || result.ok === false) throw Error(result && result.error || "读取管理列表失败");
+				setRows(result.data || []); setMeta(result.page || null);
+			})
+			.catch(function (failure) { if (current === requestRef.current) { setRows([]); setMeta(null); setListError(failure.message || String(failure)); } })
+			.finally(function () { if (current === requestRef.current) setLoading(false); });
+	}
+	function loadPendingFiles() {
+		api("workbench.query", { kind: "manage.pending-files" })
+			.then(function (result) {
+				if (!result || result.ok === false) throw Error(result && result.error || "读取待回收文件失败");
+				setPendingFiles(result.data || []);
+			})
+			.catch(function () { setPendingFiles([]); });
+	}
+	useEffect(function () { load(); }, [filter.projectKey, filter.environmentId, filter.endedFrom, filter.endedTo, filter.state, filter.text, cursor, props.tick]);
+	useEffect(function () { loadPendingFiles(); }, [props.tick]);
+	useEffect(function () {
+		api("workbench.query", { kind: "workspaces.status" })
+			.then(function (result) { setWorkspaces(result && result.data && result.data.items || []); })
+			.catch(function () { setWorkspaces([]); });
+	}, [props.tick]);
+	function rowKey(row) { return row.roundId || (row.rootId + ":" + row.startedAt); }
+	function toggleRow(row) {
+		var key = rowKey(row);
+		setSelected(function (previous) {
+			return previous.indexOf(key) >= 0 ? previous.filter(item => item !== key) : previous.concat([key]);
+		});
+		setPreview(null); setActionError("");
+	}
+	function selectPage() { setSelected(rows.map(rowKey)); setSelectAll(false); setPreview(null); setActionError(""); }
+	function clearSelection() { setSelected([]); setSelectAll(false); setPreview(null); setActionError(""); }
+	function closePreview() {
+		setPreview(null);
+		sakerFrame(function () {
+			if (previewFocus.current?.isConnected) previewFocus.current.focus();
+			else document.querySelector(".saker-wb-management-actions .saker-wb-btn.primary")?.focus();
+		});
+	}
+	useEffect(function () {
+		if (!preview) return undefined;
+		function onKey(event) { if (event.key === "Escape") { event.preventDefault(); closePreview(); } }
+		document.addEventListener("keydown", onKey);
+		return function () { document.removeEventListener("keydown", onKey); };
+	}, [!!preview]);
+	function runPreview(action) {
+		if (!selectedCount || loading || busy) return;
+		previewFocus.current = document.activeElement;
+		setBusy("preview"); setActionError(""); setNotice("");
+		setPreview(null);
+		var context = { action: action, filter: filter };
+		if (selectAll) { context.filterAll = true; context.excludedRounds = selected; }
+		else context.rounds = selected;
+		api("workbench.query", { kind: "manage.preview", context: context })
+			.then(function (result) {
+				if (!result || result.ok === false) throw Error(result && result.error || "生成预览失败");
+				setPreview(result.data || null);
+				sakerFrame(function () { previewHeading.current?.focus(); });
+			})
+			.catch(function (failure) { setPreview(null); setActionError(failure.message || String(failure)); })
+			.finally(function () { setBusy(""); });
+	}
+	function applyPreview() {
+		if (!preview) return;
+		var previewAction = preview.action;
+		setBusy("apply"); setActionError("");
+		wbCommand(props.ctx, "round.manage", {}, { previewId: preview.previewId, revision: preview.revision })
+			.then(function (result) {
+				var value = result && result.result ? result.result : result;
+				setPreview(null); setSelected([]); setSelectAll(false);
+				var summary = "已" + ({ archive: "归档", restore: "恢复", purge: "永久清理" })[preview.action] +
+					" " + (value && value.rounds || 0) + " 轮。";
+				if (value && value.recycledFiles) summary += " 已移出受管文件 " + value.recycledFiles + " 个（" + wbByteSize(value.recycledBytes) + "）。";
+				if (value && value.pendingFiles) summary += " 仍有 " + value.pendingFiles + " 个文件待回收。";
+				if (value && value.fileRecycleError) summary += " 文件回收失败：" + value.fileRecycleError;
+				setNotice(summary);
+				load(); loadPendingFiles(); props.onChanged && props.onChanged();
+			})
+			.catch(function (failure) {
+				var message = failure.message || String(failure);
+				setActionError(message);
+				if (/重新预览|预览已失效|预览已过期|记录有变化|共享原件有变化/.test(message)) {
+					setPreview(null);
+					setNotice("记录已变化，已重新生成预览；请再核对本轮对象和共享原件。");
+					setTimeout(function () { runPreview(previewAction); }, 0);
+				}
+			})
+			.finally(function () { setBusy(""); });
+	}
+	function retryPendingFiles() {
+		setBusy("files"); setActionError(""); setNotice("");
+		wbCommand(props.ctx, "round.manage", {}, { action: "recycle" })
+			.then(function (result) {
+				var value = result && result.result ? result.result : result;
+				setNotice("已移出受管文件 " + (value && value.moved || 0) + " 个（" + wbByteSize(value && value.bytes) + "）。"
+					+ (value && value.remaining ? " 仍有 " + value.remaining + " 个待回收。" : ""));
+				loadPendingFiles();
+			})
+			.catch(function (failure) { setActionError(failure.message || String(failure)); })
+			.finally(function () { setBusy(""); });
+	}
+	function rebindProject() {
+		if (!filter.projectKey || !rebindWorkspaceId) return;
+		setBusy("rebind"); setActionError("");
+		wbCommand(props.ctx, "workspace.rebind", {}, { projectKey: filter.projectKey, workspaceId: rebindWorkspaceId })
+			.then(function (result) {
+				var value = result && result.result ? result.result : result;
+				setNotice("已关联到 " + (value.title || value.path || value.workspaceId));
+				load(); props.onChanged && props.onChanged();
+			})
+			.catch(function (failure) { setActionError(failure.message || String(failure)); })
+			.finally(function () { setBusy(""); });
+	}
+	function pageNext() {
+		if (!meta || !meta.nextCursor || loading || busy) return;
+		setStack(stack.concat([cursor])); setCursor(meta.nextCursor);
+	}
+	function pagePrev() {
+		if (!stack.length || loading || busy) return;
+		var previous = stack[stack.length - 1];
+		setStack(stack.slice(0, -1)); setCursor(previous || "");
+	}
+	var stateLabel = { current: "当前", archived: "已归档", purged: "已清理" };
+	var actions = filter.state === "current"
+		? [["purge", "预览清理"], ["archive", "预览归档"]]
+		: filter.state === "archived"
+			? [["purge", "预览清理"], ["restore", "预览恢复"]]
+			: filter.state === "all" ? [["purge", "预览清理"]] : [];
+	var countText = "已选 " + selectedCount + " 轮";
+	return h("section", { className: "saker-wb-band saker-wb-management" },
+		h("div", { className: "saker-wb-bandhead" },
+			h("h2", null, "数据管理"),
+			h("small", null, filter.state === "purged" ? "已清理轮次只保留处理凭据。" : "先预览影响，再确认归档、恢复或永久清理。")),
+		h("div", { className: "saker-wb-cardbody saker-wb-management-body" },
+			h("div", { className: "saker-wb-management-filters" },
+				h("label", null, h("span", null, "快速搜索"), h("input", { type: "search", disabled: !!busy, value: filter.text || "",
+					placeholder: "任务、目标或项目", onChange: function (event) { patchFilter({ text: event.target.value }); } })),
+				h("label", null, h("span", null, "项目"), h("input", { disabled: !!busy, value: filter.projectKey,
+					placeholder: "项目键", onChange: function (event) { patchFilter({ projectKey: event.target.value }); } })),
+				h("label", null, h("span", null, "环境"), h("input", { disabled: !!busy, value: filter.environmentId,
+					placeholder: "环境未记录", onChange: function (event) { patchFilter({ environmentId: event.target.value }); } })),
+				h("label", null, h("span", null, "结束日期起"), h("input", { type: "date", disabled: !!busy, value: filter.endedFrom,
+					onChange: function (event) { patchFilter({ endedFrom: event.target.value }); } })),
+				h("label", null, h("span", null, "结束日期止"), h("input", { type: "date", disabled: !!busy, value: filter.endedTo,
+					onChange: function (event) { patchFilter({ endedTo: event.target.value }); } })),
+				h("label", null, h("span", null, "轮次状态"), h("select", { disabled: !!busy, value: filter.state,
+					onChange: function (event) { patchFilter({ state: event.target.value }); } },
+					[["current", "当前"], ["archived", "已归档"], ["purged", "已清理"], ["all", "全部未清理"]].map(function (item) {
+						return h("option", { key: item[0], value: item[0] }, item[1]);
+					})))),
+			h("div", { className: "saker-wb-listnav" },
+				h("span", null, meta ? "第 " + (stack.length + 1) + " 页 · 当前 " + rows.length + " 条 · 共 " + (meta.total || rows.length) + " 条" : "读取管理列表…"),
+				h(SakerPager, { page: meta, loaded: rows.length, hasPrev: stack.length > 0, inline: true,
+					pageIndex: stack.length, onPrev: pagePrev, onNext: pageNext })),
+			actions.length ? h("div", { className: "saker-wb-management-actions" },
+				h("button", { type: "button", className: "saker-wb-btn", onClick: selectPage, disabled: !rows.length || loading || !!busy }, "选本页"),
+				h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setSelectAll(true); setSelected([]); setPreview(null); },
+					disabled: !rows.length || loading || !!busy }, "全选筛选结果"),
+				h("button", { type: "button", className: "saker-wb-btn", onClick: clearSelection, disabled: !!busy || (!selected.length && !selectAll) }, "清除选择"),
+				h("span", { className: "saker-wb-sub" }, countText),
+				actions.map(function (item) {
+					return h("button", { key: item[0], type: "button", className: "saker-wb-btn primary",
+						disabled: !selectedCount || loading || !!busy, onClick: function () { runPreview(item[0]); } }, item[1]);
+				})) : null,
+			filter.state === "archived" && filter.projectKey ? h("div", { className: "saker-wb-management-rebind" },
+				h("strong", null, "重新关联工作区"),
+				h("span", { className: "saker-wb-sub" }, "项目 " + filter.projectKey + " 当前处于已移除状态；选择仍注册的目录后恢复显示。"),
+				h("select", { value: rebindWorkspaceId, "aria-label": "选择要关联的当前工作区",
+					onChange: function (event) { setRebindWorkspaceId(event.target.value); } },
+					h("option", { value: "" }, "选择当前工作区"),
+					workspaces.map(function (item) {
+						return h("option", { key: item.id, value: item.id }, (item.title || item.id) + " · " + (item.path || "路径未记录"));
+					})),
+				h("button", { type: "button", className: "saker-wb-btn", disabled: !rebindWorkspaceId || !!busy,
+					onClick: rebindProject }, "关联到当前工作区")) : null,
+			listError ? h("div", { className: "saker-wb-error", role: "alert" }, listError) : null,
+			actionError ? h("div", { className: "saker-wb-error", role: "alert" }, actionError) : null,
+			notice ? h("div", { className: "saker-wb-success", role: "status" }, notice) : null,
+			pendingFiles.length ? h("div", { className: "saker-wb-management-pending", role: "status" },
+				h("strong", null, "文件待回收"),
+				h("span", { className: "saker-wb-sub" }, pendingFiles.reduce(function (sum, item) { return sum + (Number(item.pendingFiles) || 0); }, 0)
+					+ " 个 · " + wbByteSize(pendingFiles.reduce(function (sum, item) { return sum + (Number(item.bytes) || 0); }, 0))),
+				h("button", { type: "button", className: "saker-wb-btn", disabled: !!busy, onClick: retryPendingFiles }, "重试回收"),
+				h("details", null, h("summary", null, "查看待回收清单"),
+					h("ul", null, pendingFiles.flatMap(function (item) { return item.files || []; }).slice(0, 30).map(function (file) {
+						return h("li", { key: file.path }, file.path + " · " + wbByteSize(file.bytes)
+							+ (file.error ? " · " + file.error : ""));
+					})))) : null,
+			preview ? h("div", { className: "saker-wb-management-preview", role: "dialog",
+				"aria-modal": "false", "aria-label": ({ archive: "归档影响预览", restore: "恢复影响预览", purge: "永久清理影响预览" })[preview.action] || "影响预览",
+				onKeyDown: function (event) { if (event.key === "Escape") { event.stopPropagation(); closePreview(); } } },
+				h("div", { className: "saker-wb-management-previewhead" },
+					h("strong", { ref: previewHeading, tabIndex: -1 },
+						({ archive: "预览归档", restore: "预览恢复", purge: "预览永久清理" })[preview.action] || "影响预览"),
+					h("div", { className: "saker-wb-management-impact" },
+						h("span", null, "已选 " + selectedCount + " 轮"),
+						h("span", null, "实际处理 " + preview.impact.rounds + " 轮"),
+						h("span", null, "跳过 " + (preview.impact.skipped || 0) + " 轮"),
+						h("span", null, "发现 " + (preview.impact.objects.finding || 0)),
+						h("span", null, "资产 " + (preview.impact.objects.asset || 0)),
+						h("span", null, "接口 " + (preview.impact.objects.request || 0)),
+						h("span", null, "HTTP " + (preview.impact.http || 0)),
+						h("span", null, "文件 " + (preview.impact.objects.material || 0)),
+						preview.action === "purge" ? h("span", null, "保留共享原件 " + (preview.impact.sharedObjects || 0)) : null),
+					h("div", { className: "saker-wb-management-previewactions" },
+						h("button", { type: "button", className: "saker-wb-btn primary", disabled: !!busy || !preview.impact.rounds, onClick: applyPreview },
+							"确认" + ({ archive: "归档 ", restore: "恢复 ", purge: "永久清理 " })[preview.action] + preview.impact.rounds + " 轮"),
+						h("button", { type: "button", className: "saker-wb-btn", disabled: !!busy, onClick: closePreview }, "取消"))),
+				!preview.impact.rounds ? h("div", { className: "saker-wb-sub" }, "没有可执行项；请先处理需跳过原因。") : null,
+				preview.skipped && preview.skipped.length ? h("details", { className: "saker-wb-management-skipped" },
+					h("summary", null, "查看需跳过 " + preview.skipped.length + " 项"),
+					h("ul", null, preview.skipped.slice(0, 20).map(function (item) {
+						return h("li", { key: item.roundId },
+							h("strong", null, item.title || "未命名轮次"),
+							h("small", null, [
+								item.startedAt || item.endedAt ? "轮次时间 " + wbTime(item.startedAt || item.endedAt) : "",
+								item.projectKey ? "项目 " + item.projectKey : "项目未归属",
+								"环境 " + (item.environmentId || "未记录"),
+								item.reason,
+							].filter(Boolean).join(" · ")),
+							h("details", null, h("summary", null, "查看轮次 ID"), h("code", null, item.roundId)));
+					})),
+					preview.skipped.length > 20 ? h("p", { className: "saker-wb-sub" },
+						"已展示前 20 项，共 " + preview.skipped.length + " 项。其余仍会保留，不执行。") : null) : null) : null,
+			loading ? h(SakerInspectorLoading, { label: "读取管理列表…" }) :
+				h("div", { className: "saker-wb-tablewrap" },
+					h("table", { className: "saker-wb-table saker-wb-management-table" },
+						h("thead", null, h("tr", null,
+							h("th", null, "任务 / 轮次"), h("th", null, "项目 / 环境"), h("th", null, "状态"),
+							h("th", null, "结束时间"), h("th", null, "勾选"))),
+						h("tbody", null, rows.length ? rows.map(function (row) {
+							var key = rowKey(row);
+							var checked = selectAll ? selected.indexOf(key) < 0 : selected.indexOf(key) >= 0;
+							return h("tr", { key: key, "data-saker-row": "manage:" + key },
+								h("td", null, h("strong", null, row.title || key), h("small", null, row.roundId || key)),
+								h("td", null, h("span", null, row.projectKey || "未归属"), h("small", null, row.environmentId || "环境未记录")),
+								h("td", null, h("span", { className: "saker-ov-status " + row.state }, stateLabel[row.state] || row.state),
+									row.hostSessionArchived ? h("small", null, "dsh 会话已归档") : null,
+									row.workspaceState === "removed" ? h("small", null, "工作区已移除") : null),
+								h("td", null, row.endedAt ? wbTime(row.endedAt) : "未记录"),
+								h("td", null, actions.length ? h("input", { type: "checkbox", checked: checked, disabled: !!busy, "aria-label": "选择 " + (row.title || key),
+									onChange: function () { toggleRow(row); } }) : null));
+						}) : h("tr", null, h("td", { colSpan: 5 }, h("div", { className: "saker-wb-empty" }, "没有匹配的记录"))))))));
 }
 function SakerWorkbenchPage(props) {
 	var ctx = props.ctx;
 	var pageState = useState("dashboard"), page = pageState[0], setPage = pageState[1];
+	var homeTabState = useState("overview"), homeTab = homeTabState[0], setHomeTab = homeTabState[1];
+	var roundScopeState = useState("current"), roundScope = roundScopeState[0], setRoundScope = roundScopeState[1];
+	var manageProjectState = useState(""), manageProject = manageProjectState[0], setManageProject = manageProjectState[1];
+	var tokenDayState = useState(""), tokenDay = tokenDayState[0], setTokenDay = tokenDayState[1];
 	var rootState = useState(""), rootId = rootState[0], setRootId = rootState[1];
+	var openedRootState = useState(null), openedRoot = openedRootState[0], setOpenedRoot = openedRootState[1];
+	var roundState = useState(""), selectedRoundId = roundState[0], setSelectedRoundId = roundState[1];
+	var assetMapRoundState = useState(null), assetMapRound = assetMapRoundState[0], setAssetMapRound = assetMapRoundState[1];
+	var assetMapKeyState = useState(""), assetMapKey = assetMapKeyState[0], setAssetMapKey = assetMapKeyState[1];
+	var assetMapTabState = useState("graph"), assetMapTab = assetMapTabState[0], setAssetMapTab = assetMapTabState[1];
+	var targetState = useState(null), targetSelection = targetState[0], setTargetSelection = targetState[1];
+	var targetTabState = useState("rounds"), targetTab = targetTabState[0], setTargetTab = targetTabState[1];
+	var taskSectionState = useState("rounds"), taskSection = taskSectionState[0], setTaskSection = taskSectionState[1];
+	var scopeEditState = useState(null), scopeEdit = scopeEditState[0], setScopeEdit = scopeEditState[1];
 	var scopeTextState = useState(""), scopeText = scopeTextState[0], setScopeText = scopeTextState[1];
 	var taskTabState = useState("overview"), taskTab = taskTabState[0], setTaskTab = taskTabState[1];
 	var evidenceTabState = useState("findings"), evidenceTab = evidenceTabState[0], setEvidenceTab = evidenceTabState[1];
-	var resourceTabState = useState("modules"), resourceTab = resourceTabState[0], setResourceTab = resourceTabState[1];
+	var evidenceTaskLevelState = useState(false), evidenceTaskLevel = evidenceTaskLevelState[0], setEvidenceTaskLevel = evidenceTaskLevelState[1];
+	var resourceTabState = useState("http"), resourceTab = resourceTabState[0], setResourceTab = resourceTabState[1];
 	var selectedStackState = useState([]), selectedStack = selectedStackState[0], setSelectedStack = selectedStackState[1];
 	var detailTabState = useState("summary"), detailTab = detailTabState[0], setDetailTab = detailTabState[1];
 	var materialOffsetState = useState(0), materialOffset = materialOffsetState[0], setMaterialOffset = materialOffsetState[1];
 	var explorationNodeState = useState(null), explorationNode = explorationNodeState[0], setExplorationNode = explorationNodeState[1];
 	var coverageModeState = useState(false), coverageMode = coverageModeState[0], setCoverageMode = coverageModeState[1];
+	var compareOpenState = useState(false), compareOpen = compareOpenState[0], setCompareOpen = compareOpenState[1];
+	var compareAState = useState(""), compareA = compareAState[0], setCompareA = compareAState[1];
+	var compareBState = useState(""), compareB = compareBState[0], setCompareB = compareBState[1];
 	var tickState = useState(0), tick = tickState[0], setTick = tickState[1];
 	var busyState = useState(""), busy = busyState[0], setBusy = busyState[1];
 	var noticeState = useState(""), notice = noticeState[0], setNotice = noticeState[1];
@@ -6852,6 +8553,7 @@ function SakerWorkbenchPage(props) {
 	var rootRows = [];
 	var contentRef = useRef(null);
 	var detailHeadingRef = useRef(null);
+	var detailReturnScrollRef = useRef(0);
 	var scopeComposing = useRef(false);
 	var scopeDraftState = useState(null), scopeDraft = scopeDraftState[0], setScopeDraft = scopeDraftState[1];
 	var returnFocusRef = useRef("");
@@ -6859,7 +8561,74 @@ function SakerWorkbenchPage(props) {
 	var handoffSeqRef = useRef(0);
 	var focusRequestState = useState(""), focusRequest = focusRequestState[0], setFocusRequest = focusRequestState[1];
 	var selectionObservedRef = useRef(false);
+	var workspaceSignatureRef = useRef("");
 	var taskOriginRef = useRef(null);
+	var targetOriginRef = useRef(null);
+	var assetMapOriginRef = useRef(null);
+	var routeRestoredRef = useRef(false);
+	var routeKey = "saker.wb.route.v1";
+	function routeSnapshot() {
+		return {
+			page: page, rootId: rootId, selectedRoundId: selectedRoundId,
+			openedRoot: openedRoot ? { rootId: openedRoot.rootId, roundId: openedRoot.roundId,
+				title: openedRoot.title, targetSummary: openedRoot.targetSummary, archived: !!openedRoot.archived } : null,
+			taskTab: taskTab, executionView: executionView, coverageMode: coverageMode,
+			selectedStack: selectedStack.filter(function (ref) { return ref && ref.kind && ref.id; }).map(function (ref) {
+				return Object.assign({}, ref, { node: undefined });
+			}),
+			detailTab: detailTab, materialOffset: materialOffset,
+			focusKey: returnFocusRef.current || "",
+			savedAt: Date.now(),
+		};
+	}
+	function saveRoute() {
+		try { if (page === "task" && rootId) localStorage.setItem(routeKey, JSON.stringify(routeSnapshot())); } catch (_error) {}
+	}
+	useEffect(function () {
+		if (routeRestoredRef.current) return;
+		routeRestoredRef.current = true;
+		var requested = workbenchSessionIntent;
+		workbenchSessionIntent = null;
+		if (requested) {
+			openRoot(requested.rootId, "overview", requested, requested.roundId);
+			return;
+		}
+		try {
+			var snapshot = JSON.parse(localStorage.getItem(routeKey) || "null");
+			if (!snapshot || snapshot.page !== "task" || !snapshot.rootId || Date.now() - Number(snapshot.savedAt || 0) > 86400000) return;
+			api("workbench.query", { kind: "roots.detail", context: {
+				rootId: snapshot.rootId, roundId: snapshot.selectedRoundId || "", detailMode: "summary",
+			} }).then(function (response) {
+				var failure = wbResponseError(response, "读取上次打开的任务失败");
+				if (failure) throw failure;
+				if (!response || response.ok !== true) throw Error("读取上次打开的任务失败");
+				setPage("task");
+				setRootId(snapshot.rootId);
+				setSelectedRoundId(snapshot.selectedRoundId || "");
+				setOpenedRoot(snapshot.openedRoot || null);
+				setTaskTab(snapshot.taskTab || "overview");
+				setExecutionView(snapshot.executionView || "records");
+				setCoverageMode(!!snapshot.coverageMode);
+				setSelectedStack(Array.isArray(snapshot.selectedStack) ? snapshot.selectedStack : []);
+				setDetailTab(snapshot.detailTab || "summary");
+				setMaterialOffset(Number(snapshot.materialOffset) || 0);
+				setNotice("已恢复上次打开的任务位置。");
+				if (snapshot.focusKey) {
+					returnFocusRef.current = snapshot.focusKey;
+					setTimeout(function () { focusRow(snapshot.focusKey); }, 1200);
+				}
+			}).catch(function (error) {
+				try { localStorage.removeItem(routeKey); } catch (_error) {}
+				var message = String(error && error.message ? error.message : error || "");
+				var missing = ["round-not-found", "root-not-found", "session-not-found", "not-found"].indexOf(String(error && error.code || "")) >= 0
+					|| /历史轮次不存在|测试任务不存在|任务不存在|会话不存在|not found/i.test(message);
+				setNotice(missing ? "上次打开的任务已不存在，已回到总览。" : "上次打开的任务暂时无法验证，已回到总览。");
+			});
+		} catch (_error) {}
+	}, []);
+	useEffect(function () {
+		saveRoute();
+	}, [page, rootId, selectedRoundId, taskTab, executionView, coverageMode, selectedStack.length, detailTab, materialOffset]);
 
 	useEffect(function () {
 		if (!rootEl || typeof ResizeObserver === "undefined") return;
@@ -6870,15 +8639,56 @@ function SakerWorkbenchPage(props) {
 		return function () { observer.disconnect(); };
 	}, [rootEl]);
 
+	useEffect(function () {
+		var workspaces = null;
+		try {
+			var workspaceCandidates = [ctx, ctx && ctx.root, ctx && ctx.root && ctx.root.root];
+			for (var workspaceIndex = 0; workspaceIndex < workspaceCandidates.length && !workspaces; workspaceIndex += 1) {
+				var workspaceCandidate = workspaceCandidates[workspaceIndex];
+				if (!workspaceCandidate) continue;
+				workspaces = workspaceCandidate.workspaces
+					|| (typeof workspaceCandidate.get === "function" ? workspaceCandidate.get("workspaces") : null);
+			}
+		} catch (_error) { workspaces = null; }
+		var source = workspaces && workspaces.list;
+		if (!source || typeof source.subscribe !== "function" || typeof source.getSnapshot !== "function") return;
+		var timer = null;
+		function readSnapshot() {
+			var snapshot = null;
+			try { snapshot = source.getSnapshot(); } catch (_error) { return; }
+			if (!snapshot || snapshot.phase !== "ready" || snapshot.state !== "idle") return;
+			var signature = JSON.stringify([(snapshot.items || []).map(function (item) {
+				return [item.workspaceId, item.path, item.title || ""];
+			}).sort(), (snapshot.archivedSessionIds || []).slice().sort()]);
+			if (signature === workspaceSignatureRef.current) return;
+			workspaceSignatureRef.current = signature;
+			refresh();
+		}
+		function schedule() {
+			if (timer) clearTimeout(timer);
+			timer = setTimeout(readSnapshot, 120);
+		}
+		workspaceSignatureRef.current = "";
+		var unsubscribe = source.subscribe(schedule);
+		readSnapshot();
+		return function () {
+			if (timer) clearTimeout(timer);
+			if (typeof unsubscribe === "function") unsubscribe();
+		};
+	}, [ctx]);
+
 	var topNavMode = containerWidth > 0 && containerWidth < 900;
 	var navCollapsed = navPref === "collapsed";
-	var detailOnly = topNavMode || (containerWidth > 0 && containerWidth - (navCollapsed ? 52 : 168) - 72 < 832);
+	var detailOnly = containerWidth > 0 && containerWidth < 880;
 	var compactRows = containerWidth > 0 && containerWidth < 700;
+	// The server decides whether a supplied round ID is current or archived.
+	// Do not infer archival state from a non-empty round ID alone.
+	var taskRoundHistorical = false;
 	var selectedRef = selectedStack.length ? selectedStack[selectedStack.length - 1] : null;
 	var selectionKey = wbSelectionKey(selectedRef);
 
 	function listStateFor(name) {
-		return Object.assign({ text: "", state: "", status: "", severity: "", verification: "", kind: "", limit: 50, cursor: "", stack: [] }, listStates[name] || {});
+		return Object.assign({ text: "", state: "", status: "", receiptCheck: "", severity: "", verification: "", kind: "", sortBy: "updatedAt", unfiled: false, limit: 50, cursor: "", stack: [] }, listStates[name] || {});
 	}
 	function patchList(name, patch) {
 		setListStates(function (previous) {
@@ -6905,8 +8715,38 @@ function SakerWorkbenchPage(props) {
 		setNavPref(next);
 		try { localStorage.setItem("saker.wb.nav", next); } catch (_error) {}
 	}
-	function refresh() { setTick(function (value) { return value + 1; }); }
-	function focusRow(key) {
+	function refresh() {
+		if (handoff) openHandoff();
+		setTick(function (value) { return value + 1; });
+	}
+	useEffect(function () {
+		var stopped = false;
+		var timer = null;
+		var signature = "";
+		function schedule() {
+			if (!stopped) timer = setTimeout(check, 4000);
+		}
+		function check() {
+			if (stopped) return;
+			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+				schedule();
+				return;
+			}
+			Promise.resolve(api("workbench.query", { kind: "workspaces.status" })).then(function (result) {
+				if (stopped) return;
+				var next = String(result && result.sourceRevision || "");
+				if (!next) next = JSON.stringify(result && result.data && result.data.bindings || []);
+				if (signature && next && next !== signature) refresh();
+				if (next) signature = next;
+			}).catch(function () {}).then(schedule, schedule);
+		}
+		schedule();
+		return function () {
+			stopped = true;
+			if (timer) clearTimeout(timer);
+		};
+	}, []);
+	function focusRow(key, attempt) {
 		if (!key || !contentRef.current) return;
 		var rows = contentRef.current.querySelectorAll("[data-saker-row]");
 		for (var index = 0; index < rows.length; index += 1) {
@@ -6915,11 +8755,24 @@ function SakerWorkbenchPage(props) {
 				return;
 			}
 		}
+		if ((attempt || 0) < 30) {
+			setTimeout(function () { focusRow(key, (attempt || 0) + 1); }, 80);
+		}
+	}
+	function focusGraphNode(id) {
+		if (!id || !contentRef.current) return;
+		var node = contentRef.current.querySelector('[data-saker-graph-node="' + String(id).replace(/"/g, '\\"') + '"]');
+		if (!node) return;
+		try { node.focus({ preventScroll: true }); } catch (_error) { try { node.focus(); } catch (__error) {} }
 	}
 	useEffect(function () {
 		var timer = setTimeout(function () {
 			if (selectedRef) {
 				selectionObservedRef.current = true;
+				if (selectedRef.kind === "graph") {
+					focusGraphNode(selectedRef.node && selectedRef.node.id || selectedRef.id);
+					return;
+				}
 				if (detailHeadingRef.current) {
 					try { detailHeadingRef.current.focus({ preventScroll: true }); } catch (_error) { try { detailHeadingRef.current.focus(); } catch (__error) {} }
 				}
@@ -6957,24 +8810,41 @@ function SakerWorkbenchPage(props) {
 		return function () { document.removeEventListener("keydown", onKeyDown); };
 	}, [!!handoff, confirmStop, selectedStack.length, !!explorationNode]);
 
-	function openRoot(id, tab) {
+	function openRoot(id, tab, row, roundId, focusKey) {
 		if (!id) return;
-		var originHasDetail = page === "evidence" && selectedStack.length > 0;
+		var legacyPath = tab === "exploration";
+		var originHasDetail = selectedStack.length > 0;
 		taskOriginRef.current = {
 			page: page,
+			homeTab: homeTab,
+			taskSection: taskSection,
 			rootId: rootId,
+			selectedRoundId: selectedRoundId,
+			openedRoot: openedRoot,
+			taskTab: taskTab,
+			executionView: executionView,
+			coverageMode: coverageMode,
+			assetMapRound: assetMapRound,
+			assetMapKey: assetMapKey,
+			assetMapOrigin: assetMapOriginRef.current,
 			scrollTop: contentRef.current ? contentRef.current.scrollTop : 0,
 			evidenceTab: evidenceTab,
 			resourceTab: resourceTab,
 			selectedStack: selectedStack.slice(),
 			detailTab: detailTab,
+			materialOffset: materialOffset,
 			listStates: Object.assign({}, listStates),
-			focusKey: originHasDetail ? returnFocusRef.current : "task:" + id,
+			focusKey: originHasDetail ? returnFocusRef.current : (focusKey || (row ? wbRoundRowKey(row) : "task:" + id)),
 		};
 		returnScrollRef.current = taskOriginRef.current.scrollTop;
-		if (!originHasDetail) returnFocusRef.current = "task:" + id;
+		if (!originHasDetail) returnFocusRef.current = focusKey || (row ? wbRoundRowKey(row) : "task:" + id);
 		setRootId(id);
-		setTaskTab(tab || "overview");
+		setOpenedRoot(row || null);
+		setSelectedRoundId(String(roundId || (row && row.archived ? row.roundId : '') || ''));
+		setTaskTab(legacyPath ? "execution" : (tab || "overview"));
+		setCoverageMode(false);
+		setScopeEdit(null);
+		setExecutionView(legacyPath ? "path" : "records");
 		setPage("task");
 		setSelectedStack([]);
 		setExplorationNode(null);
@@ -6982,22 +8852,183 @@ function SakerWorkbenchPage(props) {
 		setConfirmStop(false);
 		return id;
 	}
+	function openTarget(selection) {
+		if (!selection || !selection.projectKey || (!selection.targetKey && !selection.targetId)) return;
+		var selectionKey = selection.targetGroupKey || ("target:" + selection.projectKey + ":" + (selection.targetId || selection.targetKey));
+		targetOriginRef.current = {
+			page: page, homeTab: homeTab, taskSection: taskSection, rootId: rootId,
+			scrollTop: contentRef.current ? contentRef.current.scrollTop : 0,
+			selectedStack: [], detailTab: detailTab, listStates: Object.assign({}, listStates),
+			focusKey: selectionKey,
+		};
+		taskOriginRef.current = {
+			page: page, homeTab: homeTab, taskSection: taskSection, rootId: rootId,
+			scrollTop: contentRef.current ? contentRef.current.scrollTop : 0,
+			evidenceTab: evidenceTab, resourceTab: resourceTab,
+			selectedStack: [], detailTab: detailTab, listStates: Object.assign({}, listStates),
+			focusKey: selectionKey,
+		};
+		setTargetSelection({ projectKey: selection.projectKey, targetKey: selection.targetKey || selection.targetId,
+			targetId: selection.targetId || selection.targetKey, environmentId: selection.environmentId || "",
+			targetGroupKey: selection.targetGroupKey || "", label: selection.label || selection.targetKey || selection.targetId });
+		setTargetTab('rounds');
+		setScopeEdit(null);
+		setPage('target');
+		setRootId('');
+		setSelectedRoundId('');
+		setSelectedStack([]);
+		setExplorationNode(null);
+		setNotice('');
+	}
+	function backToTargetDirectory() {
+		var origin = targetOriginRef.current || {};
+		if (origin.page === "tasks") {
+			setPage("tasks");
+			setTaskSection("projects");
+			setHomeTab("overview");
+		} else {
+			setPage(origin.page === "dashboard" ? "dashboard" : "dashboard");
+			setHomeTab("projects");
+			setTaskSection("rounds");
+		}
+		if (origin.listStates) setListStates(origin.listStates);
+		returnScrollRef.current = Number(origin.scrollTop) || 0;
+		setRootId("");
+		setSelectedRoundId("");
+		setSelectedStack([]);
+		setExplorationNode(null);
+		if (targetSelection && targetSelection.targetGroupKey) {
+			returnFocusRef.current = targetSelection.targetGroupKey;
+			setTimeout(function () { focusRow(targetSelection.targetGroupKey); }, 0);
+		}
+	}
+	function openRoundRow(row) {
+		if (!row) return;
+		openRoot(row.rootId, "overview", row, row.archived ? row.roundId : '');
+	}
+	function openRoundPath(row) {
+		if (!row) return;
+		openRoot(row.rootId, "exploration", row, row.archived ? row.roundId : '');
+	}
+	function switchTaskRound(roundId) {
+		var rows = taskRoundsQuery.data || [];
+		var row = rows.find(function (item) { return String(item.roundId || "") === String(roundId || ""); });
+		if (!row) return;
+		handoffSeqRef.current += 1;
+		setHandoff(null);
+		setOpenedRoot(row);
+		setSelectedRoundId(row.archived ? row.roundId : "");
+		setSelectedStack([]);
+		setExplorationNode(null);
+		setMaterialOffset(0);
+		setDetailTab("summary");
+		setUsageCursor("");
+		resetList("task.execution");
+		resetList("task.findings");
+		resetList("task.assets");
+		setFocusRequest("task-round:" + String(row.roundId || row.rootId));
+	}
+	function selectTaskView(view) {
+		setTaskTab(view === "exploration" ? "execution" : view === "coverage" ? "assets" : view);
+		if (view === "exploration") setExecutionView("path");
+		if (view === "execution" && executionView === "path") setExecutionView("records");
+		if (view === "assets" || view === "coverage") setCoverageMode(view === "coverage");
+		setSelectedStack([]);
+		setExplorationNode(null);
+	}
+	function findRoundRow(owner, round) {
+		if (!owner) return null;
+		if (openedRoot && openedRoot.rootId === owner
+			&& (!round || String(openedRoot.roundId || "") === String(round))) return openedRoot;
+		var pool = (taskQuery.data || []).concat(rootRows || []);
+		return pool.find(function (row) {
+			return row && row.rootId === owner && (!round || String(row.roundId || "") === String(round));
+		}) || null;
+	}
+	function openAssetMap(owner, round, row, focusKey) {
+		var targetRow = row || findRoundRow(owner, round);
+		var mapRoundId = String(round || targetRow?.roundId || "");
+		if (page === "assetmap") return;
+		assetMapOriginRef.current = {
+			page: page, homeTab: homeTab, rootId: rootId, selectedRoundId: selectedRoundId,
+			openedRoot: openedRoot, taskTab: taskTab, coverageMode: coverageMode,
+			assetMapTab: assetMapTab,
+			evidenceTab: evidenceTab, resourceTab: resourceTab,
+			listStates: Object.assign({}, listStates), selectedStack: selectedStack.slice(), detailTab: detailTab,
+			materialOffset: materialOffset,
+			scrollTop: contentRef.current ? contentRef.current.scrollTop : 0,
+			focusKey: focusKey || returnFocusRef.current,
+		};
+		setRootId(owner || "");
+		setSelectedRoundId(mapRoundId);
+		setAssetMapRound(targetRow || null);
+		setAssetMapKey("");
+		setAssetMapTab("graph");
+		setPage("assetmap");
+		setSelectedStack([]);
+		setExplorationNode(null);
+		setMaterialOffset(0);
+		setDetailTab("summary");
+		setNotice("");
+		resetList("assetmap");
+	}
+	function backFromAssetMap() {
+		var origin = assetMapOriginRef.current;
+		assetMapOriginRef.current = null;
+		if (!origin) {
+			setPage("dashboard");
+			setHomeTab("overview");
+			setRootId("");
+			setSelectedRoundId("");
+			setAssetMapRound(null);
+			setSelectedStack([]);
+			return;
+		}
+		setPage(origin.page || "dashboard");
+		setHomeTab(origin.homeTab || "overview");
+		setTaskSection(origin.taskSection || "rounds");
+		setRootId(origin.rootId || "");
+		setSelectedRoundId(origin.selectedRoundId || "");
+		setOpenedRoot(origin.openedRoot || null);
+		setTaskTab(origin.taskTab || "overview");
+		setCoverageMode(origin.coverageMode === true);
+		setAssetMapTab(origin.assetMapTab === "list" ? "list" : "graph");
+		setEvidenceTab(origin.evidenceTab || "findings");
+		setResourceTab(["knowledge", "settings"].includes(origin.resourceTab) ? "http" : origin.resourceTab || "http");
+		setListStates(origin.listStates || {});
+		setSelectedStack(origin.selectedStack || []);
+		setDetailTab(origin.detailTab || "summary");
+		setMaterialOffset(origin.materialOffset || 0);
+		returnScrollRef.current = origin.scrollTop || 0;
+		setFocusRequest(origin.focusKey || "__restore-scroll__");
+	}
 	function backFromTask() {
 		var origin = taskOriginRef.current;
 		setPage(origin && origin.page ? origin.page : "tasks");
 		if (origin) {
 			setRootId(origin.rootId || "");
+			setHomeTab(origin.homeTab || "overview");
+			setTaskSection(origin.taskSection || "rounds");
+			setSelectedRoundId(origin.selectedRoundId || "");
+			setOpenedRoot(origin.openedRoot || null);
+			setTaskTab(origin.taskTab || "overview");
+			setExecutionView(origin.executionView || "records");
+			setCoverageMode(origin.coverageMode === true);
+			setAssetMapRound(origin.assetMapRound || null);
+			setAssetMapKey(origin.assetMapKey || "");
+			assetMapOriginRef.current = origin.assetMapOrigin || null;
 			setEvidenceTab(origin.evidenceTab || "findings");
-			setResourceTab(origin.resourceTab || "modules");
+			setResourceTab(["knowledge", "settings"].includes(origin.resourceTab) ? "http" : origin.resourceTab || "http");
 			setSelectedStack(origin.selectedStack || []);
 			setDetailTab(origin.detailTab || "summary");
+			setMaterialOffset(origin.materialOffset || 0);
 			setListStates(origin.listStates || {});
 			returnScrollRef.current = origin.scrollTop || 0;
 			setFocusRequest((origin.selectedStack || []).length
 				? "__restore-scroll__"
 				: (origin.focusKey || returnFocusRef.current));
 		}
-		setTaskTab("overview");
+		if (!origin) setTaskTab("overview");
 		setExplorationNode(null);
 	}
 	function openConversationFor(id) {
@@ -7010,16 +9041,71 @@ function SakerWorkbenchPage(props) {
 		if (!rootId) { setNotice("先在任务列表选择一个任务，再返回原会话；这里不会按第一条任务猜测。"); return; }
 		openConversationFor(rootId);
 	}
-	function pushRef(ref) {
+	function pushRef(ref, initialTab) {
 		var key = wbSelectionKey(ref);
-		if (!selectedStack.length) returnFocusRef.current = key;
+		var nextTab = initialTab || "summary";
+		if (!selectedStack.length) {
+			returnFocusRef.current = key;
+			detailReturnScrollRef.current = contentRef.current ? contentRef.current.scrollTop : 0;
+		}
 		if (ref.kind === "material") setMaterialOffset(0);
-		setSelectedStack(function (previous) { return previous.concat([Object.assign({}, ref)]); });
-		setDetailTab("summary");
+		setSelectedStack(function (previous) {
+			var next = previous.slice();
+			if (next.length) next[next.length - 1] = Object.assign({}, next[next.length - 1], {
+				detailTab: detailTab, materialOffset: materialOffset,
+			});
+			next.push(Object.assign({ detailTab: nextTab, materialOffset: 0 }, ref,
+				ref.detailTab ? { detailTab: ref.detailTab } : null));
+			return next;
+		});
+		setDetailTab(nextTab);
+	}
+	function changeDetailTab(value) {
+		setDetailTab(value);
+		setSelectedStack(function (previous) {
+			if (!previous.length) return previous;
+			var next = previous.slice();
+			next[next.length - 1] = Object.assign({}, next[next.length - 1], { detailTab: value });
+			return next;
+		});
+	}
+	function changeMaterialOffset(value) {
+		setMaterialOffset(value);
+		setSelectedStack(function (previous) {
+			if (!previous.length) return previous;
+			var next = previous.slice();
+			next[next.length - 1] = Object.assign({}, next[next.length - 1], { materialOffset: value });
+			return next;
+		});
 	}
 	function closeDetail() {
+		var returningToList = selectedStack.length === 1;
+		var closingRef = selectedStack.length ? selectedStack[selectedStack.length - 1] : null;
+		var remainingRef = selectedStack.length > 1 ? selectedStack[selectedStack.length - 2] : null;
+		var restoreTop = detailReturnScrollRef.current || 0;
 		setSelectedStack(function (previous) { return previous.slice(0, -1); });
-		setDetailTab("summary");
+		setDetailTab(remainingRef ? (remainingRef.detailTab || "summary") : "summary");
+		setMaterialOffset(remainingRef ? (Number(remainingRef.materialOffset) || 0) : 0);
+		if (returningToList) {
+			setTimeout(function () {
+				if (contentRef.current) contentRef.current.scrollTop = restoreTop;
+			}, 0);
+			setTimeout(function () {
+				if (contentRef.current) contentRef.current.scrollTop = restoreTop;
+			}, 80);
+			setTimeout(function () {
+				if (closingRef && closingRef.kind === "graph") focusGraphNode(closingRef.node && closingRef.node.id);
+				else focusRow(returnFocusRef.current);
+			}, 0);
+			setTimeout(function () {
+				if (closingRef && closingRef.kind === "graph") focusGraphNode(closingRef.node && closingRef.node.id);
+				else focusRow(returnFocusRef.current);
+			}, 120);
+		} else if (remainingRef && remainingRef.kind === "graph") {
+			setTimeout(function () {
+				if (detailHeadingRef.current) detailHeadingRef.current.focus({ preventScroll: true });
+			}, 0);
+		}
 	}
 	function showVisibleNotice(message) {
 		setNotice(message);
@@ -7028,8 +9114,10 @@ function SakerWorkbenchPage(props) {
 	function openReviewItem(item) {
 		if (!item) return;
 		if (item.kind === "command") {
+			var commandContext = item.context || { rootId: item.rootId || rootId, generation: 0,
+				sessionId: item.sessionId || item.rootId || rootId };
 			api("workbench.query", { kind: "command.status",
-				context: { rootId: item.rootId || rootId, generation: 0, sessionId: "", commandId: item.commandId || item.id } })
+				context: Object.assign({}, commandContext, { commandId: item.commandId || item.id }) })
 				.then(function (response) {
 					var failure = wbResponseError(response, "查询操作进度失败");
 					if (failure) throw failure;
@@ -7045,19 +9133,27 @@ function SakerWorkbenchPage(props) {
 			return;
 		}
 		if (item.kind === "finding") {
-			pushRef({ kind: "finding", id: item.id, rootId: item.rootId || rootId, summary: item.title || item.id });
-			setDetailTab("evidence");
+			pushRef({ kind: "finding", id: item.id, rootId: item.rootId || rootId, summary: item.title || item.id }, "evidence");
 		}
 	}
-	function openTaskFromEvidence(owner, tab) {
+	function openAttentionRow(row) {
+		if (!row) return;
+		if (row.kind === "command") { openReviewItem(row); return; }
+		if (row.rootId) { openRoot(row.rootId, "overview", null, "", "attention:" + row.id); return; }
+		showVisibleNotice("这条待办没有可确认的任务归属；原因和下一步已保留，不能伪造任务入口。");
+	}
+	function openTaskFromEvidence(owner, tab, roundId) {
 		tab = tab || "findings";
 		if (!owner) {
 			showVisibleNotice("这条记录没有可确认的所属任务；请在证据详情继续核对依据。");
 			return;
 		}
-		if (page === "task" && owner === rootId) {
-			setTaskTab(tab);
-			setSelectedStack([]);
+		if (page === "task" && owner === rootId && String(roundId || "") === String(selectedRoundId || "")) {
+			selectTaskView(tab);
+			return;
+		}
+		if (roundId) {
+			openRoot(owner, tab, null, roundId);
 			return;
 		}
 		if (rootRows.some(function (row) { return row.rootId === owner; })) {
@@ -7080,6 +9176,45 @@ function SakerWorkbenchPage(props) {
 	}
 	function onNavigate(id) {
 		if (id === "conversation") { openConversation(); return; }
+		if (id === "assetmap") {
+			assetMapOriginRef.current = null;
+			openAssetMap("", "", null);
+			assetMapOriginRef.current = null;
+			return;
+		}
+		assetMapOriginRef.current = null;
+		targetOriginRef.current = null;
+		// Top-level navigation always opens its global default. A task's selected
+		// root/round and evidence sub-tab must not leak into discovery, assets or
+		// method library when the user changes sections from the top bar.
+		if (["dashboard", "tasks", "evidence", "attention"].includes(id)) {
+			setRootId("");
+			setSelectedRoundId("");
+			setEvidenceTaskLevel(false);
+			setOpenedRoot(null);
+			setAssetMapRound(null);
+			setAssetMapKey("");
+			setTargetSelection(null);
+			setSelectedStack([]);
+			setExplorationNode(null);
+			setMaterialOffset(0);
+			setDetailTab("summary");
+		}
+		if (id === "dashboard") setHomeTab("overview");
+		if (id === "tasks") {
+			setTaskSection("rounds");
+			resetList("tasks");
+		}
+		if (id === "evidence") {
+			setEvidenceTab("findings");
+			resetList("evidence.findings");
+		}
+		if (id === "resources") {
+			setResourceTab("http");
+			// 知识库的「项目资料」需要当前任务的项目身份。从任务页进入「更多」
+			// 时保留 rootId；从其他顶层页进入才清空，避免旧任务串到全局视图。
+			if (page !== "task") setRootId("");
+		}
 		setPage(id);
 		setSelectedStack([]);
 		setExplorationNode(null);
@@ -7087,12 +9222,33 @@ function SakerWorkbenchPage(props) {
 		setConfirmStop(false);
 		if (id !== "task") setHandoff(null);
 	}
+	function openDataManagement(projectKey) {
+		setManageProject(String(projectKey || ""));
+		setPage("resources");
+		setResourceTab("data");
+		setSelectedStack([]);
+		setDetailTab("summary");
+		setNotice("");
+	}
+	function changeRoundScope(value) {
+		setRoundScope(value);
+		setSelectedStack([]);
+		setDetailTab("summary");
+		resetList("tasks");
+		resetList("evidence.findings");
+		resetList("evidence.traffic");
+		resetList("evidence.assets");
+		resetList("resources.http");
+		resetList("resources.files");
+	}
 	function run(kind, payload, after, contextOverride) {
 		if (busy) return;
 		setBusy(kind); setNotice("");
 		var effectiveRootId = (contextOverride && contextOverride.rootId) || rootId;
+		var commandRoot = taskDetail.data?.root || {};
 		var commandContext = Object.assign({ rootId: effectiveRootId, sessionId: effectiveRootId,
-			generation: taskDetail.data?.root?.generation || 0 }, contextOverride || {});
+			generation: commandRoot.generation || 0, roundId: commandRoot.roundId || "",
+			startedAt: commandRoot.startedAt || 0 }, contextOverride || {});
 		wbCommand(ctx, kind, commandContext, payload)
 			.then(function (result) { setBusy(""); if (after) after(result); refresh(); })
 			.catch(function (error) {
@@ -7105,6 +9261,15 @@ function SakerWorkbenchPage(props) {
 				}
 				setNotice(wbErrorText(error));
 			});
+	}
+	function runForOwner(owner, kind, payload) {
+		var row = rootRows.find(function (item) { return item.rootId === owner; });
+		if (!owner || !row) {
+			showVisibleNotice("无法确认这条记录所属的当前任务；历史轮次保持只读，请先打开对应任务再执行动作。");
+			return;
+		}
+		run(kind, payload, null, { rootId: owner, sessionId: owner, generation: row.generation || 0,
+			roundId: row.roundId || "", startedAt: row.startedAt || 0 });
 	}
 	function reconcileUnknown() {
 		if (!unknownCommand || busy) return;
@@ -7127,17 +9292,18 @@ function SakerWorkbenchPage(props) {
 		if (!rootId || (handoff && handoff.loading)) return;
 		var seq = ++handoffSeqRef.current;
 		var owner = rootId;
+		var ownerRound = taskRoundId || "";
 		returnFocusRef.current = "action:export";
-		setHandoff({ loading: true, data: null, error: "", rootId: owner });
-		api("delivery.bundle", { sessionId: owner, preview: true })
+		setHandoff({ loading: true, data: handoff && handoff.data || null, error: "", stale: false, rootId: owner, roundId: ownerRound });
+		api("delivery.bundle", { sessionId: owner, roundId: ownerRound, preview: true })
 			.then(function (value) {
 				if (seq !== handoffSeqRef.current) return;
 				if (!value || value.ok === false) throw Error((value && value.error) || "报告预览读取失败");
-				setHandoff({ loading: false, data: value, error: "", rootId: owner });
+				setHandoff({ loading: false, data: value, error: "", stale: false, rootId: owner, roundId: ownerRound });
 			})
 			.catch(function (error) {
 				if (seq !== handoffSeqRef.current) return;
-				setHandoff({ loading: false, data: null, error: wbErrorText(error), rootId: owner });
+				setHandoff({ loading: false, data: null, error: wbErrorText(error), stale: false, rootId: owner, roundId: ownerRound });
 			});
 	}
 	function closeHandoff() {
@@ -7151,100 +9317,253 @@ function SakerWorkbenchPage(props) {
 	function downloadHandoff() {
 		if (!handoff || !handoff.data || !handoff.data.snapshot || busy) return;
 		var owner = handoff.rootId || rootId;
+		var ownerRound = handoff.roundId || taskRoundId || "";
 		setBusy("delivery.download");
-		api("delivery.bundle", { sessionId: owner, expectedSnapshot: handoff.data.snapshot })
+		api("delivery.bundle", { sessionId: owner, roundId: ownerRound, expectedSnapshot: handoff.data.snapshot })
 			.then(function (value) {
 				if (!value || value.ok === false) throw Error((value && value.error) || "报告包生成失败");
 				downloadArchive(value.filename || "saker-delivery.zip", value.archive);
 				setBusy("");
 			})
-			.catch(function (error) { setBusy(""); setNotice(wbErrorText(error)); });
+			.catch(function (error) {
+				setBusy("");
+				var message = wbErrorText(error);
+				if (/导出内容已变化|expectedSnapshot|HTTP 400/.test(message)) {
+					setHandoff(function (previous) { return previous ? Object.assign({}, previous, { stale: true }) : previous; });
+					setNotice("导出内容已变化；请刷新预览后再下载。");
+					return;
+				}
+				setNotice(message);
+			});
 	}
 
-	var roots = useWorkbenchQuery("roots.list", {}, tick, true, { filter: {}, page: { limit: 100 } });
+	var roots = useWorkbenchQuery("roots.list", { scope: "all" }, tick, true, { filter: { history: "all" }, page: { limit: 100 } });
 	rootRows = roots.data || [];
 	var scopeQuery = useWorkbenchQuery("roots.list", {}, tick, !!scopeText.trim(),
 		{ filter: { text: scopeText }, page: { limit: 50 } });
 	var taskList = listStateFor("tasks");
 	var taskQuery = useWorkbenchQuery("roots.list", {}, tick, true, {
-		filter: { text: taskList.text, business: taskList.state },
+		filter: { text: taskList.text, business: taskList.state, unfiled: taskList.unfiled,
+			history: roundScope === "current" ? "" : "all", scope: roundScope },
 		page: { limit: taskList.limit, cursor: taskList.cursor },
 	});
-	var dashboard = useWorkbenchQuery("dashboard.summary", {}, tick, page === "dashboard");
+	var dashboard = useWorkbenchQuery("dashboard.summary", {
+		timezone: (function () { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_error) { return ""; } })(),
+		scope: roundScope,
+	}, tick, page === "dashboard" || (page === "tasks" && taskSection === "projects"));
+	var targetContext = targetSelection ? {
+		projectKey: targetSelection.projectKey, targetKey: targetSelection.targetKey,
+		targetId: targetSelection.targetId, environmentId: targetSelection.environmentId || "",
+		targetGroupKey: targetSelection.targetGroupKey || "", scope: roundScope,
+	} : {};
+	var targetSummaryQuery = useWorkbenchQuery("directory.target",
+		Object.assign({}, targetContext, { tab: "summary" }), tick, page === "target" && !!targetSelection);
+	var targetListName = "target." + (targetSelection && (targetSelection.targetGroupKey
+		|| targetSelection.projectKey + ":" + (targetSelection.targetId || targetSelection.targetKey)) || "none") + "." + targetTab;
+	var targetList = listStateFor(targetListName);
+	var targetQuery = useWorkbenchQuery("directory.target",
+		Object.assign({}, targetContext, { tab: targetTab }), tick, page === "target" && !!targetSelection,
+		{ filter: { text: targetList.text, verification: targetList.verification, severity: targetList.severity },
+			sort: targetTab === "findings" ? { by: targetList.sortBy } : undefined,
+			page: { limit: targetList.limit, cursor: targetList.cursor, anchor: selectedRef ? {
+				id: selectedRef.id, rootId: selectedRef.rootId, roundId: selectedRef.roundId || "",
+				kind: selectedRef.rowKind || selectedRef.kind,
+			} : undefined } });
 	var attentionList = listStateFor("attention");
-	var attentionQuery = useWorkbenchQuery("attention.list", {}, tick, page === "dashboard" || page === "attention",
-		{ filter: page === "attention" ? { text: attentionList.text } : {},
-			page: { limit: page === "dashboard" ? 3 : 50, cursor: page === "attention" ? attentionList.cursor : "" } });
+	var attentionFull = page === "attention" || (page === "dashboard" && homeTab === "attention") ||
+		(page === "tasks" && taskSection === "attention");
+	var attentionOverview = page === "dashboard" && homeTab === "overview";
+	var attentionQuery = useWorkbenchQuery("attention.list", { scope: roundScope }, tick, attentionFull || attentionOverview,
+		{ filter: attentionFull ? { text: attentionList.text, kind: attentionList.kind } : {},
+			page: { limit: attentionFull ? attentionList.limit : 20, cursor: attentionFull ? attentionList.cursor : "" } });
+	var assetMapList = listStateFor("assetmap");
+	var assetMapQuery = useWorkbenchQuery("assets.map", { rootId: rootId, roundId: selectedRoundId, assetKey: assetMapKey,
+		scope: rootId ? "all" : roundScope },
+		tick, page === "assetmap",
+		{ filter: { text: assetMapList.text }, page: { limit: assetMapList.limit, cursor: assetMapList.cursor,
+			...(assetMapKey ? { focusKey: assetMapKey } : {}) } });
 	var evidenceList = listStateFor("evidence." + evidenceTab);
 	var evidenceKind = evidenceTab === "findings" ? "findings.list" : evidenceTab === "traffic" ? "traffic.list" : "assets.list";
 	var evidenceFilter = { text: evidenceList.text };
 	if (evidenceTab === "findings") { evidenceFilter.verification = evidenceList.verification; evidenceFilter.severity = evidenceList.severity; }
-	if (evidenceTab === "traffic") evidenceFilter.status = evidenceList.status;
-	var evidenceQuery = useWorkbenchQuery(evidenceKind, { rootId: rootId }, tick, page === "evidence",
-		{ filter: evidenceFilter, page: { limit: evidenceList.limit, cursor: evidenceList.cursor } });
+	if (evidenceTab === "traffic") {
+		evidenceFilter.status = evidenceList.status;
+		evidenceFilter.receiptCheck = evidenceList.receiptCheck;
+	}
+	if (evidenceTab === "assets") evidenceFilter.kind = evidenceList.kind;
+	var evidenceQuery = useWorkbenchQuery(evidenceKind,
+		{ rootId: rootId, scope: rootId ? "all" : roundScope,
+			...(evidenceTab === "findings" && evidenceTaskLevel ? { taskLevel: true } : {}) }, tick, page === "evidence",
+		{ filter: evidenceFilter, sort: evidenceTab === "findings" ? { by: evidenceList.sortBy } : undefined,
+			page: { limit: evidenceList.limit, cursor: evidenceList.cursor } });
 	var resourceList = listStateFor("resources." + resourceTab);
-	var rolesQuery = useWorkbenchQuery("roles.list", { rootId: rootId }, tick,
-		page === "resources" && resourceTab === "roles", { filter: { text: resourceList.text }, page: { limit: 100 } });
 	var capabilitiesQuery = useWorkbenchQuery("capabilities.list", { rootId: rootId }, tick,
 		page === "resources" && resourceTab === "capabilities", { filter: { text: resourceList.text }, page: { limit: 100 } });
+	var diagnosticsQuery = useWorkbenchQuery("diagnostics.status", {}, tick,
+		page === "resources" && resourceTab === "diagnostics");
+	var resourceRoundId = selectedRoundId
+		|| (openedRoot && openedRoot.rootId === rootId ? openedRoot.roundId : "")
+		|| ((rootRows.find(function (row) { return row.rootId === rootId && !row.archived; }) || {}).roundId || "");
+	var resourceHttpList = listStateFor("resources.http");
+	var resourceHttpQuery = useWorkbenchQuery("traffic.list",
+		{ rootId: rootId, roundId: resourceRoundId, scope: rootId ? "all" : roundScope }, tick,
+		page === "resources" && resourceTab === "http",
+		{ filter: { text: resourceHttpList.text, status: resourceHttpList.status, receiptCheck: resourceHttpList.receiptCheck },
+			page: { limit: resourceHttpList.limit, cursor: resourceHttpList.cursor } });
+	var resourceFilesList = listStateFor("resources.files");
+	var resourceFilesQuery = useWorkbenchQuery("assets.list",
+		{ rootId: rootId, roundId: resourceRoundId, scope: rootId ? "all" : roundScope }, tick,
+		page === "resources" && resourceTab === "files",
+		{ filter: { text: resourceFilesList.text, kind: "material" },
+			page: { limit: resourceFilesList.limit, cursor: resourceFilesList.cursor } });
 	var logsList = listStateFor("logs");
-	var logsQuery = useWorkbenchQuery("logs.list", { rootId: rootId }, tick, page === "logs",
+	var logsQuery = useWorkbenchQuery("logs.list", { rootId: rootId, roundId: resourceRoundId }, tick,
+		(page === "logs" || (page === "resources" && resourceTab === "diagnostics")) && !!rootId,
 		{ filter: { text: logsList.text }, page: { limit: logsList.limit, cursor: logsList.cursor } });
-	var taskDetail = useWorkbenchQuery("roots.detail", { rootId: rootId, detailMode: "summary" }, tick, page === "task" && !!rootId);
+	var taskDetail = useWorkbenchQuery("roots.detail", { rootId: rootId, roundId: selectedRoundId, detailMode: "summary" }, tick, page === "task" && !!rootId);
+	var taskRoundId = selectedRoundId
+		|| (taskDetail.data && taskDetail.data.root && taskDetail.data.root.roundId)
+		|| (openedRoot && openedRoot.roundId)
+		|| "";
+	var taskRoundsQuery = useWorkbenchQuery("roots.list", {}, tick, (page === "task" || page === "resources") && !!rootId,
+		{ filter: { text: rootId, history: "all" }, page: { limit: 100 } });
 	var reviewQuery = useWorkbenchQuery("review.summary", { rootId: rootId }, tick,
-		page === "task" && taskTab === "overview" && !!rootId);
+		page === "task" && taskTab === "overview" && !!rootId && taskDetail.data?.historical !== true);
 	var executionViewState = useState("records"), executionView = executionViewState[0], setExecutionView = executionViewState[1];
 	var usageCursorState = useState(""), usageCursor = usageCursorState[0], setUsageCursor = usageCursorState[1];
-	var usageQuery = useWorkbenchQuery("usage.round", { rootId: rootId }, tick,
-		page === "task" && taskTab === "execution" && executionView === "usage" && !!rootId,
+	var usageQuery = useWorkbenchQuery("usage.round", { rootId: rootId, roundId: taskRoundId }, tick,
+		page === "task" && taskTab === "execution" && executionView === "usage" && !!rootId && !!taskRoundId,
 		{ page: { limit: 20, cursor: usageCursor } });
 	var taskFindingsList = listStateFor("task.findings");
-	var taskFindingsQuery = useWorkbenchQuery("findings.list", { rootId: rootId }, tick,
-		page === "task" && taskTab === "findings" && !!rootId,
+	var taskFindingsQuery = useWorkbenchQuery("findings.list", { rootId: rootId, roundId: taskRoundId }, tick,
+		page === "task" && taskTab === "findings" && !!rootId && !!taskRoundId,
 		{ filter: { text: taskFindingsList.text, verification: taskFindingsList.verification },
+			sort: { by: taskFindingsList.sortBy },
 			page: { limit: taskFindingsList.limit, cursor: taskFindingsList.cursor } });
 	var taskExecutionList = listStateFor("task.execution");
-	var taskExecution = useWorkbenchQuery("execution.records", { rootId: rootId }, tick,
-		page === "task" && taskTab === "execution",
+	var taskExecution = useWorkbenchQuery("execution.records", { rootId: rootId, roundId: taskRoundId }, tick,
+		page === "task" && taskTab === "execution" && executionView === "records" && !!taskRoundId,
 		{ filter: { text: taskExecutionList.text, kind: taskExecutionList.kind },
 			page: { limit: taskExecutionList.limit, cursor: taskExecutionList.cursor } });
 	var taskAssetsList = listStateFor("task.assets");
-	var taskAssets = useWorkbenchQuery("assets.list", { rootId: rootId }, tick,
-		page === "task" && taskTab === "assets" && !coverageMode,
+	var taskAssets = useWorkbenchQuery("assets.list", { rootId: rootId, roundId: taskRoundId }, tick,
+		page === "task" && taskTab === "assets" && !!taskRoundId,
 		{ filter: { text: taskAssetsList.text }, page: { limit: taskAssetsList.limit, cursor: taskAssetsList.cursor } });
-	var coverage = useWorkbenchQuery("assets.coverage", { rootId: rootId }, tick,
-		page === "task" && taskTab === "assets" && coverageMode);
-	var exploration = useWorkbenchQuery("exploration.graph", { rootId: rootId }, tick,
-		page === "task" && taskTab === "exploration");
+	var coverage = useWorkbenchQuery("assets.coverage", { rootId: rootId, roundId: taskRoundId }, tick,
+		page === "task" && taskTab === "assets" && coverageMode && !!taskRoundId);
+	var exploration = useWorkbenchQuery("exploration.graph", { rootId: rootId, roundId: taskRoundId }, tick,
+		page === "task" && taskTab === "execution" && executionView === "path" && !!rootId && !!taskRoundId);
+	var graphScreen = page === "assetmap" || (page === "task" &&
+		((taskTab === "execution" && executionView === "path") || (taskTab === "assets" && coverageMode)));
 	var findingDetail = useWorkbenchQuery("findings.detail",
 		{ rootId: selectedRef && selectedRef.kind === "finding" ? (selectedRef.rootId || rootId) : "",
-			findingId: selectedRef && selectedRef.kind === "finding" ? selectedRef.id : "" },
+			findingId: selectedRef && selectedRef.kind === "finding" ? selectedRef.id : "",
+			roundId: selectedRef && selectedRef.kind === "finding" ? (selectedRef.roundId || "") : "" },
 		tick, !!(selectedRef && selectedRef.kind === "finding"));
 	var executionDetail = useWorkbenchQuery("execution.detail",
 		{ rootId: selectedRef && ["http", "model", "attempt", "role"].indexOf(selectedRef.kind) >= 0 ? (selectedRef.rootId || rootId) : "",
 			executionId: selectedRef && ["http", "model", "attempt", "role"].indexOf(selectedRef.kind) >= 0 ? selectedRef.id : "",
-			executionKind: selectedRef ? selectedRef.kind : "" },
+			executionKind: selectedRef ? selectedRef.kind : "",
+			roundId: selectedRef ? (selectedRef.roundId || taskRoundId || "") : "" },
 		tick, !!(selectedRef && ["http", "model", "attempt", "role"].indexOf(selectedRef.kind) >= 0));
 	var materialDetail = useWorkbenchQuery("evidence.material",
 		{ rootId: selectedRef && selectedRef.kind === "material" ? (selectedRef.rootId || rootId) : "",
+			roundId: selectedRef && selectedRef.kind === "material" ? (selectedRef.roundId || "") : "",
 			materialKind: selectedRef && selectedRef.kind === "material" ? (selectedRef.materialKind || "file") : "file",
 			materialId: selectedRef && selectedRef.kind === "material" ? selectedRef.id : "",
 			offset: materialOffset, limit: 8192 },
 		tick, !!(selectedRef && selectedRef.kind === "material"));
+	var queryNotices = page === "target"
+		? wbQueryNotices([targetSummaryQuery, targetQuery, findingDetail, executionDetail, materialDetail])
+		: page === "assetmap"
+		? wbQueryNotices([assetMapQuery, findingDetail, executionDetail, materialDetail])
+		: wbQueryNotices(page === "task"
+		? [taskDetail, reviewQuery, usageQuery, taskFindingsQuery, taskExecution, taskAssets, coverage, exploration, findingDetail, executionDetail, materialDetail]
+		: [roots, scopeQuery, taskQuery, dashboard, attentionQuery, evidenceQuery, capabilitiesQuery, diagnosticsQuery, logsQuery]);
+	var pageRetryBusy = !!(roots.loading || taskQuery.loading || dashboard.loading || attentionQuery.loading
+		|| targetSummaryQuery.loading || targetQuery.loading
+		|| assetMapQuery.loading
+		|| evidenceQuery.loading || taskDetail.loading || reviewQuery.loading || taskExecution.loading
+		|| taskAssets.loading || coverage.loading || exploration.loading || findingDetail.loading
+		|| executionDetail.loading || materialDetail.loading);
 
 	var task = taskDetail.data || {};
 	var taskRoot = task.root || {};
+	function nextRoundDraftText() {
+		var overview = task.overview || {};
+		var gaps = overview.gaps || [];
+		var counts = overview.counts || {};
+		var next = taskRoot.attention?.reason || (gaps.length ? "补齐 " + gaps.length + " 项证据或范围条件" :
+			taskRoot.businessState === "turn-ended" ? "核对本回合结果并确定下一步" : "按当前范围继续核实");
+		var refs = [];
+		for (var index = 0; index < selectedStack.length; index += 1) {
+			var ref = selectedStack[index];
+			if (!ref || !ref.id) continue;
+			refs.push(String(ref.kind || "记录") + ":" + String(ref.id) + (ref.summary ? "（" + String(ref.summary).slice(0, 80) + "）" : ""));
+		}
+		return [
+			"继续这个目标：" + wbRootTitle(taskRoot),
+			taskRoot.targetSummary ? "范围：" + taskRoot.targetSummary : "",
+			"已有记录：验证 " + String(counts.verified || taskRoot.outcomeSummary?.verified || 0)
+				+ " 条，待确认 " + String(counts.pending || taskRoot.outcomeSummary?.pending || 0) + " 条。",
+			"下一轮先做：" + next + "。",
+			gaps.length ? "仍缺：" + gaps.slice(0, 4).map(function (gap) {
+				return String(gap.endpoint || "范围") + " — " + (gap.missing || []).join("、");
+			}).join("；") : "",
+			refs.length ? "优先读取：" + refs.slice(0, 4).join("；") : "",
+			"先复用已有材料和证据，不重复已完成的动作；证据不足处保留未知。",
+		].filter(Boolean).join("\n");
+	}
+	function copyNextRoundDraft() {
+		var draft = nextRoundDraftText();
+		try {
+			if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") throw new Error("clipboard unavailable");
+			Promise.resolve(navigator.clipboard.writeText(draft)).then(function () {
+				showVisibleNotice("已复制下轮草稿；内容和引用已写入剪贴板，未发送。");
+			}).catch(function () {
+				showVisibleNotice("剪贴板不可用，请先打开原会话后手动粘贴下轮草稿。");
+			});
+		} catch (_error) {
+			showVisibleNotice("剪贴板不可用，请先打开原会话后手动粘贴下轮草稿。");
+		}
+	}
+	function draftMethodFromFinding(finding) {
+		if (!finding) return;
+		var refs = (finding.verificationBasis || finding.evidenceRefs || []).slice(0, 4)
+			.map(function (ref) { return String(ref.kind || "依据") + ":" + String(ref.id || ""); })
+			.filter(function (ref) { return !ref.endsWith(":"); });
+		var snippet = String(finding.summary || finding.description || finding.title || "").trim().slice(0, 600);
+		sakerNativeMethodSeed = {
+			id: "",
+			version: 0,
+			ownerKey: "personal",
+			title: "从结果起草：" + String(finding.title || "当前发现").slice(0, 40),
+			applicability: "需要对当前已保存的结果做可复用的独立判断时。",
+			guidance: "先复核选中片段：" + (snippet || "当前记录没有可读摘要，先读取原件。")
+				+ (refs.length ? " 引用：" + refs.join("；") : " 当前没有可读引用，需保留未知。"),
+			completion: "回答当前疑点，分别列出支持、反证、缺口和下一步；不把未读材料写成事实。",
+			tags: ["结果复核"],
+			modules: ["evidence-review"],
+			knowledge: [],
+		};
+		setSelectedStack([]);
+		setNotice("方法草稿已准备。打开 dsh 设置 → Saker 方法库检查并保存。");
+	}
 	function currentScopeLabel() {
 		if (!rootId) return "全部测试任务";
 		var row = rootRows.find(function (item) { return item.rootId === rootId; });
 		return (row && wbRootTitle(row)) || rootId;
 	}
-	function renderScopePicker(extraClass) {
+	function currentTaskRowKey() {
+		if (selectedRoundId) return "task:" + selectedRoundId;
+		return rootId ? "task:" + rootId : "";
+	}
+	function renderScopePicker(extraClass, compact) {
 		var choices = (scopeText.trim() ? (scopeQuery.data || []) : rootRows).slice();
 		if (rootId && !choices.some(function (row) { return row.rootId === rootId; })) choices.unshift({ rootId: rootId, title: rootId });
 		return h("div", { className: "saker-wb-scope" + (extraClass ? " " + extraClass : ""), role: "group", "aria-label": "范围选择" },
 			h("span", null, "范围"),
-			h("input", { type: "search", value: scopeComposing.current ? (scopeDraft == null ? scopeText : scopeDraft) : scopeText,
+			compact ? null : h("input", { type: "search", value: scopeComposing.current ? (scopeDraft == null ? scopeText : scopeDraft) : scopeText,
 				placeholder: "搜索测试任务", "aria-label": "搜索测试任务",
 				onChange: function (event) {
 					var value = event.target.value;
@@ -7257,69 +9576,116 @@ function SakerWorkbenchPage(props) {
 			h("select", { value: rootId, "aria-label": "选择测试任务",
 				onChange: function (event) {
 					setRootId(event.target.value);
+					setSelectedRoundId("");
+					setEvidenceTaskLevel(false);
+					setOpenedRoot(null);
 					setSelectedStack([]);
 					if (page === "evidence") resetList("evidence." + evidenceTab);
 					if (page === "logs") resetList("logs");
+					if (page === "resources") {
+						resetList("resources.http"); resetList("resources.files"); resetList("logs");
+					}
 				} },
-			h("option", { value: "" }, "全部测试任务（按项目汇总）"),
-				choices.map(function (row) { return h("option", { key: row.rootId, value: row.rootId }, wbRootTitle(row).slice(0, 42)); })),
+			h("option", { value: "" }, "全部测试任务"),
+				choices.map(function (row) {
+					return h("option", { key: row.rootId, value: row.rootId },
+						(wbRootTitle(row) + (row.environmentId ? " · " + row.environmentId : " · 环境未记录")).slice(0, 60));
+				})),
 			scopeText ? h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setScopeText(""); } }, "清除搜索") : null);
 	}
-	function renderPager(name, state, hasPrev) {
+	function renderPager(name, state, hasPrev, compact, inline) {
 		return h(SakerPager, { page: state && state.meta && state.meta.page,
-			loaded: (state && state.data || []).length, hasPrev: hasPrev,
-			onPrev: function () { setPageCursor(name, "prev", state); },
-			onNext: function () { setPageCursor(name, "next", state); } });
+			loaded: (state && state.data || []).length, hasPrev: hasPrev, compact: compact, inline: inline === true,
+			pageIndex: listStateFor(name).stack.length,
+			onPrev: function () { setPageCursor(name, "prev", state); if (name === "assetmap") setAssetMapKey(""); },
+			onNext: function () { setPageCursor(name, "next", state); if (name === "assetmap") setAssetMapKey(""); } });
 	}
 	function renderInspector() {
 		if (!selectedRef) return null;
+		var graphReturnLabel = graphScreen ? (selectedStack.length > 1 ? "返回节点" : page === "assetmap" ? "返回资产图" : "返回图") : "";
 		if (selectedRef.kind === "finding") {
-			return h(SakerFindingInspector, { selected: selectedRef, state: findingDetail,
-				tab: detailTab, onTab: setDetailTab, headingRef: detailHeadingRef,
+			var inspectorRound = selectedRef.roundId || findingDetail.data?.attribution?.roundId || "";
+			var inspectorOwner = findingDetail.data?.sessionId || selectedRef.rootId || rootId;
+			var currentOwnerRow = rootRows.find(function (row) { return row.rootId === inspectorOwner && !row.archived; });
+			var detailRound = findingDetail.data?.attribution?.roundId || selectedRef.roundId || "";
+			var selectionIsCurrent = !!currentOwnerRow && !!detailRound && detailRound === currentOwnerRow.roundId;
+			var retestAllowed = !!(findingDetail.data && !findingDetail.data.attribution?.archived && selectionIsCurrent);
+			return h(SakerFindingInspector, { key: "finding-inspector:" + selectionKey, selected: selectedRef, state: findingDetail,
+				tab: detailTab, onTab: changeDetailTab, headingRef: detailHeadingRef,
 				onClose: closeDetail, back: selectedStack.length > 1 ? closeDetail : null,
 				onRetry: refresh, onRetest: function () {
-					var owner = findingDetail.data?.sessionId || selectedRef.rootId || rootId;
-					runForOwner(owner, "work.retest", { findingRef: { id: selectedRef.id }, reason: "从发现详情发起复测" });
+					if (!retestAllowed || findingDetail.data?.attribution?.archived) {
+						showVisibleNotice("历史轮次是只读快照；需要复测时请从当前轮发起新观察。");
+						return;
+					}
+					runForOwner(inspectorOwner, "work.retest", { findingRef: { id: selectedRef.id }, reason: "从发现详情发起复测" });
 				},
+				retestAllowed: retestAllowed,
+				onDraftMethod: draftMethodFromFinding,
 				onConversation: function () { openConversationFor(findingDetail.data?.sessionId || selectedRef.rootId || rootId); },
-				onOpenTask: function () { openTaskFromEvidence(findingDetail.data?.sessionId || selectedRef.rootId || rootId); },
+				onOpenTask: function () { openTaskFromEvidence(findingDetail.data?.sessionId || selectedRef.rootId || rootId, "findings", inspectorRound); },
 				onOpenMaterial: function (material) { pushRef({ kind: "material", id: material.materialId || material.id,
 					rootId: material.rootId || findingDetail.data?.sessionId || selectedRef.rootId || rootId,
+					roundId: material.roundId || inspectorRound,
 					materialKind: material.kind === "material" ? "file" : (material.kind || "file"),
 					summary: material.label || material.id }); },
 				onOpenRequest: function (ref) { pushRef({ kind: "material",
 					id: String(ref.id || "") + (ref.revision ? ":" + ref.revision : ""),
 					rootId: ref.ownerSessionId || findingDetail.data?.sessionId || selectedRef.rootId || rootId,
+					roundId: ref.roundId || inspectorRound,
 					materialKind: "request", requestKind: "request",
 					summary: "请求 " + String(ref.id || "") + (ref.revision ? ":" + ref.revision : "") }); },
 				onOpenEvidence: function (receipt) { pushRef({ kind: "http", id: receipt.id, rootId: receipt.rootId || findingDetail.data?.sessionId || selectedRef.rootId || rootId,
-					summary: (findingDetail.data?.title || "执行回执") + " · " + receipt.id }); } });
+					roundId: receipt.roundId || inspectorRound,
+					summary: (findingDetail.data?.title || "执行回执") + " · " + receipt.id }); },
+				onSaveNote: function (payload) {
+					if (!currentOwnerRow || !detailRound) return Promise.reject(new Error("历史轮次或任务上下文不可用，不能修改备注"));
+					return wbCommand(ctx, "finding.note.save", {
+						rootId: inspectorOwner, sessionId: inspectorOwner,
+						generation: currentOwnerRow.generation || 0,
+						roundId: detailRound, startedAt: currentOwnerRow.startedAt || 0,
+					}, payload);
+				} });
 		}
 		if (["http", "model", "attempt", "role"].indexOf(selectedRef.kind) >= 0) {
-			return h(SakerExecutionInspector, { selected: selectedRef, state: executionDetail,
-				tab: detailTab, onTab: setDetailTab, headingRef: detailHeadingRef,
-				onClose: closeDetail, back: selectedStack.length > 1 ? closeDetail : null,
+			return h(SakerExecutionInspector, { key: "execution-inspector:" + selectionKey, selected: selectedRef, state: executionDetail,
+				tab: detailTab, onTab: changeDetailTab, headingRef: detailHeadingRef,
+				onClose: closeDetail, back: selectedStack.length > 1 ? closeDetail : null, returnLabel: graphReturnLabel,
 				onRetry: refresh, onConversation: function () { openConversationFor(selectedRef.rootId || rootId); },
-				onOpenTask: function () { openTaskFromEvidence(selectedRef.rootId || rootId, "execution"); } });
+				onOpenTask: function () { openTaskFromEvidence(selectedRef.rootId || rootId, "execution", selectedRef.roundId || ""); } });
 		}
 		if (selectedRef.kind === "graph") {
-			return h(SakerGraphInspector, { selected: selectedRef, headingRef: detailHeadingRef,
-				onClose: closeDetail, back: selectedStack.length > 1 ? closeDetail : null,
-				onOpenNode: function (node) { openExplorationNode(node); } });
+			var graphRows = page === "task" ? (taskAssets.data || []) : [];
+			return h(SakerGraphInspector, { key: "graph-inspector:" + selectionKey, selected: selectedRef, headingRef: detailHeadingRef,
+				assetView: page === "assetmap",
+				coverageView: page === "task" && taskTab === "assets" && coverageMode,
+				onClose: closeDetail, back: selectedStack.length > 1 ? closeDetail : null, returnLabel: graphReturnLabel,
+				relatedReceipts: page === "assetmap" ? [] : coverageNodeReceipts(selectedRef.node, graphRows),
+				onOpenSourceRef: function (ref, node) {
+					openGraphSourceRef(ref, node, selectedRef.rootId || rootId, selectedRef.roundId || selectedRoundId);
+				},
+				onOpenReceipt: function (receipt, node) {
+					pushRef({ kind: "http", id: receipt.id, rootId: receipt.rootId || selectedRef.rootId || rootId,
+						roundId: receipt.rootId ? (receipt.roundId || "") : (selectedRef.roundId || selectedRoundId),
+						summary: (node && node.title) || receipt.id });
+				},
+				onOpenNode: page === "assetmap" ? null : openExplorationNode });
 		}
 		if (selectedRef.kind === "material") {
-			return h(SakerMaterialInspector, { selected: selectedRef, state: materialDetail,
-				tab: detailTab, onTab: setDetailTab,
+			return h(SakerMaterialInspector, { key: "material-inspector:" + selectionKey, selected: selectedRef, state: materialDetail,
+				tab: detailTab, onTab: changeDetailTab,
 				headingRef: detailHeadingRef, onClose: closeDetail, back: selectedStack.length > 1 ? closeDetail : null,
-				onRetry: refresh, onLoadMore: function (offset) { setMaterialOffset(offset || 0); },
-				onOpenTask: function () { openTaskFromEvidence(selectedRef.rootId || rootId, "assets"); } });
+				returnLabel: graphReturnLabel,
+				onRetry: refresh, onLoadMore: function (offset) { changeMaterialOffset(offset || 0); },
+				onOpenTask: function () { openTaskFromEvidence(selectedRef.rootId || rootId, "assets", selectedRef.roundId || ""); } });
 		}
-		return h(SakerAssetInspector, { selected: selectedRef, row: selectedRef.row,
-			tab: detailTab, onTab: setDetailTab, headingRef: detailHeadingRef,
+		return h(SakerAssetInspector, { key: "asset-inspector:" + selectionKey, selected: selectedRef, row: selectedRef.row,
+			tab: detailTab, onTab: changeDetailTab, headingRef: detailHeadingRef,
 			onClose: closeDetail, back: selectedStack.length > 1 ? closeDetail : null,
-			onOpenTask: function () { openTaskFromEvidence(selectedRef.rootId || rootId, "assets"); },
+			returnLabel: graphReturnLabel,
+			onOpenTask: function () { openTaskFromEvidence(selectedRef.rootId || rootId, "assets", selectedRef.roundId || ""); },
 			onOpenReceipt: function (receipt) { pushRef({ kind: "http", id: receipt.id,
-				rootId: selectedRef.rootId || rootId, summary: receipt.id }); },
+				rootId: selectedRef.rootId || rootId, roundId: selectedRef.roundId || "", summary: receipt.id }); },
 			onFindRequest: function (request) {
 				var owner = selectedRef.rootId || rootId;
 				if (!owner) return;
@@ -7332,24 +9698,87 @@ function SakerWorkbenchPage(props) {
 		return h("div", { className: "saker-wb-workgrid has-detail" + (detailOnly ? " is-detail-only" : "") },
 			h("section", { className: "saker-wb-listpane" }, list),
 			h("div", { className: "saker-wb-detailpane" },
-				detailOnly ? h("button", { type: "button", className: "saker-wb-btn saker-wb-detailback", onClick: closeDetail }, "← 返回列表") : null,
+				graphScreen ? null : h("button", { type: "button", className: "saker-wb-btn saker-wb-detailback",
+					onClick: closeDetail }, "← 返回列表"),
 				inspector),
 			hint ? h("div", { className: "saker-wb-mocknote" }, hint) : null);
 	}
-	function openFinding(id, owner) { pushRef({ kind: "finding", id: id, rootId: owner || rootId }); }
-	function openTraffic(row) { pushRef({ kind: "http", id: row.id, rootId: row.rootId, summary: row.method + " " + row.url }); }
+	function openFinding(id, owner, roundId) { pushRef({ kind: "finding", id: id, rootId: owner || rootId, roundId: roundId || "" }); }
+	function openTraffic(row) { pushRef({ kind: "http", id: row.id, rootId: row.rootId, roundId: row.roundId || "", summary: row.method + " " + row.url }); }
 	function openAsset(row) {
 		if (row.kind === "material" || row.kind === "file") {
-			pushRef({ kind: "material", id: row.id, rootId: row.rootId || rootId, row: row, materialKind: "file",
+			pushRef({ kind: "material", id: row.id, rootId: row.rootId || rootId, roundId: row.roundId || "", row: row, materialKind: "file",
 				summary: row.name || row.title || row.id });
 			return;
 		}
-		pushRef({ kind: "asset", id: row.id, rootId: row.rootId || rootId, row: row,
+		pushRef({ kind: "asset", rowKind: row.kind || "asset", id: row.id, rootId: row.rootId || rootId, roundId: row.roundId || "", row: row,
 			summary: row.url || row.endpoint || row.name || row.id });
 	}
-	function openExecutionRow(row) { pushRef({ kind: row.kind === "http" ? "http" : row.kind, id: row.id, rootId: rootId, summary: row.summary }); }
+	function executionRowKey(row) {
+		return String(row.kind || "") + ":" + rootId + ":" + String(row.id || "");
+	}
+	function openExecutionRow(row) {
+		pushRef({ kind: row.kind === "http" ? "http" : row.kind, id: row.id, rootId: rootId, summary: row.summary });
+		returnFocusRef.current = executionRowKey(row);
+	}
+	function openGraphSourceRef(ref, node, ownerOverride, roundOverride) {
+		if (!ref || !ref.id) return false;
+		var owner = ref.rootId || ownerOverride || rootId;
+		var round = ref.rootId ? (ref.roundId || "") : (roundOverride === undefined ? selectedRoundId : roundOverride);
+		var kind = String(ref.kind || "");
+		if (["receipt", "execution", "http"].indexOf(kind) >= 0) {
+			pushRef({ kind: "http", id: ref.id, rootId: owner, roundId: round, summary: (node && node.title) || ref.id });
+			return true;
+		}
+		if (kind === "request") {
+			pushRef({ kind: "material", id: String(ref.id) + (ref.revision ? ":" + ref.revision : ""),
+				rootId: owner, roundId: round, materialKind: "request", requestKind: "request",
+				summary: (node && node.title) || ("请求 " + ref.id) });
+			return true;
+		}
+		if (kind === "material" || kind === "file") {
+			pushRef({ kind: "material", id: ref.id, rootId: owner, roundId: round,
+				materialKind: "file", summary: (node && node.title) || ref.id });
+			return true;
+		}
+		if (kind === "asset") {
+			pushRef({ kind: "asset", id: ref.id, rootId: owner, roundId: round, row: Object.assign({}, node, ref.url ? { url: ref.url } : {}),
+				summary: (node && node.title) || ref.id });
+			return true;
+		}
+		return false;
+	}
+	function coverageNodeReceipts(node, rows) {
+		if (!node) return [];
+		var row = (rows || []).find(function (item) {
+			return node.requestId ? item.kind === "request" && item.id === node.requestId && item.revision === node.revision
+				: item.kind === "asset" && item.id === node.id;
+		});
+		var receipts = row && Array.isArray(row.relatedReceipts) ? row.relatedReceipts.slice() : [];
+		if (node.requestId) receipts = receipts.filter(function (receipt) { return receipt.requestRevision === node.revision; });
+		var seen = new Set(receipts.map(function (receipt) { return (receipt.rootId || "") + ":" + receipt.id; }));
+		(node.sourceRefs || []).forEach(function (ref) {
+			var key = (ref.rootId || "") + ":" + ref.id;
+			if (["receipt", "execution", "http"].indexOf(String(ref.kind || "")) < 0 || !ref.id || seen.has(key)) return;
+			seen.add(key);
+			receipts.push({ id: ref.id, rootId: ref.rootId, roundId: ref.roundId, requestId: "", status: null, at: "" });
+		});
+		return receipts;
+	}
+	function coverageWithReceipts(cover, rows) {
+		if (!cover) return cover;
+		return Object.assign({}, cover, {
+			nodes: (cover.nodes || []).map(function (node) {
+				return Object.assign({}, node, { relatedReceipts: coverageNodeReceipts(node, rows) });
+			}),
+		});
+	}
 	function openExplorationNode(node) {
 		if (!node) return;
+		var sourceRefs = Array.isArray(node.sourceRefs) ? node.sourceRefs : [];
+		for (var refIndex = 0; refIndex < sourceRefs.length; refIndex += 1) {
+			if (openGraphSourceRef(sourceRefs[refIndex], node)) return;
+		}
 		// 从测试路径打开关联记录时保持该页，详情结束后仍回到原图上下文。
 		if (node.kind === "finding") { openFinding(node.id, rootId); return; }
 		if (node.kind === "request") {
@@ -7357,8 +9786,10 @@ function SakerWorkbenchPage(props) {
 				rootId: node.ownerSessionId || rootId, materialKind: "request", summary: node.title || node.id });
 			return;
 		}
-		if (node.kind === "receipt" || node.kind === "http") { pushRef({ kind: "http", id: node.id, rootId: rootId, summary: node.title }); return; }
-		if (node.kind === "attempt") { pushRef({ kind: "attempt", id: node.id, rootId: rootId, summary: node.title }); return; }
+		if (node.kind === "receipt" || node.kind === "http") { pushRef({ kind: "http", id: node.id,
+			rootId: node.ownerSessionId || rootId, roundId: node.roundId || selectedRoundId, summary: node.title }); return; }
+		if (node.kind === "attempt") { pushRef({ kind: "attempt", id: node.id, rootId: node.ownerSessionId || rootId,
+			roundId: node.roundId || selectedRoundId, summary: node.title }); return; }
 		if (node.kind === "asset" || node.kind === "endpoint" || node.kind === "check") {
 			pushRef({ kind: "asset", id: node.id, rootId: rootId, row: node, summary: node.title });
 			return;
@@ -7366,10 +9797,13 @@ function SakerWorkbenchPage(props) {
 		pushRef({ kind: "graph", id: node.id, rootId: rootId, node: node, summary: node.title || node.id });
 	}
 
-	var nav = h(SakerWorkbenchNav, { page: page === "task" ? "tasks" : page, collapsed: navCollapsed,
-		onToggle: toggleNav, onNavigate: onNavigate });
-	var pageLabel = ({ dashboard: "概览", tasks: "测试任务", task: "测试任务", evidence: "发现与证据", resources: "配置与资料",
-		attention: "待办事项", logs: "执行日志" })[page] || "概览";
+	var navPage = page === "task" ? "tasks"
+		: page === "target" ? (targetOriginRef.current && targetOriginRef.current.page === "tasks" ? "tasks" : "dashboard")
+			: page;
+	var nav = h(SakerWorkbenchNav, { page: navPage, collapsed: navCollapsed,
+		onToggle: toggleNav, onNavigate: onNavigate, onRefresh: refresh, refreshing: pageRetryBusy });
+	var pageLabel = ({ dashboard: "总览", target: "总览 / 目标详情", tasks: "任务", task: "任务", evidence: "发现", assetmap: "资产", methods: "方法", resources: "更多",
+		attention: "总览 / 待办", logs: "更多 / 诊断" })[page] || "总览";
 	function buildPageContent() {
 	var inspector = renderInspector();
 	var pageContent = null;
@@ -7381,76 +9815,346 @@ function SakerWorkbenchPage(props) {
 			onOpenFindings: function () { closeHandoff(); setPage("task"); setTaskTab("findings"); setSelectedStack([]); },
 			onOpenAssets: function () { closeHandoff(); setPage("task"); setTaskTab("assets"); setSelectedStack([]); } });
 	} else if (page === "dashboard") {
-		if (dashboard.loading && !dashboard.data) {
-			pageContent = h("div", { className: "saker-wb-page" },
-				h(SakerPageIntro, { eyebrow: "Saker / 测试", title: "测试概览", subtitle: "汇总全部测试任务、发现和待办事项；统计口径为全部测试任务。" }),
+		var summary = dashboard.data || {};
+		var directory = summary.directory || { projects: [], unfiled: { rounds: 0 } };
+		var homeHead = h(SakerPageIntro, {
+			title: ({ overview: "总览", projects: "项目与目标", rounds: "轮次", attention: "待办" })[homeTab] || "总览",
+			subtitle: null,
+			actions: h("div", { className: "saker-wb-row" },
+				homeTab === "overview" || homeTab === "rounds" ? h(SakerScopeSwitch, { value: roundScope, onChange: changeRoundScope }) : null,
+				homeTab === "overview" ? h("button", { type: "button", className: "saker-wb-btn primary",
+					"data-saker-row": "findings:overview",
+					onClick: function () {
+						onNavigate("evidence");
+						setEvidenceTab("findings");
+						resetList("evidence.findings", { text: "", verification: "", severity: "", sortBy: "updatedAt" });
+					} }, "查看发现 →") : null) });
+		var homeTabs = h("div", { className: "saker-wb-tabbar saker-wb-home-tabs", role: "tablist", "aria-label": "目标分区" },
+			SAKER_HOME_TABS_V2.map(function (item) {
+				return h("button", { key: item.id, type: "button", role: "tab",
+					"aria-selected": homeTab === item.id ? "true" : "false",
+					className: "saker-wb-tab" + (homeTab === item.id ? " active" : ""),
+					"data-saker-home-tab": item.id,
+					onClick: function () { setHomeTab(item.id); setSelectedStack([]); setExplorationNode(null); } }, item.label);
+			}));
+		var visibleHomeTabs = homeTab === "overview" ? null : homeTabs;
+		if (!dashboard.data && !dashboard.error) {
+			pageContent = h("div", { className: "saker-wb-page" }, homeHead, visibleHomeTabs,
 				h(SakerInspectorLoading, { label: "读取测试任务、待办与发现统计…" }));
+		} else if (dashboard.error && !dashboard.data) {
+			pageContent = h("div", { className: "saker-wb-page" }, homeHead, visibleHomeTabs,
+				h(SakerQueryError, { state: dashboard, label: "目标概览", scope: "全部测试任务", onRetry: refresh }));
 		} else {
-			var summary = dashboard.data || {};
-			var attentionRows = attentionQuery.data || [];
-			pageContent = h("div", { className: "saker-wb-page" },
-			h(SakerPageIntro, { eyebrow: "Saker / 测试", title: "测试概览",
-				subtitle: "汇总全部测试任务、发现和待办事项；统计口径为全部测试任务。",
-				actions: h("div", { className: "saker-wb-row" },
-					h("button", { type: "button", className: "saker-wb-btn", onClick: function () { onNavigate("tasks"); } }, "查看全部任务"),
-					h("button", { type: "button", className: "saker-wb-btn primary", onClick: function () { onNavigate("evidence"); } }, "查看发现与证据")) }),
-			h("div", { className: "saker-wb-facts" },
-				[{ label: "测试任务", value: summary.roots || 0, onClick: function () { onNavigate("tasks"); } },
-					{ label: "运行中", value: summary.runningRoots ?? summary.activeRoots ?? 0, title: "只统计业务状态为运行中的任务；已结束、暂停和已停止不在这里",
-						onClick: function () { resetList("tasks", { state: "running" }); onNavigate("tasks"); } },
-					{ label: "待复核发现", value: summary.pending || 0, onClick: function () { resetList("evidence.findings", { verification: "needs-recheck" }); setEvidenceTab("findings"); onNavigate("evidence"); } },
-					{ label: "待办事项", value: summary.attention || 0, onClick: function () { onNavigate("attention"); } }].map(function (item) {
-					return h("button", { key: item.label, type: "button", className: "saker-wb-fact clickable", title: item.title || ("查看" + item.label), onClick: item.onClick },
-						h("strong", null, item.value), h("span", null, item.label));
-				})),
-			h("div", { className: "saker-wb-dash-next" },
-				h("section", { className: "saker-wb-band" },
-					h("div", { className: "saker-wb-bandhead" },
-						h("h2", null, "待办事项"), h("span", { className: "saker-wb-chip warn" }, (summary.attention || 0) + " 项")),
-					attentionRows.length ? h("div", { className: "saker-wb-actions" }, attentionRows.slice(0, 3).map(function (row) {
-						return h("div", { key: row.id, className: "saker-wb-actionrow" },
-							h("div", null, h("strong", null, row.title || row.reason),
-								h("p", null, wbAttentionKindLabel(row.kind) + " · " + row.reason),
-								row.evidence ? h("p", { className: "saker-wb-sub" }, "依据：" + row.evidence) : null,
-								h("p", { className: "saker-wb-sub" }, "下一步：" + (row.next || "打开任务核对具体缺项"))),
+			var homeBody = null;
+			if (homeTab === "overview") {
+				function openGlobalFindings(conditions) {
+					onNavigate("evidence");
+					setEvidenceTab("findings");
+					resetList("evidence.findings", Object.assign({ text: "", verification: "", severity: "", sortBy: "updatedAt" }, conditions || {}));
+				}
+				homeBody = h(SakerOverviewV2, { summary: summary, tokenDay: tokenDay,
+					onSetTokenDay: setTokenDay,
+					onOpenFindings: openGlobalFindings,
+					onOpenAssets: function () { onNavigate("assetmap"); },
+					onOpenHttp: function () {
+						setRootId("");
+						setSelectedRoundId("");
+						setOpenedRoot(null);
+						setSelectedStack([]);
+						onNavigate("resources");
+						setResourceTab("http");
+						resetList("resources.http", { text: "", status: "", receiptCheck: "" });
+					},
+					onOpenFinding: function (row, focusKey) {
+						openFinding(row.findingId, row.sessionId, row.roundId);
+						if (focusKey) returnFocusRef.current = focusKey;
+					},
+					onOpenOriginal: function (row, focusKey) {
+						var request = wbFindingRequestRef(row);
+						if (!request) {
+							openFinding(row.findingId, row.sessionId, row.roundId);
+							if (focusKey) returnFocusRef.current = focusKey;
+							return;
+						}
+						pushRef({ kind: "http", id: request.id,
+							rootId: row.sessionId || "", roundId: row.roundId || "",
+							summary: row.title || request.id });
+						if (focusKey) returnFocusRef.current = focusKey;
+					} });
+			} else if (homeTab === "projects") {
+				var projects = directory.projects || [];
+				homeBody = projects.length ? h("div", { className: "saker-wb-with-gap" }, projects.map(function (project) {
+					return h("section", { key: project.projectKey, className: "saker-wb-band" },
+						h("div", { className: "saker-wb-bandhead" },
+							h("div", null, h("h2", null, project.label || project.projectKey),
+								h("small", null, (project.targets || []).length + " 个目标 · " + (project.rounds || 0) + " 轮")),
 							h("button", { type: "button", className: "saker-wb-btn",
-								onClick: function () { if (row.rootId) openRoot(row.rootId, row.kind === "cleanup" ? "overview" : "overview"); else onNavigate("attention"); } }, "查看任务"));
-					})) : h("div", { className: "saker-wb-empty" }, attentionQuery.loading ? "读取中…" : "没有待办事项。"),
-					(summary.attention || 0) > 3 ? h("div", { className: "saker-wb-bandfoot" },
-						h("button", { type: "button", className: "saker-wb-btn", onClick: function () { onNavigate("attention"); } }, "查看其余 " + ((summary.attention || 0) - 3) + " 项")) : null),
-				h("section", { className: "saker-wb-band" },
-					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "最近测试任务"), h("small", null, "按更新时间")),
-					h(SakerTaskTableV2, { rows: summary.recentRoots || [], onOpen: openRoot, compact: true }),
-					h("div", { className: "saker-wb-bandfoot" },
-						h("small", null, "显示 " + Math.min(5, (summary.recentRoots || []).length) + " / " + (summary.roots || 0) + " 条"),
-						h("button", { type: "button", className: "saker-wb-btn", onClick: function () { onNavigate("tasks"); } }, "查看全部")))));
+								onClick: function () { openDataManagement(project.projectKey); } }, "管理记录")),
+						h("div", { className: "saker-wb-cardbody saker-target-project" }, (project.targets || []).map(function (target) {
+							var targetKey = target.targetGroupKey || ("target:" + target.projectKey + ":" + (target.targetId || target.targetKey));
+							return h("button", { key: targetKey, type: "button", className: "saker-target-card", "data-saker-row": targetKey,
+								onClick: function () { openTarget(target); } },
+								h("strong", null, target.label || target.targetKey || "目标未命名"),
+								h("small", null, "环境 " + (target.environmentId || "未记录") + " · " +
+									(target.currentRounds || 0) + " 当前轮 · " + (target.archivedRounds || 0) + " 历史轮"),
+								h("small", null, "更新 " + (target.updatedAt ? wbTime(target.updatedAt) : "未记录") +
+									(target.verified || target.pending ? " · 已验证 " + (target.verified || 0) + " / 待核对 " + (target.pending || 0) : "")));
+						})));
+				})) : h("section", { className: "saker-wb-band" },
+					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "项目与目标"),
+						h("small", null, "按项目、目标和环境聚合已归属轮次。")),
+					h("div", { className: "saker-wb-cardbody saker-wb-project-empty" },
+						h("strong", null, "还没有已归属的项目与目标"),
+						h("p", null, "未归属轮次不会被隐藏，也不会被当成项目记录。它们保留在「轮次」页签，并可用归属筛选单独查看。"),
+						summary.unfiledRounds ? h("div", { className: "saker-wb-actions" },
+							h("span", { className: "saker-wb-sub" }, summary.unfiledRounds + " 个未归属轮次"),
+							h("button", { type: "button", className: "saker-wb-btn primary", onClick: function () {
+								setHomeTab("rounds");
+								resetList("tasks", { text: "", state: "", unfiled: true });
+							} }, "查看未归属轮次")) : null));
+			} else if (homeTab === "rounds") {
+				homeBody = h("section", { className: "saker-wb-band saker-wb-listing" },
+					h(SakerTaskListToolbar, { text: taskList.text, state: taskList.state, unfiled: taskList.unfiled,
+						onText: function (value) { resetList("tasks", { text: value }); },
+						onState: function (value) { resetList("tasks", { state: value }); },
+						onUnfiled: function (value) { resetList("tasks", { unfiled: value }); },
+						onClear: function () { resetList("tasks", { text: "", state: "", unfiled: false }); },
+						loadedLabel: taskQuery.loading ? "读取中…" : "当前 " + (taskQuery.data || []).length + " 条" +
+							(taskQuery.meta && taskQuery.meta.page ? " · 共 " + taskQuery.meta.page.total + " 条" : ""),
+						pagination: renderPager("tasks", taskQuery, taskList.stack.length > 0, true, true) }),
+					h(SakerQueryError, { state: taskQuery, label: "轮次", scope: "全部测试任务", onRetry: refresh }),
+					!taskQuery.data && !taskQuery.error ? h(SakerInspectorLoading, { label: "读取轮次…" }) :
+						h(SakerTaskTableV2, { rows: taskQuery.data || [], onOpen: openRoundRow, onOpenPath: openRoundPath, showContext: true,
+							selectedRoot: rootId, selectedRowKey: currentTaskRowKey(),
+							emptyText: taskList.text || taskList.state || taskList.unfiled ? "没有匹配的轮次。清除筛选后查看全部。" : "还没有测试轮次。" }),
+					renderPager("tasks", taskQuery, taskList.stack.length > 0));
+			} else {
+				homeBody = h("section", { className: "saker-wb-band" },
+					h("div", { className: "saker-wb-cardbody" },
+						h(SakerListToolbar, { text: attentionList.text,
+							onText: function (value) { resetList("attention", { text: value }); },
+							placeholder: "搜索待办原因、下一步或测试任务",
+							filters: h("select", { "aria-label": "按待办类型筛选", value: attentionList.kind,
+								onChange: function (event) { resetList("attention", { kind: event.target.value }); } },
+								h("option", { value: "" }, "全部类型"),
+								["root-blocker", "scope-confirmation", "scope-change", "cleanup", "command"].map(function (kind) {
+									return h("option", { key: kind, value: kind }, wbAttentionKindLabel(kind));
+								})),
+							dirty: !!(attentionList.text || attentionList.kind),
+							onClear: function () { resetList("attention", { text: "", kind: "" }); },
+							loadedLabel: attentionQuery.loading ? "读取中…" : "当前 " + (attentionQuery.data || []).length + " 条" +
+								(attentionQuery.meta && attentionQuery.meta.page ? " · 共 " + attentionQuery.meta.page.total + " 条" : ""),
+							pagination: renderPager("attention", attentionQuery, attentionList.stack.length > 0, true, true) }),
+						h(SakerQueryError, { state: attentionQuery, label: "待办事项", scope: "全部测试任务", onRetry: refresh }),
+						attentionQuery.loading && !attentionQuery.data ? h(SakerInspectorLoading, { label: "读取待办事项…" }) :
+							!attentionQuery.data && !attentionQuery.error ? h(SakerInspectorLoading, { label: "读取待办事项…" }) :
+								h(SakerAttentionList, { rows: attentionQuery.data || [], onOpenRow: openAttentionRow,
+									emptyText: attentionList.text || attentionList.kind ? "没有匹配的待办。清除筛选后查看全部。" : "没有待办事项。" }),
+						renderPager("attention", attentionQuery, attentionList.stack.length > 0)));
+			}
+			var homeContent = h("div", { className: "saker-wb-page" }, homeHead, visibleHomeTabs, homeBody);
+			pageContent = selectedRef
+				? h("div", { className: "saker-wb-dashboard-drawer" }, homeContent, inspector)
+				: homeContent;
 		}
-	} else if (page === "tasks") {
+	} else if (page === "target") {
+		var targetData = targetSummaryQuery.data || targetSelection || {};
+		var targetRows = targetQuery.data || [];
+		var targetCounts = targetData.counts || {};
+		var targetPage = targetQuery.meta && targetQuery.meta.page;
+		var targetBody = null;
+		var targetToolbar = h(SakerListToolbar, {
+			text: targetList.text,
+			onText: function (value) { resetList(targetListName, { text: value }); },
+			placeholder: targetTab === "findings" ? "搜索标题、摘要或目标" : targetTab === "assets" ? "搜索资产、请求或文件" : "搜索轮次、目标或会话 ID",
+			filters: targetTab === "findings" ? h("div", { className: "saker-wb-row" },
+				h("select", { "aria-label": "按验证状态筛选发现", value: targetList.verification,
+					onChange: function (event) { resetList(targetListName, { verification: event.target.value }); } },
+					h("option", { value: "" }, "全部发现状态"), h("option", { value: "verified" }, "已验证"),
+					h("option", { value: "candidate" }, "待确认"), h("option", { value: "needs-recheck" }, "待复核"),
+					h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
+				h("select", { "aria-label": "按严重度筛选发现", value: targetList.severity,
+					onChange: function (event) { resetList(targetListName, { severity: event.target.value }); } },
+					h("option", { value: "" }, "全部严重度"), h("option", { value: "critical" }, "严重"),
+					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危")),
+				h("select", { "aria-label": "按等级或更新时间排序发现", value: targetList.sortBy,
+					onChange: function (event) { resetList(targetListName, { sortBy: event.target.value }); } },
+					h("option", { value: "updatedAt" }, "最近更新"), h("option", { value: "severity" }, "按等级"))) : null,
+			dirty: !!(targetList.text || targetList.verification || targetList.severity || targetList.sortBy !== "updatedAt"),
+			onClear: function () { resetList(targetListName, { text: "", verification: "", severity: "", sortBy: "updatedAt" }); },
+			loadedLabel: targetQuery.loading ? "读取中…" : "当前 " + targetRows.length + " 条" +
+				(targetPage ? " · 筛选后共 " + targetPage.total + " 条" : ""),
+			pagination: renderPager(targetListName, targetQuery, targetList.stack.length > 0, true, true),
+		});
+		if ((!targetSummaryQuery.data && !targetSummaryQuery.error) || (!targetQuery.data && !targetQuery.error)) {
+			targetBody = h(SakerInspectorLoading, { label: "读取目标记录…" });
+		} else if ((targetSummaryQuery.error && !targetSummaryQuery.data) || (targetQuery.error && !targetQuery.data)) {
+			targetBody = h(SakerQueryError, { state: targetSummaryQuery.error ? targetSummaryQuery : targetQuery,
+				label: "目标", scope: targetSelection?.label || "", onRetry: refresh });
+		} else {
+			targetBody = h("div", null, targetToolbar,
+				renderWorkgrid(targetTab === "rounds" ? h("div", null,
+					h(SakerTaskTableV2, { rows: targetRows, onOpen: openRoundRow,
+						selectedRowKey: currentTaskRowKey(), emptyText: "这个范围还没有轮次。" }),
+					renderPager(targetListName, targetQuery, targetList.stack.length > 0))
+				: targetTab === "assets" ? h("div", null,
+					h(SakerAssetsTable, { rows: targetRows, showRoot: true,
+						rootLabel: function (id) { return String(id || "").slice(-8); },
+						selectedKey: selectedRef && selectedRef.kind === "asset" ? selectionKey : "", onSelect: openAsset }),
+					renderPager(targetListName, targetQuery, targetList.stack.length > 0))
+				: h("div", null,
+					h(SakerFindingsTable, { rows: targetRows, showRoot: true, compact: true,
+						rootLabel: function (id) { return String(id || "").slice(-8); },
+						selectedKey: selectedRef && selectedRef.kind === "finding" ? selectionKey : "",
+						onSelect: function (findingId, ownerId, roundId) { openFinding(findingId, ownerId, roundId); } }),
+					renderPager(targetListName, targetQuery, targetList.stack.length > 0)),
+					inspector, targetTab === "rounds" ? "轮次包含当前与历史；历史行只读。"
+						: targetTab === "assets" ? "资产与文件按目标跨轮汇总；打开仍定位到原轮次和原件。"
+						: "发现按目标跨轮汇总；组内每条仍归属原轮次。"));
+		}
 		pageContent = h("div", { className: "saker-wb-page" },
-			h(SakerPageIntro, { eyebrow: "Saker / 测试任务", title: "测试任务", subtitle: "搜索测试任务、范围或会话 ID；打开任务会保留当前筛选。" }),
-			h("section", { className: "saker-wb-band saker-wb-listing" },
+			h(SakerPageIntro, { eyebrow: "Saker / 目标 / " + (targetData.projectKey || ""), title: targetData.label || targetSelection?.label || "目标",
+				subtitle: "项目 " + (targetData.projectKey || "未记录") + " · 目标 " + (targetData.targetId || targetData.targetKey || "未记录") +
+					" · 环境 " + (targetData.environmentId || "未记录") + " · " +
+					(targetCounts.currentRounds || 0) + " 当前轮 · " + (targetCounts.archivedRounds || 0) + " 历史轮 · " +
+					(targetCounts.findings || 0) + " 发现 · " + (targetCounts.assets || 0) + " 资产与文件",
+				actions: h("div", { className: "saker-wb-row" },
+					h("button", { type: "button", className: "saker-wb-btn", onClick: backToTargetDirectory }, "返回目标目录"),
+					h("button", { type: "button", className: "saker-wb-btn", onClick: function () { onNavigate("tasks"); } }, "全部轮次")) }),
+			h("div", { className: "saker-wb-tabbar", role: "tablist", "aria-label": "目标分区" },
+				[["rounds", "轮次"], ["assets", "资产与文件"], ["findings", "发现"]].map(function (item) {
+					return h("button", { key: item[0], type: "button", role: "tab", "aria-selected": targetTab === item[0] ? "true" : "false",
+						className: "saker-wb-tab" + (targetTab === item[0] ? " active" : ""),
+						onClick: function () { setTargetTab(item[0]); setSelectedStack([]); } }, item[1]);
+				})),
+			targetBody);
+	} else if (page === "tasks") {
+		var taskSections = h("div", { className: "saker-wb-task-sections", role: "tablist", "aria-label": "任务分区" },
+			[["rounds", "全部轮次"], ["projects", "项目与目标"], ["attention", "待办"]].map(function (item) {
+				return h("button", { key: item[0], type: "button", role: "tab",
+					"aria-selected": taskSection === item[0] ? "true" : "false",
+					className: "saker-wb-tab" + (taskSection === item[0] ? " active" : ""),
+					onClick: function () {
+						setTaskSection(item[0]);
+						setSelectedStack([]);
+						setExplorationNode(null);
+					} }, item[1]);
+			}));
+		var taskSummary = dashboard.data || {};
+		var taskDirectory = taskSummary.directory || { projects: [], unfiled: { rounds: 0 } };
+		var taskBody = null;
+		if (taskSection === "projects") {
+			if (!dashboard.data && !dashboard.error) {
+				taskBody = h(SakerInspectorLoading, { label: "读取项目与目标…" });
+			} else if (dashboard.error && !dashboard.data) {
+				taskBody = h(SakerQueryError, { state: dashboard, label: "项目与目标", scope: "全部测试任务", onRetry: refresh });
+			} else {
+				var taskProjects = Array.isArray(taskDirectory.projects) ? taskDirectory.projects : [];
+				taskBody = taskProjects.length ? h("div", { className: "saker-wb-with-gap" }, taskProjects.map(function (project) {
+					return h("section", { key: project.projectKey || project.label, className: "saker-wb-band" },
+						h("div", { className: "saker-wb-bandhead" }, h("h2", null, project.label || project.projectKey || "项目未命名"),
+							h("small", null, (project.rounds || 0) + " 轮 · " + (project.targets || []).length + " 个目标/环境")),
+						h("div", { className: "saker-wb-cardbody saker-wb-cards" }, (project.targets || []).map(function (target) {
+							var targetKey = target.targetGroupKey || [project.projectKey, target.targetId || target.targetKey, target.environmentId || ""].join(":");
+							return h("button", { key: targetKey, type: "button", className: "saker-target-card", "data-saker-row": targetKey,
+								onClick: function () { openTarget(target); } },
+								h("strong", null, target.label || target.targetKey || "目标未命名"),
+								h("small", null, "环境 " + (target.environmentId || "未记录") + " · " +
+									(target.currentRounds || 0) + " 当前轮 · " + (target.archivedRounds || 0) + " 历史轮"),
+								h("small", null, "更新 " + (target.updatedAt ? wbTime(target.updatedAt) : "未记录") +
+									(target.verified || target.pending ? " · 已验证 " + (target.verified || 0) + " / 待核对 " + (target.pending || 0) : "")));
+						})));
+				})) : h("section", { className: "saker-wb-band" },
+					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "项目与目标"),
+						h("small", null, "按项目、目标和环境聚合已归属轮次。")),
+					h("div", { className: "saker-wb-cardbody saker-wb-project-empty" },
+						h("strong", null, "还没有已归属的项目与目标"),
+						h("p", null, "未归属轮次不会被隐藏，也不会被当成项目记录。它们保留在「全部轮次」页签，并可用归属筛选单独查看。"),
+						taskSummary.unfiledRounds ? h("div", { className: "saker-wb-actions" },
+							h("span", { className: "saker-wb-sub" }, taskSummary.unfiledRounds + " 个未归属轮次"),
+							h("button", { type: "button", className: "saker-wb-btn primary", onClick: function () {
+								setTaskSection("rounds");
+								resetList("tasks", { text: "", state: "", unfiled: true });
+							} }, "查看未归属轮次")) : null));
+			}
+		} else if (taskSection === "attention") {
+			taskBody = h("section", { className: "saker-wb-band" },
+				h("div", { className: "saker-wb-cardbody" },
+					h(SakerListToolbar, { text: attentionList.text,
+						onText: function (value) { resetList("attention", { text: value }); },
+						placeholder: "搜索待办原因、下一步或测试任务",
+						filters: h("select", { "aria-label": "按待办类型筛选", value: attentionList.kind,
+							onChange: function (event) { resetList("attention", { kind: event.target.value }); } },
+							h("option", { value: "" }, "全部类型"),
+							["root-blocker", "scope-confirmation", "scope-change", "cleanup", "command"].map(function (kind) {
+								return h("option", { key: kind, value: kind }, wbAttentionKindLabel(kind));
+							})),
+						dirty: !!(attentionList.text || attentionList.kind),
+						onClear: function () { resetList("attention", { text: "", kind: "" }); },
+						loadedLabel: attentionQuery.loading ? "读取中…" : "当前 " + (attentionQuery.data || []).length + " 条" +
+							(attentionQuery.meta && attentionQuery.meta.page ? " · 共 " + attentionQuery.meta.page.total + " 条" : ""),
+						pagination: renderPager("attention", attentionQuery, attentionList.stack.length > 0, true, true) }),
+					h(SakerQueryError, { state: attentionQuery, label: "待办事项", scope: "全部测试任务", onRetry: refresh }),
+					attentionQuery.loading && !attentionQuery.data ? h(SakerInspectorLoading, { label: "读取待办事项…" }) :
+						!attentionQuery.data && !attentionQuery.error ? h(SakerInspectorLoading, { label: "读取待办事项…" }) :
+							h(SakerAttentionList, { rows: attentionQuery.data || [], onOpenRow: openAttentionRow,
+								emptyText: attentionList.text || attentionList.kind ? "没有匹配的待办。清除筛选后查看全部。" : "没有待办事项。" }),
+					renderPager("attention", attentionQuery, attentionList.stack.length > 0)));
+		} else {
+			taskBody = h("section", { className: "saker-wb-band saker-wb-listing" },
 				h(SakerTaskListToolbar, { text: taskList.text, state: taskList.state,
 					onText: function (value) { resetList("tasks", { text: value }); },
 					onState: function (value) { resetList("tasks", { state: value }); },
-					onClear: function () { resetList("tasks", { text: "", state: "" }); },
+					unfiled: taskList.unfiled,
+					onUnfiled: function (value) { resetList("tasks", { unfiled: value }); },
+					onClear: function () { resetList("tasks", { text: "", state: "", unfiled: false }); },
 					loadedLabel: taskQuery.loading ? "读取中…" : "当前 " + (taskQuery.data || []).length + " 条" +
-						(taskQuery.meta && taskQuery.meta.page ? " · 共 " + taskQuery.meta.page.total + " 条" : "") }),
+						(taskQuery.meta && taskQuery.meta.page ? " · 共 " + taskQuery.meta.page.total + " 条" : ""),
+					pagination: renderPager("tasks", taskQuery, taskList.stack.length > 0, true, true) }),
+				taskList.unfiled ? h("div", { className: "saker-wb-notice" },
+					h("span", null, "当前只看未归属轮次：缺项目或目标关联的记录，与是否已归档无关。"),
+					h("button", { type: "button", className: "saker-wb-btn",
+						onClick: function () { resetList("tasks", { unfiled: false }); } }, "查看全部轮次")) : null,
 				h(SakerQueryError, { state: taskQuery, label: "测试任务", scope: "全部测试任务", onRetry: refresh }),
-				h(SakerTaskTableV2, { rows: taskQuery.data || [], onOpen: openRoot,
-					emptyText: taskList.text || taskList.state ? "没有匹配的测试任务。清除搜索或更换状态。" : "" }),
-				renderPager("tasks", taskQuery, taskList.stack.length > 0)));
+				!taskQuery.data && !taskQuery.error ? h(SakerInspectorLoading, { label: "读取测试任务…" }) :
+					h(SakerTaskTableV2, { rows: taskQuery.data || [], onOpen: openRoundRow, onOpenPath: openRoundPath, showContext: true,
+						selectedRoot: rootId,
+						selectedRowKey: currentTaskRowKey(),
+						emptyText: taskList.text || taskList.state || taskList.unfiled ? "没有匹配的测试任务。清除搜索或更换状态。" : "还没有测试轮次。" }),
+				renderPager("tasks", taskQuery, taskList.stack.length > 0));
+		}
+		pageContent = h("div", { className: "saker-wb-page" },
+			h(SakerPageIntro, { title: "任务", subtitle: null,
+				actions: h(SakerScopeSwitch, { value: roundScope, onChange: changeRoundScope }) }), taskSections,
+			taskBody);
 	} else if (page === "evidence") {
 		var records = evidenceQuery.data || [];
+		var evidenceCountText = evidenceQuery.data ? String(records.length) : evidenceQuery.error ? "读取失败" : "读取中";
 		var table = null;
 		if (evidenceTab === "findings") {
-			table = h(SakerFindingsTable, { rows: records, showRoot: true, compact: compactRows, selectedKey: selectedRef && selectedRef.kind === "finding" ? selectionKey : "",
+				table = h(SakerFindingsTable, { rows: records, showRoot: true, selectedKey: selectedRef && selectedRef.kind === "finding" ? selectionKey : "",
 				rootLabel: function (id) {
 					var owner = rootRows.find(function (row) { return row.rootId === id; });
 					return owner ? (owner.title || "会话 " + String(id).slice(-8)) : "会话 " + String(id).slice(-8);
 				},
-				onSelect: openFinding });
+				onSelect: openFinding,
+				onOpenOriginal: function (row) {
+					var request = wbFindingRequestRef(row);
+					if (!request) { openFinding(row.findingId, row.sessionId, row.roundId); return; }
+					returnFocusRef.current = "finding:" + String(row.sessionId || row.rootId || rootId) + ":" +
+						String(row.roundId || "") + ":" + String(row.findingId || row.id);
+					pushRef({ kind: "http", id: request.id,
+						rootId: row.sessionId || row.rootId || "", roundId: row.roundId || "",
+						summary: row.title || request.id });
+				} });
 		} else if (evidenceTab === "traffic") {
-			table = h(SakerTrafficTable, { rows: records, selectedKey: selectedRef && selectedRef.kind === "http" ? selectionKey : "", onSelect: openTraffic });
+		table = h(SakerTrafficTable, { rows: records, selectedKey: selectedRef && selectedRef.kind === "http" ? selectionKey : "",
+			filtered: !!(evidenceList.text || evidenceList.status || evidenceList.receiptCheck),
+			onClearFilter: function () { resetList("evidence.traffic", { text: "", status: "", receiptCheck: "" }); },
+			rootLabel: function (id) {
+				var owner = rootRows.find(function (row) { return row.rootId === id; });
+				return owner ? (owner.title || "范围 " + String(id).slice(-8)) : (id ? "范围 " + String(id).slice(-8) : "范围未记录");
+			}, onSelect: openTraffic });
 		} else {
 			table = h(SakerAssetsTable, { rows: records, showRoot: true,
 				rootLabel: function (id) {
@@ -7459,29 +10163,56 @@ function SakerWorkbenchPage(props) {
 				},
 				selectedKey: selectedRef && selectedRef.kind === "asset" ? selectionKey : "", onSelect: openAsset });
 		}
+		if (!evidenceQuery.data && !evidenceQuery.error) table = h(SakerInspectorLoading, { label: "读取记录…" });
 		var evidenceToolbar = h(SakerListToolbar, { text: evidenceList.text,
 			onText: function (value) { resetList("evidence." + evidenceTab, { text: value }); },
-			placeholder: evidenceTab === "findings" ? "搜索发现标题、摘要、目标或任务 ID" :
+			placeholder: evidenceTab === "findings" ? "搜索发现或地址" :
 				evidenceTab === "traffic" ? "搜索 HTTP 请求、ID、账号或状态" : "搜索资产、请求、文件或检查项",
 			filters: evidenceTab === "findings" ? h("span", { className: "saker-wb-row" },
+				renderScopePicker("", true),
 				h("select", { value: evidenceList.verification, "aria-label": "按验证状态筛选发现",
 					onChange: function (event) { resetList("evidence.findings", { verification: event.target.value }); } },
-					h("option", { value: "" }, "全部验证状态"), h("option", { value: "verified" }, "已验证"),
+					h("option", { value: "" }, "全部发现状态"), h("option", { value: "verified" }, "已验证"),
 					h("option", { value: "candidate" }, "待确认"), h("option", { value: "needs-recheck" }, "待复核"),
 					h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
 				h("select", { value: evidenceList.severity, "aria-label": "按严重度筛选发现",
 					onChange: function (event) { resetList("evidence.findings", { severity: event.target.value }); } },
 					h("option", { value: "" }, "全部严重度"), h("option", { value: "critical" }, "严重"),
-					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危")))
-				: evidenceTab === "traffic" ? h("select", { value: evidenceList.status, "aria-label": "按 HTTP 状态筛选流量",
-					onChange: function (event) { resetList("evidence.traffic", { status: event.target.value }); } },
-					h("option", { value: "" }, "全部状态码"), ["200", "201", "204", "301", "302", "400", "401", "403", "404", "500"].map(function (code) {
-						return h("option", { key: code, value: code }, code);
-					})) : null,
-			dirty: !!(evidenceList.text || evidenceList.verification || evidenceList.severity || evidenceList.status),
-			onClear: function () { resetList("evidence." + evidenceTab, { text: "", verification: "", severity: "", status: "" }); },
-			loadedLabel: evidenceQuery.loading ? "读取中…" : "当前 " + records.length + " 条" +
-				(evidenceQuery.meta && evidenceQuery.meta.page ? " · 共 " + evidenceQuery.meta.page.total + " 条" : "") });
+					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危")),
+				h("select", { value: evidenceList.sortBy, "aria-label": "按等级或更新时间排序发现",
+					onChange: function (event) { resetList("evidence.findings", { sortBy: event.target.value }); } },
+					h("option", { value: "updatedAt" }, "最近更新"), h("option", { value: "severity" }, "按等级")))
+				: evidenceTab === "traffic" ? h("span", { className: "saker-wb-row" },
+					h("select", { value: evidenceList.status, "aria-label": "按 HTTP 状态筛选流量",
+						onChange: function (event) { resetList("evidence.traffic", { status: event.target.value }); } },
+						h("option", { value: "" }, "全部状态码"), ["200", "201", "204", "301", "302", "400", "401", "403", "404", "500"].map(function (code) {
+							return h("option", { key: code, value: code }, code);
+						}), h("option", { value: "no-response" }, "无响应"), h("option", { value: "unrecorded" }, "未记录")),
+					h("select", { value: evidenceList.receiptCheck, "aria-label": "按回执校验筛选流量",
+						onChange: function (event) { resetList("evidence.traffic", { receiptCheck: event.target.value }); } },
+						h("option", { value: "" }, "全部回执校验"),
+						h("option", { value: "passed" }, "校验通过"),
+						h("option", { value: "unchecked" }, "未校验"),
+						h("option", { value: "missing" }, "缺原文"),
+						h("option", { value: "failed" }, "校验失败")))
+				: evidenceTab === "assets" ? h("span", { className: "saker-wb-row" },
+					h("select", { value: evidenceList.kind, "aria-label": "按资产类型筛选",
+						onChange: function (event) { resetList("evidence.assets", { kind: event.target.value }); } },
+						h("option", { value: "" }, "全部类型"), h("option", { value: "asset" }, "资产"),
+						h("option", { value: "request" }, "请求"), h("option", { value: "material" }, "文件"),
+						h("option", { value: "check" }, "检查")),
+					h("button", { type: "button", className: "saker-wb-btn",
+						"data-saker-row": "assetmap:evidence",
+						onClick: function () {
+							var owner = selectedRef && selectedRef.kind === "asset" ? (selectedRef.rootId || rootId) : rootId;
+							var round = selectedRef && selectedRef.kind === "asset" ? (selectedRef.roundId || selectedRoundId) : selectedRoundId;
+							openAssetMap(owner, round, findRoundRow(owner, round), "assetmap:evidence");
+						} }, "打开资产图")) : null,
+			dirty: !!(evidenceList.text || evidenceList.verification || evidenceList.severity || evidenceList.status || evidenceList.receiptCheck || evidenceList.kind || evidenceList.sortBy !== "updatedAt"),
+			onClear: function () { resetList("evidence." + evidenceTab, { text: "", verification: "", severity: "", status: "", receiptCheck: "", kind: "", sortBy: "updatedAt" }); },
+			loadedLabel: !evidenceQuery.data && !evidenceQuery.error ? "读取中…" : "当前 " + evidenceCountText + " 条" +
+				(evidenceQuery.meta && evidenceQuery.meta.page ? " · 共 " + evidenceQuery.meta.page.total + " 条" : ""),
+			pagination: renderPager("evidence." + evidenceTab, evidenceQuery, evidenceList.stack.length > 0, true, true) });
 		var list = h("div", null,
 			h("div", { className: "saker-wb-tabbar", role: "tablist", "aria-label": "发现与证据分类" },
 				SAKER_EVIDENCE_TABS_V2.map(function (tab) {
@@ -7489,55 +10220,312 @@ function SakerWorkbenchPage(props) {
 						className: "saker-wb-tab" + (evidenceTab === tab.id ? " active" : ""),
 						onClick: function () { setEvidenceTab(tab.id); setSelectedStack([]); } }, tab.label);
 				})),
-			evidenceToolbar,
-			h("div", { className: "saker-wb-row saker-wb-scopebar" }, renderScopePicker()),
-			h(SakerQueryError, { state: evidenceQuery, label: "发现与证据", scope: rootId ? (rootRows.find(function (row) { return row.rootId === rootId; })?.title || rootId) : "全部测试任务", onRetry: refresh }),
-			table,
-			renderPager("evidence." + evidenceTab, evidenceQuery, evidenceList.stack.length > 0),
-			h("div", { className: "saker-wb-mocknote" }, "记录与原件均为只读；选中后会立即打开详情，不会重新执行请求。"));
-		pageContent = h("div", { className: "saker-wb-page" },
-			h(SakerPageIntro, { eyebrow: "Saker / 发现与证据", title: "发现与证据",
-				subtitle: "范围：" + currentScopeLabel() + " · 当前 " + records.length + " 条" +
-					(evidenceQuery.meta && evidenceQuery.meta.page ? " / 共 " + evidenceQuery.meta.page.total + " 条" : "") +
-					"；关闭详情会回到原来的列表位置。" }),
+			evidenceTaskLevel && evidenceTab === "findings" ? h("div", { className: "saker-wb-notice warn" },
+				h("span", null, "任务级发现：包含未归属当前轮的记录。"),
+				h("button", { type: "button", className: "saker-wb-btn", onClick: function () {
+					setEvidenceTaskLevel(false);
+					resetList("evidence.findings");
+				} }, "只看当前轮")) : null,
+			h("section", { className: "saker-wb-band saker-wb-listing" },
+				evidenceToolbar,
+				h(SakerQueryError, { state: evidenceQuery, label: "发现与证据", scope: rootId ? (rootRows.find(function (row) { return row.rootId === rootId; })?.title || rootId) : "全部测试任务", onRetry: refresh }),
+				table,
+				renderPager("evidence." + evidenceTab, evidenceQuery, evidenceList.stack.length > 0),
+				h("div", { className: "saker-wb-mocknote" }, "记录与原件均为只读；打开详情或原件不会重新执行请求。")));
+		pageContent = h("div", { className: "saker-wb-page", "data-saker-evidence-root": rootId || "",
+			"data-saker-evidence-filter": JSON.stringify(evidenceFilter) },
+			h(SakerPageIntro, { title: "发现", subtitle: null,
+				actions: rootId ? null : h(SakerScopeSwitch, { value: roundScope, onChange: changeRoundScope }) }),
 			renderWorkgrid(list, inspector, "左侧列表与右侧详情使用同一范围、同一筛选。"));
+	} else if (page === "assetmap") {
+		var mapData = assetMapQuery.data || {};
+		var mapRows = mapData.assets || [];
+		var mapSelected = mapData.selected;
+		var baseGraph = mapData.graph || { nodes: [], edges: [] };
+		var assetNode = (baseGraph.nodes || []).find(function (node) { return node.kind === "asset"; }) || null;
+		var endpointNodes = (baseGraph.nodes || []).filter(function (node) { return node.kind === "endpoint"; });
+		var mapSourceRef = assetNode && (assetNode.sourceRefs || [])[0] || {};
+		var mapSourceOwner = mapSourceRef.rootId || rootId;
+		var mapProtocol = "HTTPS", mapPort = "443";
+		try {
+			var mapUrl = new URL(mapSelected && mapSelected.origin || "");
+			mapProtocol = String(mapUrl.protocol || "https:").replace(":", "").toUpperCase();
+			mapPort = mapUrl.port || (mapProtocol === "HTTP" ? "80" : "443");
+		} catch (_mapUrlError) {}
+		var mapGraph = baseGraph;
+		if (mapSelected && assetNode) {
+			var projectNode = { id: mapSelected.id + ":project", kind: "project",
+				title: mapSelected.projectKey || "未归属", subtitle: mapSelected.environmentId || "未记录",
+				state: "recorded", sourceRefs: [] };
+			var serviceNode = { id: mapSelected.id + ":service", kind: "service",
+				title: mapProtocol + ":" + mapPort, subtitle: mapSelected.host, state: "recorded", sourceRefs: [] };
+			mapGraph = { nodes: [projectNode, assetNode, serviceNode].concat(endpointNodes),
+				edges: [{ from: projectNode.id, to: assetNode.id, kind: "contains" },
+					{ from: assetNode.id, to: serviceNode.id, kind: "exposes" }].concat(
+					endpointNodes.map(function (node) { return { from: serviceNode.id, to: node.id, kind: "recorded-endpoint" }; })) };
+		}
+		var endpointTable = h("div", { className: "saker-wb-table-wrap saker-asset-endpointwrap" },
+			h("table", { className: "saker-wb-table saker-asset-endpointtable" },
+				h("thead", null, h("tr", null, ["接口", "HTTP", "来源"].map(function (label) { return h("th", { key: label }, label); }))),
+				h("tbody", null, endpointNodes.length ? endpointNodes.map(function (node, index) {
+					return h("tr", { key: node.id || index, "data-saker-row": "asset-endpoint:" + (node.id || index) },
+						h("td", null, h("button", { type: "button", className: "saker-asset-recordlink",
+							onClick: function () { openExplorationNode(node); } }, node.title || node.id)),
+						h("td", null, h("span", { className: "saker-wb-sub" }, node.state || "已记录")),
+						h("td", null, h("span", { className: "saker-wb-sub" }, (node.sourceCount || 0) + " 条来源")));
+				}) : h("tr", null, h("td", { colSpan: 3, className: "saker-wb-empty" }, "该资产没有已记录接口。")))));
+		var assetGraph = h(SakerGraph, { key: mapSelected?.id || "asset-graph", graph: mapGraph, hideInlineDetail: true, assetView: true,
+			onSelect: function (node) {
+				var source = (node.sourceRefs || [])[0] || {};
+				pushRef({ kind: "graph", id: node.id, rootId: source.rootId || rootId, roundId: source.roundId || selectedRoundId,
+					node: node, summary: node.title || node.id });
+			}, onOpenNode: openExplorationNode });
+		var assetBody = !mapSelected
+			? (assetMapQuery.error ? null : !assetMapQuery.data
+				? h(SakerInspectorLoading, { label: "读取资产关系…" })
+				: h("div", { className: "saker-wb-empty" }, assetMapList.text ? "没有匹配的资产。" : "该范围没有已记录的资产或接口。"))
+			: assetMapTab === "list" ? endpointTable : assetGraph;
+		function assetScopeLabel(row) {
+			return [row.projectKey, row.environmentId].filter(Boolean).join(" / ")
+				|| (row.startedAt ? "轮次 " + wbTime(row.startedAt) : "未归属");
+		}
+		function selectAsset(id) {
+			setAssetMapKey(id);
+			setSelectedStack([]);
+		}
+		var sourcePage = assetMapOriginRef.current?.page;
+		var sourceLabel = ({ evidence: "返回证据", task: "返回任务", target: "返回目标", tasks: "返回轮次",
+			methods: "返回方法", resources: "返回配置与资料" })[sourcePage] || "返回目标";
+		var canReturnToSource = !!sourcePage;
+		var mapActions = selectedRef ? null : h("div", { className: "saker-wb-row" },
+			rootId ? h("button", { type: "button", className: "saker-wb-btn", onClick: function () {
+				setRootId(""); setSelectedRoundId(""); setAssetMapKey(""); setSelectedStack([]);
+				resetList("assetmap");
+			} }, "全部资产") : null,
+			canReturnToSource ? h("button", { type: "button", className: "saker-wb-btn subtle", onClick: backFromAssetMap }, sourceLabel) : null);
+		var mapList = h("div", { className: "saker-asset-browser", "data-saker-asset-map": true },
+			h("aside", { className: "saker-asset-directory", "aria-label": "资产目录" },
+				h(SakerListToolbar, { text: assetMapList.text,
+					onText: function (value) { setAssetMapKey(""); resetList("assetmap", { text: value }); },
+					placeholder: "搜索资产或接口",
+					dirty: !!assetMapList.text, onClear: function () { setAssetMapKey(""); resetList("assetmap", { text: "" }); } }),
+				h("div", { className: "saker-asset-directory-head" }, h("strong", null, "已记录资产"),
+					assetMapQuery.meta?.page ? h("span", { className: "saker-wb-sub" }, assetMapQuery.meta.page.total) : null),
+				mapRows.length ? h("select", { className: "saker-asset-select", "aria-label": "选择资产",
+					value: mapSelected?.id || "", onChange: function (event) { selectAsset(event.target.value); } },
+					mapRows.map(function (row) {
+						return h("option", { key: row.id, value: row.id }, row.host + " · " + assetScopeLabel(row));
+					})) : null,
+				mapRows.map(function (row) {
+					var scopeLabel = assetScopeLabel(row);
+					return h("button", { type: "button", key: row.id, className: "saker-asset-entry",
+						"aria-pressed": mapSelected?.id === row.id, "data-saker-row": row.id,
+						onClick: function () { selectAsset(row.id); } },
+						h("strong", { title: row.origin }, row.host),
+						h("span", { className: "saker-wb-sub", title: scopeLabel }, scopeLabel),
+						h("small", null, row.endpoints + " 个接口 · " + row.receipts + " 条回执"));
+				}),
+				renderPager("assetmap", Object.assign({}, assetMapQuery, { data: mapRows }), assetMapList.stack.length > 0, true)),
+			h("section", { className: "saker-asset-canvas" },
+				h(SakerQueryError, { state: assetMapQuery, label: "资产图", scope: "已保存记录", onRetry: refresh }),
+				(assetMapQuery.meta?.notices || []).length ? h("div", { className: "saker-wb-callout" },
+					assetMapQuery.meta.notices.join(" ")) : null,
+				mapSelected ? h("div", { className: "saker-asset-heading" },
+					h("div", null, h("h2", null, mapSelected.host),
+						h("p", { className: "saker-wb-sub" }, [mapSelected.projectKey, mapSelected.environmentId,
+							wbScopeStateLabel(mapSelected.scopeState)].filter(Boolean).join(" · "))),
+					h("div", { className: "saker-asset-heading-actions" },
+						h("span", { className: "saker-wb-sub" }, mapSelected.endpoints + " 个接口"),
+						mapSourceOwner ? h("button", { type: "button", className: "saker-asset-source-link",
+							onClick: function () { openRoot(mapSourceOwner); } }, "来源任务 ↗") : null)) : null,
+				mapSelected ? h("div", { className: "saker-wb-tabbar saker-asset-tabs", role: "tablist", "aria-label": "资产视图" },
+					[["graph", "关系图"], ["list", "接口"]].map(function (item) {
+						return h("button", { key: item[0], type: "button", role: "tab",
+							"aria-selected": assetMapTab === item[0] ? "true" : "false",
+							className: "saker-wb-tab" + (assetMapTab === item[0] ? " active" : ""),
+							onClick: function () { setAssetMapTab(item[0]); } }, item[1]);
+					})) : null,
+				assetBody));
+		pageContent = h("div", { className: "saker-wb-page saker-asset-page" },
+			h(SakerPageIntro, { title: "资产", subtitle: rootId && assetMapRound ? wbRootTitle(assetMapRound) : "查看已记录的主机、服务与接口关系。",
+				actions: mapActions }),
+			renderWorkgrid(h("section", { className: "saker-wb-band saker-asset-band" }, mapList), inspector));
 	} else if (page === "resources") {
 		var resourceBody = null;
-		if (resourceTab === "modules") resourceBody = h(SakerModulesPage, { rootId: rootId, tick: tick, run: run });
-		else if (resourceTab === "roles") resourceBody = h(SakerRolesPage, { rows: rolesQuery.data || [], run: run, rootId: rootId, tick: tick });
-		else if (resourceTab === "knowledge") resourceBody = h(SakerKnowledgePage, { rootId: rootId, tick: tick });
-		else resourceBody = h("div", null,
-			h(SakerListToolbar, { text: resourceList.text, onText: function (value) { resetList("resources.capabilities", { text: value }); },
-				placeholder: "搜索工具名、用途或来源", dirty: !!resourceList.text,
-				onClear: function () { resetList("resources.capabilities", { text: "" }); },
-				loadedLabel: capabilitiesQuery.loading ? "读取中…" : "当前 " + (capabilitiesQuery.data || []).length + " 条" }),
-			h(SakerQueryError, { state: capabilitiesQuery, label: "工具清单", scope: rootId || "未选择任务", onRetry: refresh }),
-			!rootId ? h("div", { className: "saker-wb-empty" }, "先选择一个测试任务，才能读取该会话实际可用的工具。") : null,
-			rootId ? h(SakerCapabilitiesTable, { rows: capabilitiesQuery.data || [] }) : null);
-		pageContent = h("div", { className: "saker-wb-page" },
-			h(SakerPageIntro, { eyebrow: "Saker / 配置与资料", title: "配置与资料",
-				subtitle: "范围：" + (rootId ? currentScopeLabel() : "个人与内置") + "；测试模块、协作角色、知识库和工具清单使用现有定义与权限。",
-				actions: renderScopePicker() }),
-			h("div", { className: "saker-wb-tabbar", role: "tablist", "aria-label": "配置与资料分区" },
+		if (resourceTab === "data") resourceBody = h(SakerDataManagement, { ctx: ctx, tick: tick, projectKey: manageProject,
+			onChanged: refresh });
+		else if (resourceTab === "diagnostics") {
+			var diagnostics = diagnosticsQuery.data || {};
+			var plugin = diagnostics.plugin || {};
+			var install = diagnostics.desktopInstall || null;
+			resourceBody = h("div", { className: "saker-wb-with-gap" },
+				h("div", { className: "saker-diag-metrics" },
+					[["dsh Desktop", diagnostics.hostVersion || "未记录"],
+						["待处理命令", String(diagnostics.pendingCommands || 0)],
+						["结果插件", plugin.version || "未知"]].map(function (item) {
+						return h("div", { key: item[0], className: "saker-diag-metric" },
+							h("span", null, item[0]), h("strong", null, item[1]));
+					})),
+				h("section", { className: "saker-wb-band" },
+					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "版本信息"),
+						diagnosticsQuery.loading ? h("small", null, "读取中…") : null),
+					h("div", { className: "saker-wb-cardbody" },
+						h(SakerQueryError, { state: diagnosticsQuery, label: "诊断", scope: "当前 Host", onRetry: refresh }),
+						h("dl", { className: "saker-wb-metadl" },
+							h("dt", null, "结果插件"), h("dd", { className: "saker-wb-longvalue", title: plugin.name || "" }, plugin.version || "未知"),
+							h("dt", null, "Build ID"), h("dd", { className: "saker-wb-longvalue" }, diagnostics.buildId || "未由构建注入"),
+							h("dt", null, "宿主版本"), h("dd", null, diagnostics.hostVersion || "未记录"),
+							h("dt", null, "客户端文件 SHA256"), h("dd", { className: "saker-wb-longvalue" }, diagnostics.clientDigest || "未知"),
+							h("dt", null, "Desktop 包清单"), h("dd", null, install ? (Array.isArray(install) ? install.length + " 个包" : "已读取") : "未找到安装清单"),
+							h("dt", null, "待处理命令"), h("dd", null, String(diagnostics.pendingCommands || 0))),
+						Array.isArray(install) && install.length ? h("details", { className: "saker-wb-advanced" },
+							h("summary", null, "查看安装包名称、路径与 SHA256"),
+							h("div", { className: "saker-wb-linklist" }, install.map(function (item) {
+								return h("div", { key: item.name || item.artifact, className: "saker-wb-linkrow" },
+									h("span", { className: "saker-wb-chip" }, item.version || ""),
+									h("span", { className: "saker-wb-cell-main saker-wb-longvalue" },
+										h("strong", null, item.name || "未命名包"),
+										h("small", null, item.artifact || "路径未记录"),
+										h("small", null, item.sha256 || "SHA256 未记录")));
+							}))) : null)),
+				h("section", { className: "saker-wb-band" },
+					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "运行日志"),
+						h("div", { className: "saker-wb-row" }, h("small", null, currentScopeLabel()), renderScopePicker("", true))),
+					h("div", { className: "saker-wb-cardbody" },
+						!rootId ? h("div", { className: "saker-wb-empty" }, "选择目标轮次后读取该轮的执行与错误记录。") :
+							h("div", null,
+								h(SakerListToolbar, { text: logsList.text, onText: function (value) { resetList("logs", { text: value }); },
+									placeholder: "搜索事件类型或内容", dirty: !!logsList.text,
+									onClear: function () { resetList("logs", { text: "" }); },
+									loadedLabel: logsQuery.loading ? "读取中…" : "当前 " + (logsQuery.data || []).length + " 条" }),
+								h(SakerQueryError, { state: logsQuery, label: "诊断记录", scope: rootId, onRetry: refresh }),
+								logsQuery.loading && !logsQuery.data ? h(SakerInspectorLoading, { label: "读取执行日志…" }) :
+									h(SakerLogsList, { rows: logsQuery.data || [], rootSelected: true })))));
+		} else if (resourceTab === "http") {
+			resourceBody = h("section", { className: "saker-wb-band saker-wb-listing" },
+				h(SakerListToolbar, { text: resourceHttpList.text,
+					onText: function (value) { resetList("resources.http", { text: value }); },
+					placeholder: "搜索请求、状态、账号或来源",
+					filters: h("span", { className: "saker-wb-row" },
+						h("select", { value: resourceHttpList.status, "aria-label": "按 HTTP 状态筛选",
+							onChange: function (event) { resetList("resources.http", { status: event.target.value }); } },
+							h("option", { value: "" }, "全部状态码"),
+							["200", "201", "204", "301", "302", "400", "401", "403", "404", "500"].map(function (code) {
+								return h("option", { key: code, value: code }, code);
+							}), h("option", { value: "no-response" }, "无响应"), h("option", { value: "unrecorded" }, "未记录")),
+						h("select", { value: resourceHttpList.receiptCheck, "aria-label": "按回执校验筛选",
+							onChange: function (event) { resetList("resources.http", { receiptCheck: event.target.value }); } },
+							h("option", { value: "" }, "全部回执校验"),
+							h("option", { value: "passed" }, "校验通过"),
+							h("option", { value: "unchecked" }, "未校验"),
+							h("option", { value: "missing" }, "缺原文"),
+							h("option", { value: "failed" }, "校验失败"))),
+					dirty: !!(resourceHttpList.text || resourceHttpList.status || resourceHttpList.receiptCheck),
+					onClear: function () { resetList("resources.http", { text: "", status: "", receiptCheck: "" }); },
+					loadedLabel: resourceHttpQuery.loading ? "读取中…" : wbRoundScopeLabel(roundScope) + " · 当前 " + (resourceHttpQuery.data || []).length + " 条" +
+						(resourceHttpQuery.meta && resourceHttpQuery.meta.page ? " · 共 " + resourceHttpQuery.meta.page.total + " 条" : ""),
+					pagination: renderPager("resources.http", resourceHttpQuery, resourceHttpList.stack.length > 0, true, true) }),
+				h(SakerQueryError, { state: resourceHttpQuery, label: "HTTP 记录",
+					scope: rootId ? currentScopeLabel() : wbRoundScopeLabel(roundScope) + " · 全部测试任务", onRetry: refresh }),
+				!resourceHttpQuery.data && !resourceHttpQuery.error ? h(SakerInspectorLoading, { label: "读取 HTTP 记录…" }) :
+					h(SakerTrafficTable, { rows: resourceHttpQuery.data || [],
+						filtered: !!(resourceHttpList.text || resourceHttpList.status || resourceHttpList.receiptCheck),
+						onClearFilter: function () { resetList("resources.http", { text: "", status: "", receiptCheck: "" }); },
+						rootLabel: function (id) { return id ? "范围 " + String(id).slice(-8) : "范围未记录"; },
+						onSelect: openTraffic }));
+		} else if (resourceTab === "files") {
+			resourceBody = h("section", { className: "saker-wb-band saker-wb-listing" },
+				h(SakerListToolbar, { text: resourceFilesList.text,
+					onText: function (value) { resetList("resources.files", { text: value }); },
+					placeholder: "搜索文件、路径或来源",
+					dirty: !!resourceFilesList.text,
+					onClear: function () { resetList("resources.files", { text: "" }); },
+					loadedLabel: resourceFilesQuery.loading ? "读取中…" : wbRoundScopeLabel(roundScope) + " · 当前 " + (resourceFilesQuery.data || []).length + " 条" +
+						(resourceFilesQuery.meta && resourceFilesQuery.meta.page ? " · 共 " + resourceFilesQuery.meta.page.total + " 条" : ""),
+					pagination: renderPager("resources.files", resourceFilesQuery, resourceFilesList.stack.length > 0, true, true) }),
+				h(SakerQueryError, { state: resourceFilesQuery, label: "文件",
+					scope: rootId ? currentScopeLabel() : wbRoundScopeLabel(roundScope) + " · 全部测试任务", onRetry: refresh }),
+				!resourceFilesQuery.data && !resourceFilesQuery.error ? h(SakerInspectorLoading, { label: "读取文件清单…" }) :
+					h(SakerAssetsTable, { rows: resourceFilesQuery.data || [], showRoot: true,
+						rootLabel: function (id) { return id ? "范围 " + String(id).slice(-8) : "范围未记录"; },
+						onSelect: openAsset }));
+		} else {
+			resourceBody = h("section", { className: "saker-wb-band" },
+				h("div", { className: "saker-wb-bandhead" }, h("h2", null, "工具清单"), h("small", null, rootId ? currentScopeLabel() : "未选择任务")),
+				h("div", { className: "saker-wb-cardbody" },
+					h(SakerListToolbar, { text: resourceList.text, onText: function (value) { resetList("resources.capabilities", { text: value }); },
+						placeholder: "搜索工具名、用途或来源", dirty: !!resourceList.text,
+						onClear: function () { resetList("resources.capabilities", { text: "" }); },
+						loadedLabel: capabilitiesQuery.loading ? "读取中…" : "当前 " + (capabilitiesQuery.data || []).length + " 条" }),
+					h(SakerQueryError, { state: capabilitiesQuery, label: "工具清单", scope: rootId || "未选择任务", onRetry: refresh }),
+					!rootId ? h("div", { className: "saker-wb-empty" }, "先选择一个目标轮次，才能读取该会话实际可见和未探测的工具。") : null,
+					rootId ? h(SakerCapabilitiesTable, { rows: capabilitiesQuery.data || [] }) : null));
+		}
+		var resourceTitle = ({ knowledge: "知识库", capabilities: "工具清单", http: "HTTP 记录", files: "文件", data: "数据管理",
+			diagnostics: "诊断" })[resourceTab] || "更多";
+		var resourceSubtitle = resourceTab === "diagnostics" ? "实装、版本与运行记录的只读检查。"
+			: resourceTab === "data" ? "按项目、环境和结束日期筛选轮次；归档、恢复或永久清理前先预览影响。"
+			: resourceTab === "capabilities" ? "当前会话实际可见和未探测的工具。"
+			: resourceTab === "http" ? wbRoundScopeLabel(roundScope) + " · 已保存的 HTTP 回执；打开详情不会重放请求。"
+			: resourceTab === "files" ? wbRoundScopeLabel(roundScope) + " · 已登记的本地文件与来源。"
+			: "已保存的本地知识与资料。";
+		var resourceRounds = taskRoundsQuery.data || [];
+		var resourceRoundSelect = rootId && resourceRounds.length ? h("label", { className: "saker-wb-round-switch" },
+			h("span", null, "轮次"),
+			h("select", { value: resourceRoundId, "aria-label": "选择资源页轮次",
+				onChange: function (event) {
+					var value = event.target.value;
+					var row = resourceRounds.find(function (item) { return String(item.roundId || "") === String(value); });
+					setOpenedRoot(row || null);
+					setSelectedRoundId(row && row.archived ? row.roundId : "");
+					setSelectedStack([]);
+					setDetailTab("summary");
+					resetList("resources.http"); resetList("resources.files"); resetList("logs");
+				} },
+				resourceRounds.map(function (round) {
+					return h("option", { key: round.roundId || round.rootId, value: round.roundId || round.rootId },
+						(round.archived ? "历史 · " : "当前 · ") + wbTime(round.startedAt || round.updatedAt) +
+						" · " + (round.environmentId || "环境未记录"));
+				}))) : null;
+		var resourceScopeSwitch = (resourceTab === "http" || resourceTab === "files") && !rootId
+			? h(SakerScopeSwitch, { value: roundScope, onChange: changeRoundScope }) : null;
+		pageContent = h("div", { className: "saker-wb-page",
+			"data-saker-http-scope": resourceTab === "http" ? roundScope : undefined,
+			"data-saker-file-scope": resourceTab === "files" ? roundScope : undefined },
+			h(SakerPageIntro, { title: resourceTitle, subtitle: resourceSubtitle,
+				actions: h("div", { className: "saker-wb-row" }, resourceScopeSwitch, renderScopePicker("", true), resourceRoundSelect) }),
+			h("div", { className: "saker-wb-tabbar", role: "tablist", "aria-label": "更多分区" },
 				SAKER_RESOURCE_TABS_V2.map(function (tab) {
 					return h("button", { key: tab.id, type: "button", role: "tab", "aria-selected": resourceTab === tab.id ? "true" : "false",
 						className: "saker-wb-tab" + (resourceTab === tab.id ? " active" : ""),
-						onClick: function () { setResourceTab(tab.id); resetList("resources." + tab.id); } }, tab.label);
+						onClick: function () { setResourceTab(tab.id); resetList("resources." + tab.id); setSelectedStack([]); } }, tab.label);
 				})),
-			resourceBody);
+			selectedRef
+				? renderWorkgrid(h("div", { className: "saker-wb-with-gap" }, resourceBody), inspector, "资源详情在右侧打开，不会重放请求。")
+				: h("div", { className: "saker-wb-with-gap" }, resourceBody));
 	} else if (page === "attention") {
 		pageContent = h("div", { className: "saker-wb-page" },
 			h(SakerPageIntro, { eyebrow: "Saker / 待办事项", title: "待办事项", subtitle: "只列仍需你决定或补齐的事项；普通回合结束和已完成任务不会出现在这里。" }),
 			h("section", { className: "saker-wb-band" },
-				h(SakerListToolbar, { text: attentionList.text, onText: function (value) { resetList("attention", { text: value }); },
-					placeholder: "搜索待办原因或测试任务", dirty: !!attentionList.text,
-					onClear: function () { resetList("attention", { text: "" }); },
-					loadedLabel: attentionQuery.loading ? "读取中…" : "当前 " + (attentionQuery.data || []).length + " 条" +
-						(attentionQuery.meta && attentionQuery.meta.page ? " · 共 " + attentionQuery.meta.page.total + " 条" : "") }),
-				h(SakerQueryError, { state: attentionQuery, label: "待办事项", scope: "全部测试任务", onRetry: refresh }),
-				attentionQuery.loading && !attentionQuery.data ? h(SakerInspectorLoading, { label: "读取待办事项…" }) :
-					h(SakerAttentionList, { rows: attentionQuery.data || [], onOpen: openRoot }),
-				renderPager("attention", attentionQuery, attentionList.stack.length > 0)));
+				h("div", { className: "saker-wb-cardbody" },
+					h(SakerListToolbar, { text: attentionList.text, onText: function (value) { resetList("attention", { text: value }); },
+						placeholder: "搜索待办原因或测试任务",
+						filters: h("select", { "aria-label": "按待办类型筛选", value: attentionList.kind,
+							onChange: function (event) { resetList("attention", { kind: event.target.value }); } },
+							h("option", { value: "" }, "全部类型"),
+							["root-blocker", "scope-confirmation", "scope-change", "cleanup", "command"].map(function (kind) {
+								return h("option", { key: kind, value: kind }, wbAttentionKindLabel(kind));
+							})),
+						dirty: !!(attentionList.text || attentionList.kind),
+						onClear: function () { resetList("attention", { text: "", kind: "" }); },
+						loadedLabel: attentionQuery.loading ? "读取中…" : "当前 " + (attentionQuery.data || []).length + " 条" +
+							(attentionQuery.meta && attentionQuery.meta.page ? " · 共 " + attentionQuery.meta.page.total + " 条" : ""),
+						pagination: renderPager("attention", attentionQuery, attentionList.stack.length > 0, true, true) }),
+					h(SakerQueryError, { state: attentionQuery, label: "待办事项", scope: "全部测试任务", onRetry: refresh }),
+					attentionQuery.loading && !attentionQuery.data ? h(SakerInspectorLoading, { label: "读取待办事项…" }) :
+						h(SakerAttentionList, { rows: attentionQuery.data || [], onOpenRow: openAttentionRow,
+							emptyText: attentionList.text || attentionList.kind ? "没有匹配的待办。清除筛选后查看全部。" : "没有待办事项。" }),
+					renderPager("attention", attentionQuery, attentionList.stack.length > 0))));
 	} else if (page === "logs") {
 		pageContent = h("div", { className: "saker-wb-page" },
 			h(SakerPageIntro, { eyebrow: "Saker / 执行日志", title: "执行日志", subtitle: "范围：" + currentScopeLabel() + "；事件摘要使用可读文本，内部码与原文留在高级区。", actions: renderScopePicker() }),
@@ -7553,35 +10541,104 @@ function SakerWorkbenchPage(props) {
 		if (!rootId) {
 			pageContent = h("div", { className: "saker-wb-page" }, h("div", { className: "saker-wb-empty" }, "从任务列表选择一个任务。"));
 		} else {
-			var currentTask = taskDetail.data ? task : {};
-			var currentRoot = currentTask.root || {};
+			var pendingRoot = openedRoot && String(openedRoot.rootId || "") === String(rootId || "") ? openedRoot : null;
+			var historical = !!(taskDetail.data && taskDetail.data.historical);
+			var currentTask = historical ? taskDetail.data : (taskDetail.data ? task : {});
+			var currentRoot = historical ? (taskDetail.data.root || pendingRoot || {}) : (currentTask.root || pendingRoot || {});
+			var taskLoading = !taskDetail.data && !!taskDetail.loading;
 			var counts = currentTask.overview?.counts || {};
 			var taskFindings = taskFindingsQuery.data || [];
 			var taskFindingsTotal = taskFindingsQuery.meta && taskFindingsQuery.meta.page ? taskFindingsQuery.meta.page.total : taskFindings.length;
 	var taskBackLabel = taskOriginRef.current?.page === "evidence" ? "返回发现与证据"
-		: taskOriginRef.current?.page === "dashboard" ? "返回概览" : "返回测试任务";
-			var taskHead = h("header", { className: "saker-wb-task-head" },
+		: taskOriginRef.current?.page === "assetmap" ? "返回资产图"
+			: taskOriginRef.current?.page === "dashboard" ? ({
+				overview: "返回概览", projects: "返回项目与目标", rounds: "返回轮次", attention: "返回待办",
+			}[taskOriginRef.current?.homeTab] || "返回概览")
+				: taskOriginRef.current?.page === "target" ? "返回目标" : "返回测试任务";
+			var taskHead = h("header", { className: "saker-wb-task-head" + (taskLoading ? " is-loading" : ""), "aria-busy": taskLoading ? "true" : "false" },
 				h("div", { className: "saker-wb-task-headmain" },
 					h("div", { className: "saker-wb-row" },
 						h("button", { type: "button", className: "saker-wb-btn", onClick: backFromTask }, taskBackLabel),
-						h("span", { className: "saker-wb-chip " + wbBusinessTone(currentRoot.businessState) }, wbBusinessLabel(currentRoot.businessState)),
+						historical
+							? h("span", { className: "saker-wb-chip warn" }, "历史轮次 · 只读快照")
+							: h("span", { className: "saker-wb-chip " + wbBusinessTone(currentRoot.businessState) }, wbBusinessLabel(currentRoot.businessState)),
 						h("span", { className: "saker-wb-sub" }, "更新 " + wbTime(currentRoot.updatedAt) +
 							" · " + wbDurationText(currentRoot.duration?.elapsedMs) +
 							" · 第 " + (currentRoot.generation || 1) + " 代")),
-					h("h1", { className: "saker-wb-task-title" }, wbRootTitle(currentRoot)),
+					h("h1", { className: "saker-wb-task-title", title: wbRootTitle(currentRoot) || "" }, wbRootTitle(currentRoot) || (taskLoading ? "读取任务…" : "未命名任务")),
 					h("p", { className: "saker-wb-page-sub" }, [currentRoot.targetSummary, currentRoot.taskKind, "会话 " + String(rootId).slice(-8)]
-						.filter(Boolean).join(" · "))),
+						.filter(Boolean).join(" · ")),
+					(taskRoundsQuery.data || []).length ? h("label", { className: "saker-wb-round-switch" },
+						h("span", null, "轮次"),
+						h("select", { value: selectedRoundId || currentRoot.roundId || "",
+							"aria-label": "切换任务轮次", "data-saker-round-switch": "1",
+							onChange: function (event) { switchTaskRound(event.target.value); } },
+							(taskRoundsQuery.data || []).map(function (round) {
+								return h("option", { key: round.roundId || round.rootId, value: round.roundId || round.rootId },
+									(round.archived ? "历史 · " : "当前 · ") + wbTime(round.startedAt || round.updatedAt));
+							}))) : null),
 				h("div", { className: "saker-wb-task-actions" },
-					h("button", { type: "button", className: "saker-wb-btn", onClick: openConversation }, "打开会话"),
-			h("button", { type: "button", className: "saker-wb-btn primary", "data-saker-action": "export", onClick: openHandoff }, "导出报告"),
-					currentRoot.canActions?.pause ? h("button", { type: "button", className: "saker-wb-btn", disabled: !!busy,
+					h("button", { type: "button", className: "saker-wb-btn", onClick: openConversation }, "回原会话"),
+					h("button", { type: "button", className: "saker-wb-btn", onClick: function () {
+						setScopeEdit({ roundId: currentRoot.roundId || selectedRoundId || "",
+							projectKey: currentRoot.projectKey || "", targetId: currentRoot.targetId || currentRoot.targetKey || "",
+							target: currentRoot.targetSummary || currentRoot.targetLabel || "",
+							environmentId: currentRoot.environmentId || "", label: currentRoot.targetLabel || currentRoot.targetSummary || "" });
+					} }, "归属与名称"),
+					historical ? null : h("button", { type: "button", className: "saker-wb-btn", "data-saker-action": "copy-next-draft", onClick: copyNextRoundDraft }, "复制下轮草稿"),
+					h("button", { type: "button", className: "saker-wb-btn primary", "data-saker-action": "export", onClick: openHandoff }, "导出报告"),
+					!historical && currentRoot.canActions?.pause ? h("button", { type: "button", className: "saker-wb-btn", disabled: !!busy,
 						onClick: function () { run("root.pause", { reason: "工作台暂停" }); } }, "暂停") : null,
-					currentRoot.canActions?.resume ? h("button", { type: "button", className: "saker-wb-btn", disabled: !!busy,
+					!historical && currentRoot.canActions?.resume ? h("button", { type: "button", className: "saker-wb-btn", disabled: !!busy,
 						onClick: function () { run("root.resume", { reason: "工作台恢复" }); } }, "继续") : null,
-					currentRoot.canActions?.stop ? h("button", { type: "button", className: "saker-wb-btn danger", disabled: !!busy,
+					!historical && currentRoot.canActions?.stop ? h("button", { type: "button", className: "saker-wb-btn danger", disabled: !!busy,
 						onClick: function () { setConfirmStop(true); } }, "停止本轮") : null));
+			var scopeEditor = scopeEdit ? h("section", { className: "saker-wb-band", "data-saker-round-scope-editor": "1" },
+				h("div", { className: "saker-wb-bandhead" }, h("h2", null, "轮次归属与显示名"),
+					h("small", null, (scopeEdit.roundId || currentRoot.roundId || selectedRoundId || "当前轮") + " · 只改目录记录")),
+				h("div", { className: "saker-wb-fields" },
+					h("label", { className: "saker-field" }, h("span", null, "项目"),
+						h("input", { value: scopeEdit.projectKey || "", "aria-label": "轮次项目",
+							onChange: function (event) { setScopeEdit(Object.assign({}, scopeEdit, { projectKey: event.target.value })); } })),
+					h("label", { className: "saker-field" }, h("span", null, "环境"),
+						h("input", { value: scopeEdit.environmentId || "", "aria-label": "轮次环境",
+							onChange: function (event) { setScopeEdit(Object.assign({}, scopeEdit, { environmentId: event.target.value })); } })),
+					h("label", { className: "saker-field" }, h("span", null, "目标标识"),
+						h("input", { value: scopeEdit.targetId || "", "aria-label": "轮次目标标识",
+							onChange: function (event) { setScopeEdit(Object.assign({}, scopeEdit, { targetId: event.target.value })); } })),
+					h("label", { className: "saker-field" }, h("span", null, "显示名 / 网址"),
+						h("input", { value: scopeEdit.label || "", "aria-label": "轮次显示名",
+							onChange: function (event) { setScopeEdit(Object.assign({}, scopeEdit, { label: event.target.value, target: event.target.value })); } }))),
+				h("div", { className: "saker-wb-actions" },
+					h("button", { type: "button", className: "saker-wb-btn primary", disabled: !!busy,
+						onClick: function () { run("directory.round.bind", {
+							roundId: scopeEdit.roundId || currentRoot.roundId || selectedRoundId || "",
+							projectKey: scopeEdit.projectKey, targetId: scopeEdit.targetId,
+							target: scopeEdit.target || scopeEdit.label, targetLabel: scopeEdit.label || scopeEdit.target,
+							environmentId: scopeEdit.environmentId,
+						}, function (result) {
+							var saved = result && result.result ? result.result : result;
+							setScopeEdit(null);
+							if (targetSelection) setTargetSelection({ projectKey: saved.projectKey,
+								targetKey: saved.targetKey, targetId: saved.targetId,
+								environmentId: saved.environmentId || "", targetGroupKey: "",
+								label: saved.label || saved.targetKey });
+							setNotice("轮次归属已保存；原对象、授权范围和原件内容未改动。");
+						}); } }, "保存归属"),
+					h("button", { type: "button", className: "saker-wb-btn", disabled: !!busy,
+						onClick: function () { run("directory.round.rename", {
+							roundId: scopeEdit.roundId || currentRoot.roundId || selectedRoundId || "",
+							label: scopeEdit.label || scopeEdit.target,
+						}, function (result) {
+							var saved = result && result.result ? result.result : result;
+							setScopeEdit(null);
+							if (targetSelection) setTargetSelection(Object.assign({}, targetSelection, { label: saved.label || targetSelection.label }));
+							setNotice("目录显示名已更新；目标标识和历史快照未改动。");
+						}); } }, "只改显示名"),
+					h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setScopeEdit(null); } }, "取消")),
+				h("p", { className: "saker-wb-sub" }, "补归属只新增轮次目录关联；改显示名只改目录文本，不会改写发现、材料、请求或报告快照。")) : null;
 			var body = null;
-		if (taskDetail.loading && !taskDetail.data) body = h("div", { className: "saker-wb-empty" }, "读取测试任务概览…");
+		if (taskLoading) body = h(SakerInspectorLoading, { label: "读取测试任务概览…" });
 			else if (taskDetail.error && !taskDetail.data) body = h(SakerQueryError, { state: taskDetail, label: "测试任务", scope: rootId, onRetry: refresh });
 			else if (taskTab === "overview") {
 				var gaps = currentTask.overview?.gaps || [];
@@ -7597,25 +10654,30 @@ function SakerWorkbenchPage(props) {
 							reviewData.reasonLabel || (reviewQuery.loading ? "读取中…" : "状态未知")),
 						reviewQuery.loading && reviewQuery.data ? h("span", { className: "saker-wb-sub" }, "正在更新…") : null,
 						h("button", { type: "button", className: "saker-wb-btn", onClick: refresh }, "刷新")),
-					reviewQuery.error && !reviewQuery.data
-						? h(SakerQueryError, { state: reviewQuery, label: "复核摘要", scope: rootId, onRetry: refresh })
-						: (!reviewGroups.length
-							? h("p", { className: "saker-wb-sub" }, reviewData.emptyLabel || "暂无已核对记录")
-							: h("div", { style: { display: "grid", gap: "8px" } }, reviewGroups.map(function (group) {
-								return h("div", { key: group[0].group },
-									h("h3", { style: { margin: "4px 0" } }, group[0].groupLabel),
-									h("div", { className: "saker-wb-linklist" }, group.map(function (item) {
-										return h("div", { key: item.group + ":" + item.kind + ":" + item.id, className: "saker-wb-linkrow" },
-											h("span", { className: "saker-wb-cell-main" },
-												h("span", null, item.title || item.id),
-												h("span", { className: "saker-wb-sub" }, " · " + (item.hint || item.groupLabel))),
-											h("button", { type: "button", className: "saker-wb-btn",
-												onClick: function () { openReviewItem(item); } },
-												item.kind === "command" ? "查看操作记录" : item.kind === "http" ? "查看回执" : (item.evidenceHint || "看依据")));
-									})));
-							}))),
-					reviewData.reasonDetail ? h("p", { className: "saker-wb-sub" }, "状态代码：" + reviewData.reasonDetail) : null,
-					h("p", { className: "saker-wb-sub" }, "只读当前任务记录；打开、刷新或跳转不会调用模型、重放请求或写入复核。"));
+					h("div", { className: "saker-wb-cardbody" },
+						reviewQuery.error && !reviewQuery.data
+							? h(SakerQueryError, { state: reviewQuery, label: "复核摘要", scope: rootId, onRetry: refresh })
+							: (!reviewGroups.length
+								? h("p", { className: "saker-wb-sub" }, reviewData.emptyLabel || "暂无已核对记录")
+								: h("div", { style: { display: "grid", gap: "8px" } }, reviewGroups.map(function (group) {
+									return h("div", { key: group[0].group },
+										h("h3", { style: { margin: "4px 0" } }, group[0].groupLabel),
+										h("div", { className: "saker-wb-linklist" }, group.map(function (item) {
+										return h("div", { key: item.group + ":" + item.kind + ":" + item.id, className: "saker-wb-linkrow saker-review-linkrow" },
+												h("span", { className: "saker-wb-cell-main" },
+													h("span", null, item.title || item.id),
+													h("span", { className: "saker-wb-sub" }, " · " + (item.hint || item.groupLabel))),
+												h("button", { type: "button", className: "saker-wb-btn",
+													onClick: function () { openReviewItem(item); } },
+													item.kind === "command" ? "查看操作记录" : item.kind === "http" ? "查看回执" : (item.evidenceHint || "看依据")));
+										})));
+								}))),
+						reviewData.reasonDetail ? h("p", { className: "saker-wb-sub" }, "状态代码：" + reviewData.reasonDetail) : null,
+						h("p", { className: "saker-wb-sub" }, "只读当前任务记录；打开、刷新或跳转不会调用模型、重放请求或写入复核。")));
+				if (historical) reviewBand = h("section", { className: "saker-wb-band", style: { gridColumn: "1 / -1" }, "data-saker-historical-review": "1" },
+					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "历史轮次复盘"), h("span", { className: "saker-wb-chip warn" }, "只读快照")),
+					h("div", { className: "saker-wb-cardbody" },
+						h("p", { className: "saker-wb-sub" }, "当前页只读取该轮已保存的发现、资产与原件归属；不加载当前轮的复核摘要或运行状态。")));
 				body = h("div", { className: "saker-wb-taskgrid" }, reviewBand,
 					h("section", { className: "saker-wb-band" },
 						h("div", { className: "saker-wb-bandhead" }, h("h2", null, "下一步"), h("span", { className: "saker-wb-chip " + wbBusinessTone(currentRoot.businessState) }, wbBusinessLabel(currentRoot.businessState))),
@@ -7688,6 +10750,11 @@ function SakerWorkbenchPage(props) {
 										+ (usageData.taskAuxiliary.unknownCurations ? " · 未知 " + usageData.taskAuxiliary.unknownCurations + " 条" : "")
 										+ "（不计入本轮合计）")
 									: null,
+								usageData.searchAuxiliary
+									? h("p", { className: "saker-wb-sub" }, "辅助搜索：已记录 " + usageData.searchAuxiliary.events
+										+ " 次请求事件；搜索不按次收费，但会消耗模型 tokens。宿主事件未提供结算关联，已知 tokens 保持未知，"
+										+ "不并入主模型合计或预算。")
+									: null,
 								h("div", { className: "saker-wb-table-wrap" }, h("table", { className: "saker-wb-table" },
 									h("thead", null, h("tr", null, ["时间", "调用 ID", "用途", "模型", "状态", "传输", "已知 tokens"].map(function (label) {
 										return h("th", { key: label }, label);
@@ -7712,6 +10779,26 @@ function SakerWorkbenchPage(props) {
 											onClick: function () { setUsageCursor(usageQuery.meta.page.nextCursor); } }, "下一页") : null)),
 						h("p", { className: "saker-wb-sub" }, "只读已保存账本；未知不显示为 0，现金费用统一未知；打开明细不会新增账本事件。"));
 					body = renderWorkgrid(usagePanel, null, "模型用量按账本归属和轮次查询，不启动模型。");
+				} else if (executionView === "path") {
+					var graph = (exploration.data || [])[0] || { nodes: [], edges: [] };
+					var graphList = h("div", null,
+						h(SakerQueryError, { state: exploration, label: "探索链路", scope: currentRoot.title || rootId, onRetry: refresh }),
+						!exploration.data ? (exploration.error ? null : h(SakerInspectorLoading, { label: "读取探索链路…" }))
+							: h(SakerGraph, { graph: graph, taskGraph: true, hideInlineDetail: true, onSelect: function (node) {
+								pushRef({ kind: "graph", id: node.id, rootId: rootId, node: node, summary: node.title || node.id });
+							} }),
+						(graph.nodes || []).length ? h("details", { className: "saker-wb-band saker-wb-graph-links" },
+							h("summary", null, "节点列表 · " + graph.nodes.length),
+							h("div", { className: "saker-wb-scroll" }, (graph.nodes || []).map(function (node) {
+								return h("button", { key: node.id, type: "button", className: "saker-wb-linkrow",
+									onClick: function () {
+										pushRef({ kind: "graph", id: node.id, rootId: rootId, node: node, summary: node.title || node.id });
+									} },
+									h("span", { className: "saker-wb-chip" }, wbGraphKindLabel(node.kind)),
+									h("span", { className: "saker-wb-cell-main" }, node.title || node.id),
+									h("span", { className: "saker-wb-sub" }, wbNodeStateLabel(node.state)));
+							}))) : null);
+					body = renderWorkgrid(graphList, inspector);
 				} else {
 				var executionTable = h("div", null, execModeBar,
 					h(SakerListToolbar, { text: taskExecutionList.text, onText: function (value) { resetList("task.execution", { text: value }); },
@@ -7722,14 +10809,15 @@ function SakerWorkbenchPage(props) {
 							h("option", { value: "model" }, "模型"), h("option", { value: "attempt" }, "尝试"), h("option", { value: "role" }, "角色")),
 						dirty: !!(taskExecutionList.text || taskExecutionList.kind),
 						onClear: function () { resetList("task.execution", { text: "", kind: "" }); },
-						loadedLabel: taskExecution.loading ? "读取中…" : "当前 " + execRows.length + " 条" }),
+						loadedLabel: taskExecution.loading ? "读取中…" : "当前 " + execRows.length + " 条",
+						pagination: renderPager("task.execution", taskExecution, taskExecutionList.stack.length > 0, true, true) }),
 					h(SakerQueryError, { state: taskExecution, label: "执行记录", scope: "当前测试任务", onRetry: refresh }),
 					h("div", { className: "saker-wb-table-wrap" }, h("table", { className: "saker-wb-table saker-wb-exec-table" },
 						h("thead", null, h("tr", null, ["时间", "类型", "做了什么", "状态", "账号/来源"].map(function (label) {
 							return h("th", { key: label }, label);
 						}))),
 						h("tbody", null, execRows.map(function (row) {
-							var key = row.kind + ":" + rootId + ":" + row.id;
+							var key = executionRowKey(row);
 							return h("tr", { key: row.kind + "/" + row.id, tabIndex: 0, "data-saker-row": key,
 								className: selectionKey === key ? "selected" : "",
 								onClick: function () { openExecutionRow(row); },
@@ -7743,42 +10831,97 @@ function SakerWorkbenchPage(props) {
 					renderPager("task.execution", taskExecution, taskExecutionList.stack.length > 0));
 				body = renderWorkgrid(executionTable, inspector, "执行详情在右侧打开，不会追加到列表末尾。");
 				}
-			} else if (taskTab === "exploration") {
-				var graph = (exploration.data || [])[0] || { nodes: [], edges: [] };
-				var graphList = h("div", null,
-					exploration.error ? h("div", { className: "saker-wb-error" }, exploration.error) : null,
-					h(SakerGraph, { graph: graph, onSelect: function (node) {
-						pushRef({ kind: "graph", id: node.id, rootId: rootId, node: node, summary: node.title || node.id });
-					},
-						onOpenNode: openExplorationNode }),
-					h("section", { className: "saker-wb-band saker-wb-graph-links" },
-						h("div", { className: "saker-wb-bandhead" }, h("h2", null, "测试路径节点"), h("small", null, "列表入口不依赖图缩放")),
-						h("div", { className: "saker-wb-scroll" }, (graph.nodes || []).map(function (node) {
-							return h("button", { key: node.id, type: "button", className: "saker-wb-linkrow",
-								onClick: function () {
-									pushRef({ kind: "graph", id: node.id, rootId: rootId, node: node, summary: node.title || node.id });
-								} },
-								h("span", { className: "saker-wb-chip" }, wbGraphKindLabel(node.kind)),
-								h("span", { className: "saker-wb-cell-main" }, node.title || node.id),
-								h("span", { className: "saker-wb-sub" }, wbNodeStateLabel(node.state)));
-						}))));
-				body = renderWorkgrid(graphList, inspector, "路径图只画真实引用；选中节点后只打开一个详情。");
 			} else if (taskTab === "findings") {
+				var compareRowA = taskFindings.find(function (row) { return String(row.findingId || row.id) === String(compareA); });
+				var compareRowB = taskFindings.find(function (row) { return String(row.findingId || row.id) === String(compareB); });
+				function compareRefs(row) {
+					return (row && Array.isArray(row.evidenceRefs) ? row.evidenceRefs : []).map(function (ref) {
+						return String(ref.kind || "") + ":" + String(ref.id || "") + (ref.revision ? ":" + ref.revision : "");
+					}).sort();
+				}
+				function compareValue(row, field) {
+					return row ? String(row[field] === undefined || row[field] === null || row[field] === "" ? "未记录" : row[field]) : "未选择";
+				}
+				var compareScopeCompatible = !compareRowA || !compareRowB
+					|| ((compareRowA.projectKey || "") === (compareRowB.projectKey || "")
+						&& (compareRowA.environmentId || "") === (compareRowB.environmentId || ""));
+				var compareRefsSame = compareRowA && compareRowB
+					&& JSON.stringify(compareRefs(compareRowA)) === JSON.stringify(compareRefs(compareRowB));
+				var compareOptions = taskFindings.map(function (row) {
+					return h("option", { key: row.findingId || row.id, value: row.findingId || row.id },
+						(row.title || row.findingId || row.id).slice(0, 60));
+				});
+				var comparePanel = compareOpen ? h("section", { className: "saker-wb-band saker-finding-compare", "data-saker-compare": "1" },
+					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "对比两条发现"),
+						h("button", { type: "button", className: "saker-wb-btn", onClick: function () {
+							setCompareOpen(false); setCompareA(""); setCompareB("");
+							setTimeout(function () { var trigger = document.querySelector('[data-saker-action="compare-findings"]'); if (trigger) trigger.focus(); }, 0);
+						} }, "关闭对比")),
+					h("div", { className: "saker-wb-cardbody" },
+						h("div", { className: "saker-compare-pickers" },
+							h("label", null, h("span", null, "记录 A"), h("select", { "aria-label": "选择第一条发现", value: compareA,
+								onChange: function (event) { setCompareA(event.target.value); } }, h("option", { value: "" }, "选择一条发现"), compareOptions)),
+							h("label", null, h("span", null, "记录 B"), h("select", { "aria-label": "选择第二条发现", value: compareB,
+								onChange: function (event) { setCompareB(event.target.value); } }, h("option", { value: "" }, "选择一条发现"), compareOptions))),
+						!compareScopeCompatible ? h("div", { className: "saker-wb-notice warn" }, "两条记录的项目或环境不同；请只对比同一明确归属下的记录。") : null,
+						compareRowA && compareRowB && compareScopeCompatible ? h("div", { className: "saker-compare-grid" },
+							[compareRowA, compareRowB].map(function (row, index) {
+								return h("section", { key: index, className: "saker-compare-card" },
+									h("h3", null, row.title || row.findingId),
+									h("dl", { className: "saker-wb-metadl" },
+										h("dt", null, "等级"), h("dd", null, ({ critical: "严重", high: "高危", medium: "中危", low: "低危" })[row.severity] || row.severity || "未定级"),
+										h("dt", null, "复核"), h("dd", null, wbVerificationLabel(row.verificationState)),
+										h("dt", null, "目标"), h("dd", null, compareValue(row, "target")),
+										h("dt", null, "项目 / 环境"), h("dd", null, [row.projectKey, row.environmentId].filter(Boolean).join(" · ") || "未记录"),
+										h("dt", null, "更新"), h("dd", null, wbTime(row.updatedAt))),
+									h("h4", null, "原件引用"),
+									h("div", { className: "saker-wb-linklist" }, (row.evidenceRefs || []).length ? (row.evidenceRefs || []).map(function (ref) {
+										return h("div", { key: String(ref.kind) + ":" + ref.id, className: "saker-wb-linkrow" },
+											h("span", { className: "saker-wb-chip" }, wbEvidenceRefKindLabel(ref.kind)),
+											h("span", { className: "saker-wb-cell-main" }, String(ref.id) + (ref.revision ? ":" + ref.revision : "")));
+									}) : h("p", { className: "saker-wb-sub" }, "未记录原件引用")),
+									h("div", { className: "saker-wb-actions" },
+										wbFindingRequestRef(row) ? h("button", { type: "button", className: "saker-wb-btn",
+											onClick: function () { pushRef({ kind: "http", id: wbFindingRequestRef(row).id, rootId: row.sessionId || rootId,
+												roundId: row.roundId || taskRoundId, summary: row.title || row.findingId }); } }, "打开原件")
+											: h("button", { type: "button", className: "saker-wb-btn",
+												onClick: function () { openFinding(row.findingId, row.sessionId || rootId, row.roundId || ""); } }, "查看详情")));
+							}),
+							h("div", { className: "saker-compare-same" }, compareRefsSame ? "两条记录引用同一组原件。" : "两条记录的原件引用不完全相同。"))
+							: null)) : null;
 				var findingList = h("div", null,
+					comparePanel,
 					h(SakerListToolbar, { text: taskFindingsList.text, onText: function (value) { resetList("task.findings", { text: value }); },
 						placeholder: "搜索发现标题、摘要或目标",
-						filters: h("select", { value: taskFindingsList.verification, "aria-label": "按验证状态筛选发现",
-							onChange: function (event) { resetList("task.findings", { verification: event.target.value }); } },
-							h("option", { value: "" }, "全部状态"), h("option", { value: "verified" }, "已验证"),
-							h("option", { value: "candidate" }, "待确认"), h("option", { value: "needs-recheck" }, "待复核"),
-							h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
-						dirty: !!(taskFindingsList.text || taskFindingsList.verification),
-						onClear: function () { resetList("task.findings", { text: "", verification: "" }); },
-						loadedLabel: taskFindingsQuery.loading ? "读取中…" : "当前 " + taskFindings.length + " 条 · 共 " + taskFindingsTotal + " 条" }),
+						filters: h("span", { className: "saker-wb-row" },
+							h("select", { value: taskFindingsList.verification, "aria-label": "按验证状态筛选发现",
+								onChange: function (event) { resetList("task.findings", { verification: event.target.value }); } },
+								h("option", { value: "" }, "全部状态"), h("option", { value: "verified" }, "已验证"),
+								h("option", { value: "candidate" }, "待确认"), h("option", { value: "needs-recheck" }, "待复核"),
+								h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
+							h("select", { value: taskFindingsList.sortBy, "aria-label": "按等级或更新时间排序发现",
+								onChange: function (event) { resetList("task.findings", { sortBy: event.target.value }); } },
+								h("option", { value: "updatedAt" }, "最近更新"), h("option", { value: "severity" }, "按等级")),
+							h("button", { type: "button", className: "saker-wb-btn", "data-saker-action": "compare-findings",
+								onClick: function () { setCompareOpen(!compareOpen); } }, compareOpen ? "收起对比" : "对比")),
+						dirty: !!(taskFindingsList.text || taskFindingsList.verification || taskFindingsList.sortBy !== "updatedAt"),
+						onClear: function () { resetList("task.findings", { text: "", verification: "", sortBy: "updatedAt" }); },
+						loadedLabel: taskFindingsQuery.loading ? "读取中…" : "当前 " + taskFindings.length + " 条 · 共 " + taskFindingsTotal + " 条",
+						pagination: renderPager("task.findings", taskFindingsQuery, taskFindingsList.stack.length > 0, true, true) }),
 					h(SakerQueryError, { state: taskFindingsQuery, label: "发现", scope: currentRoot.title || rootId, onRetry: refresh }),
-					h(SakerFindingsTable, { rows: taskFindings, showRoot: false, compact: compactRows, rootId: rootId,
+					currentRoot.unattributedFindings > 0 ? h("div", { className: "saker-wb-notice warn" },
+						h("span", null, "另有 " + currentRoot.unattributedFindings + " 条任务级发现未归属当前轮；未计入本轮发现，可在全局「发现」中查看。"),
+						h("button", { type: "button", className: "saker-wb-btn", onClick: function () {
+							setSelectedRoundId("");
+							onNavigate("evidence");
+							setRootId(rootId);
+							setEvidenceTaskLevel(true);
+							setEvidenceTab("findings");
+							resetList("evidence.findings", { text: "", verification: "", severity: "", sortBy: "updatedAt" });
+						} }, "查看任务级发现")) : null,
+					h(SakerFindingsTable, { rows: taskFindings, showRoot: false, compact: true, rootId: rootId,
 						selectedKey: selectedRef && selectedRef.kind === "finding" ? selectionKey : "",
-						onSelect: function (id) { openFinding(id, rootId); } }),
+						onSelect: function (id) { openFinding(id, rootId, taskRoundId); } }),
 					renderPager("task.findings", taskFindingsQuery, taskFindingsList.stack.length > 0),
 					h("div", { className: "saker-wb-mocknote" }, "发现只来自已记录成果；未测缺口不是发现。"));
 				body = renderWorkgrid(findingList, inspector, "详情在可见区域打开，返回保留当前列表位置。");
@@ -7787,71 +10930,113 @@ function SakerWorkbenchPage(props) {
 				var cover = (coverage.data || [])[0] || { nodes: [], edges: [], checkDimensions: { total: 0, notHit: 0, blocked: 0, notTested: 0 }, knownDenominator: 0 };
 				var dims = cover.checkDimensions || {};
 				var assetsList = h("div", null,
-					h("div", { className: "saker-wb-tabbar", role: "tablist", "aria-label": "资产视图" },
-						h("button", { type: "button", role: "tab", "aria-selected": !coverageMode ? "true" : "false",
-							className: "saker-wb-tab" + (!coverageMode ? " active" : ""), onClick: function () { setCoverageMode(false); } }, "列表"),
-						h("button", { type: "button", role: "tab", "aria-selected": coverageMode ? "true" : "false",
-							className: "saker-wb-tab" + (coverageMode ? " active" : ""), onClick: function () { setCoverageMode(true); } }, "覆盖")),
+					h("div", { className: "saker-wb-row saker-task-asset-bar" },
+						h("div", { className: "saker-wb-actions", role: "group", "aria-label": "测试资产视图" },
+							h("button", { type: "button", className: "saker-wb-btn" + (!coverageMode ? " primary" : ""),
+								"aria-pressed": !coverageMode ? "true" : "false", onClick: function () { setCoverageMode(false); } }, "清单"),
+							h("button", { type: "button", className: "saker-wb-btn" + (coverageMode ? " primary" : ""),
+								"aria-pressed": coverageMode ? "true" : "false", onClick: function () { setCoverageMode(true); } }, "覆盖")),
+						h("button", { type: "button", className: "saker-wb-btn",
+							"data-saker-row": "assetmap:task",
+							onClick: function () { openAssetMap(rootId, selectedRoundId, openedRoot || currentRoot, "assetmap:task"); } }, "打开资产图")),
+					historical ? h("div", { className: "saker-wb-notice" },
+						"历史轮次只读：显示该轮已保存的资产、请求、文件与来源；检查记录未保存时不补造覆盖结果。") : null,
 					coverageMode ? h("div", null,
-						h("div", { className: "saker-wb-facts compact" },
-							[["已知分母", cover.knownDenominator || 0], ["已测未命中", dims.notHit || 0],
-								["未测", dims.notTested || 0], ["受阻", dims.blocked || 0]].map(function (item) {
+						coverage.data ? h("div", { className: "saker-wb-facts compact saker-coverage-counts" },
+							[["已登记检查", historical ? "检查记录未保存" : (cover.knownDenominator ?? "未记录")], ["已测未命中", dims.notHit ?? 0],
+								["未测", dims.notTested ?? 0], ["受阻", dims.blocked ?? 0]].map(function (item) {
 								return h("div", { key: item[0], className: "saker-wb-fact" }, h("strong", null, item[1]), h("span", null, item[0]));
-							})),
-						h(SakerGraph, { graph: cover, emptyText: "当前任务还没有资产、请求或检查记录；先执行请求或导入资产，覆盖才会出现节点。",
+							})) : null,
+						h(SakerQueryError, { state: coverage, label: "覆盖图", scope: currentRoot.title || rootId, onRetry: refresh }),
+						!coverage.data ? (coverage.error ? null : h(SakerInspectorLoading, { label: "读取覆盖记录…" }))
+							: h(SakerGraph, { key: "task-map:" + rootId + ":" + (currentRoot.roundId || ""), graph: coverageWithReceipts(cover, assets), taskGraph: true,
+							hideInlineDetail: true, emptyText: "当前轮还没有资产、请求或检查记录。",
 							onSelect: function (node) {
 								pushRef({ kind: "graph", id: node.id, rootId: rootId, node: node, summary: node.title || node.id });
 							},
-							onOpenNode: openExplorationNode }),
-						h("div", { className: "saker-wb-mocknote" }, "分母未知时写“覆盖分母未知”，不显示看似正确的百分比。"))
+							onOpenNode: openExplorationNode }))
 						: h("div", null,
 							h(SakerListToolbar, { text: taskAssetsList.text, onText: function (value) { resetList("task.assets", { text: value }); },
 							placeholder: "搜索资产、请求、文件或检查", dirty: !!taskAssetsList.text,
 								onClear: function () { resetList("task.assets", { text: "" }); },
-								loadedLabel: taskAssets.loading ? "读取中…" : "当前 " + assets.length + " 条" }),
+								loadedLabel: taskAssets.loading ? "读取中…" : "当前 " + assets.length + " 条",
+								pagination: renderPager("task.assets", taskAssets, taskAssetsList.stack.length > 0, true, true) }),
 					h(SakerQueryError, { state: taskAssets, label: "资产与文件", scope: "当前测试任务", onRetry: refresh }),
 							h(SakerAssetsTable, { rows: assets, showRoot: false, rootId: rootId,
 								selectedKey: selectedRef && selectedRef.kind === "asset" ? selectionKey : "", onSelect: openAsset }),
 							renderPager("task.assets", taskAssets, taskAssetsList.stack.length > 0)));
-				body = renderWorkgrid(assetsList, inspector, "文件不等于覆盖完成；没有分母时不会计算百分比。");
+				body = renderWorkgrid(assetsList, inspector);
 			}
-			pageContent = h("div", { className: "saker-wb-page saker-wb-taskpage" }, taskHead,
-				h("div", { className: "saker-wb-tabbar", role: "tablist", "aria-label": "测试任务分区" },
-					SAKER_TASK_TABS_V2.map(function (tabItem) {
-						return h("button", { key: tabItem.id, type: "button", role: "tab", "aria-selected": taskTab === tabItem.id ? "true" : "false",
-							className: "saker-wb-tab" + (taskTab === tabItem.id ? " active" : ""),
-							onClick: function () { setTaskTab(tabItem.id); setSelectedStack([]); setExplorationNode(null); } }, tabItem.label);
-					})),
-				confirmStop ? h("div", { className: "saker-wb-notice warn" },
-					h("span", null, "停止本轮会撤销本代新执行许可，并保留在途事实与未完成项。确认停止？"),
-					h("button", { type: "button", className: "saker-wb-btn danger", disabled: !!busy,
-						onClick: function () { setConfirmStop(false); run("scope.stop", { scopeKind: "root", reason: "工作台确认停止" }); } }, "确认停止"),
-					h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setConfirmStop(false); } }, "取消")) : null,
-				body);
+			var taskView = taskTab === "execution" && executionView === "path" ? "exploration"
+				: taskTab === "assets" && coverageMode ? "coverage" : taskTab;
+			var taskTabbar = h("div", { className: "saker-wb-tabbar saker-wb-task-tabs", role: "tablist", "aria-label": "测试任务分区" },
+				SAKER_TASK_TABS_V2.map(function (tabItem) {
+					return h("button", { key: tabItem.id, type: "button", role: "tab", "aria-selected": taskView === tabItem.id ? "true" : "false",
+						className: "saker-wb-tab" + (taskView === tabItem.id ? " active" : ""),
+						"data-saker-task-view": tabItem.id,
+						onClick: function () { selectTaskView(tabItem.id); } }, tabItem.label);
+				}));
+			if (historical) {
+				var historicalRound = taskDetail.data.round || {};
+				var historicalPolicy = taskDetail.data.policy || historicalRound.policy || {};
+				var historicalSnapshot = h("section", { className: "saker-wb-band", style: { gridColumn: "1 / -1" } },
+						h("div", { className: "saker-wb-bandhead" }, h("h2", null, "历史轮次快照"),
+							h("span", { className: "saker-wb-chip" }, "只读")),
+						h("dl", { className: "saker-wb-metadl" },
+							h("dt", null, "轮次"), h("dd", null, String(historicalRound.roundId || selectedRoundId)),
+							h("dt", null, "开始"), h("dd", null, wbTime(historicalRound.startedAt ? new Date(historicalRound.startedAt).toISOString() : "")),
+							h("dt", null, "结束"), h("dd", null, wbTime(historicalRound.endedAt ? new Date(historicalRound.endedAt).toISOString() : "")),
+							h("dt", null, "目标"), h("dd", null, historicalRound.targetSummary || historicalPolicy.primaryTarget || historicalPolicy.target || "未记录"),
+							h("dt", null, "类型"), h("dd", null, historicalPolicy.scenario || historicalPolicy.mode || "history"),
+							h("dt", null, "用量"), h("dd", null, "工具 " + (Number(historicalPolicy.used?.toolCalls) || 0) +
+								" 次 · 模型 " + (Number(historicalPolicy.used?.modelCalls) || 0) + " 次")),
+						h("p", { className: "saker-wb-mocknote" },
+							"这是已归档轮次的只读快照。暂停、继续和停止只作用于当前轮；要处理当前任务，请返回全部轮次并打开正在运行的行。"));
+				if (taskTab === "overview")
+					body = h("div", { className: "saker-wb-taskgrid", "data-saker-historical": "1" }, historicalSnapshot);
+				pageContent = h("div", { className: "saker-wb-page saker-wb-taskpage" }, taskHead, scopeEditor,
+					h("div", { className: "saker-wb-notice" },
+						"历史轮次是只读快照；记录、发现、资产和探索链路只读取该轮已保存的数据。"),
+					taskTabbar,
+					body);
+			} else {
+				pageContent = h("div", { className: "saker-wb-page saker-wb-taskpage" }, taskHead, scopeEditor,
+					taskTabbar,
+					confirmStop ? h("div", { className: "saker-wb-notice warn" },
+						h("span", null, "停止本轮会撤销本代新执行许可，并保留在途事实与未完成项。确认停止？"),
+						h("button", { type: "button", className: "saker-wb-btn danger", disabled: !!busy,
+							onClick: function () { setConfirmStop(false); run("scope.stop", { scopeKind: "root", reason: "工作台确认停止" }); } }, "确认停止"),
+						h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setConfirmStop(false); } }, "取消")) : null,
+					body);
+			}
 		}
 	}
 	return pageContent;
 	}
 
 	var mobileNav = h("select", { className: "saker-wb-mobile-nav", "aria-label": "切换工作台页面",
-		value: page === "task" ? "tasks" : page,
+		value: navPage === "logs" ? "resources" : navPage,
 		onChange: function (event) { onNavigate(event.target.value); } },
 		SAKER_WB_NAV_V2.map(function (group) {
 			return h("optgroup", { key: group.group, label: group.group },
 				group.items.map(function (item) { return h("option", { key: item.id, value: item.id }, item.label); }));
 		}));
-	var header = h("header", { className: "saker-wb-context" },
-		h("div", { className: "saker-wb-crumb" }, h("strong", null, "Saker"), h("span", null, "/ " + pageLabel +
-			(page === "task" && rootId ? " / " + String(rootId).slice(-8) : ""))),
+	var topLevelPage = ["dashboard", "tasks", "attention", "evidence", "assetmap", "resources", "task"].indexOf(page) >= 0;
+	var header = h("header", { className: "saker-wb-context" + (topLevelPage ? " is-top-level" : "") },
+		topLevelPage ? null : h("div", { className: "saker-wb-crumb" }, h("strong", null, "Saker"),
+			h("span", null, "/ " + pageLabel + (page === "task" && rootId ? " / " + String(rootId).slice(-8) : ""))),
 		mobileNav,
 		h("span", { className: "saker-wb-spacer" }),
-		h("span", { className: "saker-wb-context-note" }, "只读工作台 · 不自动启动模型"),
-		h("button", { type: "button", className: "saker-wb-btn", onClick: refresh },
-			(taskDetail.loading || evidenceQuery.loading || taskQuery.loading || dashboard.loading) ? "刷新中…" : "刷新"));
-	return h("div", { className: "saker-wb saker-wb-v2" + (navCollapsed ? " is-nav-collapsed" : "") + (topNavMode ? " is-topnav" : ""), ref: setRootEl },
+		topLevelPage ? null : h("span", { className: "saker-wb-context-note" }, "只读汇总 · 不自动启动模型"),
+		topNavMode ? h("button", { type: "button", className: "saker-wb-btn subtle", onClick: refresh,
+			disabled: pageRetryBusy }, pageRetryBusy ? "刷新中…" : "刷新") : null);
+	return h("div", { className: "saker-wb saker-wb-v2" + (navCollapsed ? " is-nav-collapsed" : ""), ref: setRootEl },
 		nav,
 		h("main", { className: "saker-wb-main" }, header,
 			h("div", { className: "saker-wb-scroll", ref: contentRef },
+				queryNotices.length ? h("div", { className: "saker-wb-notice", role: "status" },
+					h("span", null, queryNotices.join(" · ")),
+					h("button", { type: "button", className: "saker-wb-btn", onClick: refresh }, "刷新")) : null,
 				notice ? h("div", { className: "saker-wb-notice" }, h("span", null, notice),
 					h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setNotice(""); } }, "关闭")) : null,
 				unknownCommand ? h("div", { className: "saker-wb-notice warn", role: "status" },
@@ -7859,9 +11044,12 @@ function SakerWorkbenchPage(props) {
 					h("button", { type: "button", className: "saker-wb-btn", disabled: busy === "command.reconcile",
 						onClick: reconcileUnknown }, busy === "command.reconcile" ? "查询中…" : "确认原命令")) : null,
 				h(SakerRenderBoundary, {
-					key: page + ":" + rootId + ":" + taskTab + ":" + detailTab + ":" + selectedStack.length,
+					key: page + ":" + homeTab + ":" + rootId + ":" + selectedRoundId + ":" + taskTab +
+						(graphScreen ? "" : ":" + detailTab + ":" + selectedStack.length) +
+						":target:" + (targetSelection ? targetSelection.projectKey + "/" + targetSelection.targetKey : ""),
 					onRetry: refresh,
-					onBack: function () { setPage("tasks"); setRootId(""); setTaskTab("overview"); setSelectedStack([]); },
+					retryBusy: pageRetryBusy,
+					onBack: function () { if (page === "assetmap") backFromAssetMap(); else { setPage("tasks"); setRootId(""); setTaskTab("overview"); setSelectedStack([]); } },
 				}, h(SakerBoundaryContent, { build: buildPageContent })))));
 }
 function SakerInspectorLoading(props) {
@@ -7888,6 +11076,7 @@ function SakerFindingInspector(props) {
 	var tab = props.tab || "summary";
 	var owner = data.sessionId || props.selected.rootId || "";
 	var findingId = data.findingId || data.id || (props.selected && props.selected.id) || "";
+	var reviewRound = data.attribution?.roundId || (props.selected && props.selected.roundId) || "";
 	var reviewOpenState = useState(false), reviewOpen = reviewOpenState[0], setReviewOpen = reviewOpenState[1];
 	var reviewDecisionState = useState("insufficient"), reviewDecision = reviewDecisionState[0], setReviewDecision = reviewDecisionState[1];
 	var reviewNoteState = useState(""), reviewNote = reviewNoteState[0], setReviewNote = reviewNoteState[1];
@@ -7899,16 +11088,44 @@ function SakerFindingInspector(props) {
 	var historyCursorState = useState(data.reviewHistoryCursor || null), historyCursor = historyCursorState[0], setHistoryCursor = historyCursorState[1];
 	var historyTotalState = useState(Number(data.reviewTotal) || 0), historyTotal = historyTotalState[0], setHistoryTotal = historyTotalState[1];
 	var historyLoadingState = useState(false), historyLoading = historyLoadingState[0], setHistoryLoading = historyLoadingState[1];
+	var noteDraftState = useState(""), noteDraft = noteDraftState[0], setNoteDraft = noteDraftState[1];
+	var noteEditingState = useState(false), noteEditing = noteEditingState[0], setNoteEditing = noteEditingState[1];
+	var noteBusyState = useState(false), noteBusy = noteBusyState[0], setNoteBusy = noteBusyState[1];
+	var noteNoticeState = useState(""), noteNotice = noteNoticeState[0], setNoteNotice = noteNoticeState[1];
 	var historySeq = useRef(0);
-	var historyCurrentRef = useRef({ owner: "", id: "" });
-	historyCurrentRef.current = { owner: owner, id: findingId };
+	var historyCurrentRef = useRef({ owner: "", id: "", roundId: "" });
+	historyCurrentRef.current = { owner: owner, id: findingId, roundId: reviewRound };
 	useEffect(function () {
 		historySeq.current += 1;
 		setHistoryExtra([]);
 		setHistoryCursor(data.reviewHistoryCursor || null);
 		setHistoryTotal(Number(data.reviewTotal) || 0);
 		setHistoryLoading(false);
-	}, [owner, findingId, data.reviewHistoryCursor, data.reviewTotal]);
+	}, [owner, findingId, reviewRound, data.reviewHistoryCursor, data.reviewTotal]);
+	useEffect(function () {
+		setNoteDraft(data.note?.body || "");
+		setNoteEditing(false);
+		setNoteBusy(false);
+		setNoteNotice("");
+	}, [owner, findingId, reviewRound, data.note?.revision]);
+	function saveNote() {
+		if (noteBusy) return;
+		setNoteBusy(true); setNoteNotice("");
+		Promise.resolve(props.onSaveNote && props.onSaveNote({ findingRef: { id: findingId },
+			note: noteDraft, expectedRevision: Number(data.note?.revision) || 0 }))
+			.then(function (response) {
+				if (!response || response.ok === false) throw Object.assign(new Error(response?.error || "备注保存失败"), { code: response?.code });
+				setNoteBusy(false); setNoteEditing(false);
+				setNoteNotice(String(noteDraft || "").trim() ? "备注已保存。" : "备注已清空。");
+				if (props.onRetry) props.onRetry();
+			})
+			.catch(function (error) {
+				setNoteBusy(false);
+				setNoteNotice(error && error.code === "note-conflict"
+					? "备注已在另一个窗口更新；当前草稿已保留，请刷新后对照。"
+					: wbErrorText(error));
+			});
+	}
 	function reviewRefKey(ref) { return String(ref.kind || "") + "|" + String(ref.id || "") + "|" + String(ref.revision || ""); }
 	function reviewSelectable(ref) { return !!ref.openRef && ["exact", "unique-legacy"].indexOf(String(ref.location || "")) >= 0; }
 	function reviewSelectableRefs() { return resolvedRefs.filter(reviewSelectable); }
@@ -7951,18 +11168,19 @@ function SakerFindingInspector(props) {
 	}
 	function loadMoreHistory() {
 		if (!historyCursor || historyLoading) return;
-		var ownerAt = owner, idAt = findingId;
+		var ownerAt = owner, idAt = findingId, roundAt = reviewRound;
 		var seq = ++historySeq.current;
 		setHistoryLoading(true);
 		api("workbench.query", { kind: "findings.review-history",
-			context: { rootId: ownerAt, findingId: idAt }, page: { cursor: historyCursor, limit: 20 } })
+			context: { rootId: ownerAt, roundId: reviewRound, findingId: idAt }, page: { cursor: historyCursor, limit: 20 } })
 			.then(function (response) {
 				if (seq !== historySeq.current) return;
 				var current = historyCurrentRef.current;
-				if (current.owner !== ownerAt || current.id !== idAt) return;
+				if (current.owner !== ownerAt || current.id !== idAt || current.roundId !== roundAt) return;
 				var failure = wbResponseError(response, "读取更早复核记录失败");
 				if (failure) throw failure;
-				setHistoryExtra(function (previous) { return previous.concat(response.data || []); });
+				if (response.staleCursor) setHistoryExtra(response.data || []);
+				else setHistoryExtra(function (previous) { return previous.concat(response.data || []); });
 				setHistoryCursor(response.page && response.page.nextCursor ? response.page.nextCursor : null);
 				setHistoryLoading(false);
 			})
@@ -7980,8 +11198,8 @@ function SakerFindingInspector(props) {
 			h("span", { className: "saker-wb-chip " + (data.verificationState === "verified" ? "ok" : data.verificationState === "candidate" || data.verificationState === "needs-recheck" ? "warn" : "") },
 				wbVerificationLabel(data.verificationState)),
 			h("span", { className: "saker-wb-chip " + (data.severity === "critical" || data.severity === "high" ? "bad" : "") }, SEVERITY_LABEL[data.severity] || data.severity || "未评级"),
-			data.reviewHead ? h("span", { className: "saker-wb-chip " + (data.reviewHead.current ? "ok" : "warn") }, data.reviewHead.decisionLabel || "已记录依据复核")
-				: h("span", { className: "saker-wb-chip" }, "未记录依据复核"),
+			data.reviewHead ? h("span", { className: "saker-wb-chip " + (data.reviewHead.current ? "ok" : "warn") }, data.reviewHead.decisionLabel || "已复核结论")
+				: h("span", { className: "saker-wb-chip" }, "未复核结论"),
 			h("span", { className: "saker-wb-sub" }, "依据 " + (resolvedRefs.length || refs.length) + " 条 · 复测 " + retests.length + " 次"));
 		if (tab === "evidence") {
 			return h("div", null, chips,
@@ -8009,10 +11227,12 @@ function SakerFindingInspector(props) {
 				})) : h("div", { className: "saker-wb-empty" }, "没有可读依据引用。"),
 				h("h3", null, "HTTP 回执" + (Number(data.receiptTotal) > receipts.length ? "（显示 " + receipts.length + " / " + data.receiptTotal + "）" : "")),
 				receipts.length ? h("div", { className: "saker-wb-linklist" }, receipts.map(function (receipt) {
+					var check = wbReceiptCheckValue(receipt);
+					var version = wbRequestVersionState(receipt);
 					return h("div", { key: receipt.id, className: "saker-wb-linkrow" },
-						h("span", { className: "saker-wb-chip " + (receipt.current && receipt.integrityValid ? "ok" : "warn") },
-							receipt.status != null ? "HTTP " + receipt.status : "回执"),
-						h("span", { className: "saker-wb-cell-main" }, receipt.id + (receipt.current === false ? " · 已失效" : "")),
+						h("span", { className: "saker-wb-chip" }, wbHttpStatusText(receipt)),
+						h("span", { className: "saker-wb-chip " + wbReceiptCheckTone(check) }, wbReceiptCheckLabel(check)),
+						h("span", { className: "saker-wb-cell-main" }, receipt.id + (version === "historical" ? " · 历史请求版本" : "")),
 						props.onOpenEvidence ? h("button", { type: "button", className: "saker-wb-btn",
 							onClick: function () { props.onOpenEvidence(receipt); } }, "查看回执") : null);
 				})) : h("p", { className: "saker-wb-sub" }, "没有返回可直接打开的回执；这不等于原件已阅读。"));
@@ -8027,16 +11247,16 @@ function SakerFindingInspector(props) {
 				reviewHistory.push(item);
 			});
 			return h("div", null, chips,
-				h("h3", null, "依据复核"),
+				h("h3", null, "复核这条结论"),
 				h("p", { className: "saker-wb-sub" },
 					data.reviewHead ? (data.reviewHead.decisionLabel + " · " + wbTime(data.reviewHead.createdAt)
 						+ (data.reviewHead.current ? " · 当前依据仍匹配" : " · 原判断保留，当前依据不可复核"))
-						: (data.headNote || "尚未记录人工依据复核。打开详情或切换页签不会代替你作出判断。")),
+						: (data.headNote || "这里使用证据复核模块：核对原件、对象、身份和缺口；不会自动升级发现，也不会重放请求。")),
 				data.reviewHead && data.reviewHead.note ? h("div", { className: "saker-wb-callout" }, data.reviewHead.note) : null,
 				reviewNotice ? h("div", { className: "saker-wb-callout", role: "status" }, reviewNotice) : null,
 				h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", margin: "8px 0" } },
 					h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setReviewOpen(!reviewOpen); } },
-						reviewOpen ? "收起复核表单" : (data.reviewHead ? "更正或补充依据复核" : "记录依据复核")),
+						reviewOpen ? "收起复核表单" : (data.reviewHead ? "补充或更正复核" : "复核这条结论")),
 					props.onRetry ? h("button", { type: "button", className: "saker-wb-btn", disabled: reviewBusy, onClick: props.onRetry }, "刷新原件状态") : null),
 				reviewOpen ? h("div", { style: { display: "grid", gap: "8px", padding: "12px", border: "1px solid var(--dsw-alias-border-l1,#d8dce6)", borderRadius: "10px", margin: "8px 0" } },
 					h("label", { className: "saker-wb-sub" }, "结论",
@@ -8083,10 +11303,28 @@ function SakerFindingInspector(props) {
 		}
 		return h("div", null, chips,
 			h("p", { className: "saker-wb-summary" }, data.summary || data.description || "没有可读摘要。"),
+			h("section", { className: "saker-wb-detailsec", "data-saker-finding-note": "1" },
+				h("h3", null, "个人备注"),
+				noteNotice ? h("div", { className: "saker-wb-callout", role: "status" }, noteNotice) : null,
+				noteEditing ? h("div", { style: { display: "grid", gap: "8px" } },
+					h("textarea", { value: noteDraft, maxLength: 4000, rows: 4, "aria-label": "发现备注",
+						placeholder: "记录核对过程、判断条件或待补材料；备注只留在本地工作台。",
+						onChange: function (event) { setNoteDraft(event.target.value); } }),
+					h("div", { className: "saker-wb-row" },
+						h("button", { type: "button", className: "saker-wb-btn primary", disabled: noteBusy, onClick: saveNote },
+							noteBusy ? "保存中…" : "保存备注"),
+						h("button", { type: "button", className: "saker-wb-btn", disabled: noteBusy,
+							onClick: function () { setNoteEditing(false); setNoteDraft(data.note?.body || ""); setNoteNotice(""); } }, "取消"),
+						String(data.note?.body || "").trim() ? h("button", { type: "button", className: "saker-wb-btn",
+							disabled: noteBusy, onClick: function () { setNoteDraft(""); } }, "清空") : null))
+					: h("div", { className: "saker-wb-row" },
+						h("p", { className: "saker-wb-summary", style: { flex: 1 } }, data.note?.body || "还没有备注。"),
+						h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setNoteDraft(data.note?.body || ""); setNoteEditing(true); } },
+							String(data.note?.body || "").trim() ? "编辑备注" : "添加备注"))),
 			h("dl", { className: "saker-wb-metadl" },
 				h("dt", null, "任务"), h("dd", null, owner || "未记录"),
 				h("dt", null, "目标"), h("dd", null, data.target || "未知"),
-				h("dt", null, "验证状态"), h("dd", null, wbVerificationLabel(data.verificationState)),
+				h("dt", null, "发现状态"), h("dd", null, wbVerificationLabel(data.verificationState)),
 				h("dt", null, "范围"), h("dd", null, "当前发现所属任务；未记录的版本和环境保持未知"),
 				h("dt", null, "更新时间"), h("dd", null, wbTime(data.updatedAt))),
 			data.description ? h("section", { className: "saker-wb-detailsec" }, h("h3", null, "结论与影响"),
@@ -8111,7 +11349,10 @@ function SakerFindingInspector(props) {
 		footer: h("div", { className: "saker-wb-row" },
 			props.onConversation ? h("button", { type: "button", className: "saker-wb-btn", onClick: props.onConversation }, "返回原会话") : null,
 			props.onOpenTask ? h("button", { type: "button", className: "saker-wb-btn", onClick: props.onOpenTask }, "打开任务") : null,
-		props.onRetest ? h("button", { type: "button", className: "saker-wb-btn", disabled: props.retestBusy, onClick: props.onRetest }, "发起复测") : null,
+			props.onDraftMethod && data ? h("button", { type: "button", className: "saker-wb-btn", onClick: function () { props.onDraftMethod(data); } }, "从结果起草方法") : null,
+		props.onRetest ? h("button", { type: "button", className: "saker-wb-btn", disabled: props.retestBusy || props.retestAllowed === false,
+			title: props.retestAllowed === false ? "历史轮次只读，不能从旧轮发起复测" : "",
+			onClick: props.onRetest }, "发起复测") : null,
 			receipts[0] && props.onOpenEvidence ? h("button", { type: "button", className: "saker-wb-btn primary",
 				onClick: function () { props.onOpenEvidence(receipts[0]); } }, "查看首个回执") : null),
 	}, body());
@@ -8128,26 +11369,53 @@ function SakerExecutionInspector(props) {
 		if (!hasData && state.loading) return h(SakerInspectorLoading, { label: "读取执行详情…" });
 		if (state.error && !hasData) return h(SakerInspectorError, { message: "读取执行详情失败：" + state.error, onRetry: props.onRetry });
 		if (!hasData) return h("div", { className: "saker-wb-empty" }, "这条执行记录不可用或已被移除。");
+		var check = wbReceiptCheckValue(data);
+		var version = wbRequestVersionState(data);
+		var statusText = wbHttpStatusText(data);
+		var partial = wbPartialResponse(data);
+		var capturedText = data.capturedBytes === null || data.capturedBytes === undefined ? "未记录" : wbByteLabel(data.capturedBytes);
+		var responseText = data.responseBytes === null || data.responseBytes === undefined ? "未记录" : wbByteLabel(data.responseBytes);
+		var bytesText = capturedText === "未记录" && responseText === "未记录"
+			? "未记录" : "已保存 " + capturedText + " / 已收到 " + responseText;
+		var isHttp = (data.kind || props.selected.kind) === "http";
 		var summary = h("div", null,
 			h("div", { className: "saker-wb-chiprow" },
 				h("span", { className: "saker-wb-chip" }, wbExecutionKindLabel(data.kind || props.selected.kind)),
-				h("span", { className: "saker-wb-chip " + (data.error ? "bad" : data.status == null ? "" : data.status >= 200 && data.status < 400 ? "ok" : "warn") },
-					data.status != null ? "HTTP " + data.status : (data.status === undefined ? wbNodeStateLabel(data.state) : "—")),
-				data.identity ? h("span", { className: "saker-wb-chip" }, "身份 " + data.identity) : null),
-			h("dl", { className: "saker-wb-metadl" },
+				isHttp ? h("span", { className: "saker-wb-chip " + (data.error || data.statusState === "no-response" ? "warn" : "") }, statusText)
+					: h("span", { className: "saker-wb-chip " + (data.error ? "bad" : "") }, data.status != null ? "HTTP " + data.status : wbNodeStateLabel(data.state || data.outcome || "未记录")),
+				isHttp ? h("span", { className: "saker-wb-chip " + wbReceiptCheckTone(check) }, "回执校验 " + wbReceiptCheckLabel(check)) : null,
+				isHttp ? h("span", { className: "saker-wb-chip " + (version === "historical" ? "warn" : "") }, "请求版本 " + wbRequestVersionLabel(version)) : null,
+				data.identity ? h("span", { className: "saker-wb-chip" }, "身份 " + wbIdentityLabel(data.identity)) : null),
+			isHttp ? h("dl", { className: "saker-wb-metadl" },
 				h("dt", null, "记录 ID"), h("dd", null, data.id || props.selected.id),
+				h("dt", null, "范围"), h("dd", null, props.selected.rootId || "未记录"),
 				h("dt", null, "时间"), h("dd", null, data.at ? wbTime(data.at) : "未知"),
-				h("dt", null, "来源"), h("dd", null, data.source || props.selected.source || "未记录"),
-				h("dt", null, "结果"), h("dd", null, data.error ? "读取失败" : wbNodeStateLabel(data.outcome || data.state || "未记录")),
-				h("dt", null, "请求大小"), h("dd", null, data.bytes != null ? data.bytes + " 字节（已截取 " + (data.capturedBytes || 0) + "）" : "未记录"),
-				h("dt", null, "身份"), h("dd", null, data.identity || "记录未提供；不按默认账号猜测"),
-				h("dt", null, "完整性"), h("dd", null, data.requestSha256 || data.responseSha256 ? "已有请求/响应摘要" : "未记录摘要")),
+				h("dt", null, "来源"), h("dd", null, wbSourceLabel(data.source || props.selected.source)),
+				h("dt", null, "结果"), h("dd", null, data.error ? "读取失败" : wbOutcomeLabel(data.outcome || data.state)),
+				h("dt", null, "状态码"), h("dd", null, statusText),
+				h("dt", null, "回执校验"), h("dd", null, wbReceiptCheckLabel(check) + (data.receiptCheckReason ? " · " + wbReceiptReasonLabel(data.receiptCheckReason) : "")),
+				h("dt", null, "响应体"), h("dd", null, bytesText + (partial ? " · 部分响应" : "")),
+				h("dt", null, "请求版本"), h("dd", null, wbRequestVersionLabel(version) + (data.requestVersionReason ? " · " + wbReceiptReasonLabel(data.requestVersionReason) : "")),
+				h("dt", null, "身份"), h("dd", null, data.identity ? wbIdentityLabel(data.identity) : "记录未提供；不按默认账号猜测"),
+				h("dt", null, "摘要"), h("dd", null, data.requestSha256 || data.responseSha256 ? "已记录；摘要本身不等于已通过校验" : "未记录摘要"))
+				: h("dl", { className: "saker-wb-metadl" },
+					h("dt", null, "记录 ID"), h("dd", null, data.id || props.selected.id),
+					h("dt", null, "时间"), h("dd", null, data.at ? wbTime(data.at) : "未知"),
+					h("dt", null, "来源"), h("dd", null, wbSourceLabel(data.source || props.selected.source)),
+					h("dt", null, "结果"), h("dd", null, data.error ? "读取失败" : wbOutcomeLabel(data.outcome || data.state)),
+					h("dt", null, "身份"), h("dd", null, data.identity ? wbIdentityLabel(data.identity) : "记录未提供；不按默认账号猜测")),
+			isHttp && check === "missing" ? h("div", { className: "saker-wb-notice warn" }, "缺少已保存的响应原文；这条回执不能显示为通过校验。请查看来源或重新采集。") : null,
+			isHttp && check === "failed" ? h("div", { className: "saker-wb-notice bad" }, "已保存内容与登记摘要不一致：" + (wbReceiptReasonLabel(data.receiptCheckReason) || "校验失败")) : null,
+			isHttp && check === "unchecked" && data.receiptCheckReason ? h("div", { className: "saker-wb-notice" }, wbReceiptReasonLabel(data.receiptCheckReason)) : null,
+			isHttp && partial ? h("div", { className: "saker-wb-notice warn" }, "只采集了部分响应：已保存 " + capturedText + "，已收到 " + responseText + "。") : null,
+			isHttp && version === "historical" ? h("div", { className: "saker-wb-notice warn" }, "这是历史请求版本；保存的字节仍可读，但须核对当前请求基线。") : null,
 			data.error ? h("div", { className: "saker-wb-error" }, data.error) : null,
 			data.record ? h("section", { className: "saker-wb-detailsec" }, h("h3", null, "结构化记录"), h("pre", null, data.record)) : null);
 		if (tab === "request") {
 			return h("div", null,
 				h("p", null, "只读原文，秘密字段已由后端遮蔽。"),
-				data.request ? h("pre", { className: "saker-wb-original" }, data.request) : h("div", { className: "saker-wb-empty" }, "这条记录没有可读请求原文。"));
+				data.request ? h("pre", { className: "saker-wb-original" }, data.request) : h("div", { className: "saker-wb-empty" },
+					check === "missing" ? "缺少已保存的请求或响应原文。" : "这条记录没有可读请求原文。"));
 		}
 		if (tab === "response") {
 			return h("div", null,
@@ -8156,15 +11424,25 @@ function SakerExecutionInspector(props) {
 				data.responseHead ? h("pre", { className: "saker-wb-original" }, data.responseHead) : null,
 				data.responseBody ? h("h3", null, "响应正文") : null,
 				data.responseBody ? h("pre", { className: "saker-wb-original" }, data.responseBody) : null,
-				!data.responseHead && !data.responseBody ? h("div", { className: "saker-wb-empty" }, "这条记录没有可读响应原文。") : null,
-				data.responseBodyEncoding ? h("small", { className: "saker-wb-sub" }, "正文编码：" + data.responseBodyEncoding) : null);
+				!data.responseHead && !data.responseBody ? h("div", { className: "saker-wb-empty" },
+					check === "missing" ? "缺少已保存的响应原文；索引存在不等于原文可读。" :
+					(wbReceiptReasonLabel(data.receiptCheckReason) || data.outcome || "这条记录没有可读响应原文。")) : null,
+				data.responseBodyEncoding ? h("small", { className: "saker-wb-sub" }, "正文编码：" + data.responseBodyEncoding) : null,
+				partial ? h("div", { className: "saker-wb-notice warn" }, "响应只保存了部分：已保存 " + capturedText + "，已收到 " + responseText + "。") : null,
+				data.previewTruncated ? h("div", { className: "saker-wb-notice" }, "预览有省略：只显示前 " + (data.previewLimit || 8192) + " 字符；导出的原件仍按保存内容读取。") : null);
 		}
 		if (tab === "source") {
 			return h("div", null,
 				h("p", null, "来源与引用只描述记录归属；不会把浏览记录当成已阅读原文。"),
 				h("dl", { className: "saker-wb-metadl" },
 					h("dt", null, "范围"), h("dd", null, props.selected.rootId || "未记录"),
-					h("dt", null, "来源"), h("dd", null, data.source || "未记录"),
+					h("dt", null, "来源"), h("dd", null, wbSourceLabel(data.source)),
+					isHttp ? h("dt", null, "回执校验") : null,
+					isHttp ? h("dd", null, wbReceiptCheckLabel(check) + (data.receiptCheckReason ? " · " + wbReceiptReasonLabel(data.receiptCheckReason) : "")) : null,
+					isHttp ? h("dt", null, "请求版本") : null,
+					isHttp ? h("dd", null, wbRequestVersionLabel(version) + (data.requestVersionReason ? " · " + wbReceiptReasonLabel(data.requestVersionReason) : "")) : null,
+					isHttp ? h("dt", null, "响应体") : null,
+					isHttp ? h("dd", null, bytesText) : null,
 					h("dt", null, "请求摘要"), h("dd", null, data.requestSha256 || "未知"),
 					h("dt", null, "响应摘要"), h("dd", null, data.responseSha256 || "未知"),
 					h("dt", null, "引用"), h("dd", null, (data.refs || []).map(function (ref) { return ref.kind + ":" + ref.id; }).join("、") || "未知")),
@@ -8174,11 +11452,12 @@ function SakerExecutionInspector(props) {
 	}
 	return h(SakerDetailFrame, {
 		label: "执行详情",
-		eyebrow: (props.selected.id || "执行") + " · 只读记录",
+		eyebrow: (props.selected.id || "执行") + " · " + (props.selected.rootId ? "范围 " + String(props.selected.rootId).slice(-8) : "只读记录"),
 		title: title,
 		headingRef: props.headingRef,
 		onClose: props.onClose,
 		back: props.back,
+		returnLabel: props.returnLabel,
 		tabs: h(SakerDetailTabs, { active: tab, onChange: props.onTab, items: [
 			{ id: "summary", label: "摘要" }, { id: "request", label: "请求" },
 			{ id: "response", label: "响应" }, { id: "source", label: "来源" }] }),
@@ -8235,6 +11514,16 @@ function SakerMaterialInspector(props) {
 				state.error ? h(SakerInspectorError, { message: "本次刷新失败：" + state.error, stale: true, onRetry: props.onRetry }) : null);
 		}
 		if (tab === "original") {
+			if (data.kind === "image") {
+				return h("div", null,
+					data.missing ? h("div", { className: "saker-wb-error" }, "索引仍在，但本地图片缺失或不可读；不会伪造预览。") : null,
+					data.base64 ? h("figure", { className: "saker-image-preview" },
+						h("img", { src: "data:" + (data.mimeType || "image/png") + ";base64," + data.base64,
+							alt: data.name || "已保存的证据图片" }),
+						h("figcaption", null, (data.name || data.id) + " · " + (data.totalBytes != null ? data.totalBytes + " 字节" : "大小未知"))) :
+						h("div", { className: "saker-wb-empty" }, data.previewAvailable === false ? "图片超过预览上限，只保留元数据。" : "没有可读图片。"),
+					h("div", { className: "saker-wb-callout" }, "图片读取自已保存字节；打开或缩放不会访问目标。"));
+			}
 			return h("div", null,
 				data.missing ? h("div", { className: "saker-wb-error" }, "索引仍在，但本地文件缺失或不可读；不会伪造原文。") : null,
 				data.preview ? h("pre", { className: "saker-wb-original" }, data.preview) : h("div", { className: "saker-wb-empty" }, "没有可读正文。"),
@@ -8275,6 +11564,7 @@ function SakerMaterialInspector(props) {
 		headingRef: props.headingRef,
 		onClose: props.onClose,
 		back: props.back,
+		returnLabel: props.returnLabel,
 		tabs: h(SakerDetailTabs, { active: tab, onChange: props.onTab, items: [
 			{ id: "summary", label: "摘要" }, { id: "original", label: "原文" }, { id: "source", label: "来源" }] }),
 		footer: props.onOpenTask ? h("button", { type: "button", className: "saker-wb-btn", onClick: props.onOpenTask }, "打开任务") : null,
@@ -8295,20 +11585,24 @@ function SakerAssetInspector(props) {
 					h("dt", null, "任务"), h("dd", null, props.selected.rootId || "未记录"),
 					h("dt", null, "类型"), h("dd", null, row.kind || "文件"),
 					h("dt", null, "标识"), h("dd", null, row.id || "未知"),
-					h("dt", null, "范围"), h("dd", null, row.inScope === true ? "范围内" : row.inScope === false ? "范围外" : "未记录"),
-					h("dt", null, "账号"), h("dd", null, row.authContext || "未记录"),
+					h("dt", null, "范围"), h("dd", null, wbScopeStateLabel(wbScopeState(row))),
+					h("dt", null, "账号"), h("dd", null, row.authContext ? wbIdentityLabel(row.authContext) : "未记录"),
 					h("dt", null, "格式"), h("dd", null, row.format || "未记录")));
 		}
+		var scope = wbScopeState(row);
+		var confirmation = wbConfirmationState(row);
 		return h("div", null,
 			h("div", { className: "saker-wb-chiprow" },
 				h("span", { className: "saker-wb-chip" }, row.kind || "文件"),
-				h("span", { className: "saker-wb-chip " + (row.inScope === false ? "warn" : "ok") },
-					row.inScope === true ? "范围内" : row.inScope === false ? "范围外" : "未记录范围")),
+				row.kind === "request"
+					? h("span", { className: "saker-wb-chip " + (confirmation === "confirmed" ? "ok" : confirmation === "unconfirmed" ? "warn" : "") }, wbConfirmationLabel(confirmation))
+					: h("span", { className: "saker-wb-chip " + (scope === "in" ? "ok" : scope === "out" ? "bad" : "warn") }, wbScopeStateLabel(scope))),
 			h("dl", { className: "saker-wb-metadl" },
 				h("dt", null, "对象"), h("dd", null, title),
 				h("dt", null, "标识"), h("dd", null, row.id || "未知"),
-				h("dt", null, "状态"), h("dd", null, row.reachable === true ? "已观察可达" : row.valid === true ? "请求已确认" : "未记录"),
-				h("dt", null, "账号"), h("dd", null, row.authContext || "未记录"),
+				h("dt", null, "状态"), h("dd", null, row.kind === "request" ? wbConfirmationLabel(confirmation) :
+					row.reachable === true ? "已观察可达" : row.reachable === false ? "已观察不可达" : "可达性未记录"),
+				h("dt", null, "账号"), h("dd", null, row.authContext ? wbIdentityLabel(row.authContext) : "未记录"),
 				h("dt", null, "大小"), h("dd", null, row.bytes != null ? row.bytes + " 字节" : "未记录")),
 			requests.length ? h("section", { className: "saker-wb-detailsec" }, h("h3", null, "关联 HTTP 请求"),
 				requests.map(function (request) {
@@ -8326,9 +11620,10 @@ function SakerAssetInspector(props) {
 				})) : null,
 			receipts.length ? h("section", { className: "saker-wb-detailsec" }, h("h3", null, "HTTP 回执"),
 				h("div", { className: "saker-wb-linklist" }, receipts.map(function (receipt) {
+					var check = wbReceiptCheckValue(receipt);
 					return h("div", { key: receipt.id, className: "saker-wb-linkrow" },
-						h("span", { className: "saker-wb-chip " + (receipt.status >= 200 && receipt.status < 400 ? "ok" : "warn") },
-							receipt.status != null ? "HTTP " + receipt.status : "回执"),
+						h("span", { className: "saker-wb-chip" }, wbHttpStatusText(receipt)),
+						h("span", { className: "saker-wb-chip " + wbReceiptCheckTone(check) }, wbReceiptCheckLabel(check)),
 						h("span", { className: "saker-wb-cell-main" }, receipt.id),
 						props.onOpenReceipt ? h("button", { type: "button", className: "saker-wb-btn",
 							onClick: function () { props.onOpenReceipt(receipt, row); } }, "查看回执") : null);
@@ -8342,6 +11637,7 @@ function SakerAssetInspector(props) {
 		headingRef: props.headingRef,
 		onClose: props.onClose,
 		back: props.back,
+		returnLabel: props.returnLabel,
 		tabs: h(SakerDetailTabs, { active: tab, onChange: props.onTab, items: [
 			{ id: "summary", label: "摘要" }, { id: "source", label: "来源" }] }),
 		footer: props.onOpenTask ? h("div", { className: "saker-wb-row" },
@@ -8350,25 +11646,45 @@ function SakerAssetInspector(props) {
 }
 function SakerGraphInspector(props) {
 	var node = props.selected.node || {};
+	var refs = Array.isArray(node.sourceRefs) ? node.sourceRefs : [];
+	var receipts = props.relatedReceipts || node.relatedReceipts || [];
 	return h(SakerDetailFrame, {
-		label: "测试路径节点详情",
-		eyebrow: (props.selected.id || "节点") + " · 测试路径",
+		label: props.assetView ? "资产节点详情" : props.coverageView ? "覆盖节点详情" : "测试路径节点详情",
+		eyebrow: (props.assetView ? "资产图" : props.coverageView ? "覆盖图" : "探索链路") + " / " + wbGraphKindLabel(node.kind),
 		title: node.title || node.id || "测试路径节点",
 		headingRef: props.headingRef,
 		onClose: props.onClose,
 		back: props.back,
+		returnLabel: props.returnLabel,
 		tabs: h("div", { className: "saker-wb-chiprow" }, h("span", { className: "saker-wb-chip" }, wbGraphKindLabel(node.kind))),
 		footer: props.onOpenNode ? h("button", { type: "button", className: "saker-wb-btn primary",
-			onClick: function () { props.onOpenNode(node); } }, "查看对应记录") : null,
+			onClick: function () { props.onOpenNode(node); } }, refs.length ? "打开首个来源" : "查看对应记录") : null,
 	}, h("div", null,
 		h("dl", { className: "saker-wb-metadl" },
-			h("dt", null, "标识"), h("dd", null, node.id || props.selected.id),
+			props.assetView && node.subtitle ? h("dt", null, "地址") : null,
+			props.assetView && node.subtitle ? h("dd", null, node.subtitle) : null,
 			h("dt", null, "类型"), h("dd", null, wbGraphKindLabel(node.kind)),
-			h("dt", null, "状态"), h("dd", null, wbNodeStateLabel(node.state)),
-			h("dt", null, "来源"), h("dd", null, (node.sourceRefs || []).map(function (ref) { return ref.kind + ":" + ref.id; }).join("、") || "未记录")),
-		node.sourceRefs ? h("section", { className: "saker-wb-detailsec" }, h("h3", null, "来源引用"),
-			h("pre", null, JSON.stringify(node.sourceRefs, null, 2))) : null,
-		h("div", { className: "saker-wb-callout" }, "只有真实引用会画成边；孤立项保持单列。")));
+			h("dt", null, "状态"), h("dd", null, props.assetView && node.kind === "asset" ? wbScopeStateLabel(node.state) : wbNodeStateLabel(node.state))),
+		refs.length ? h("section", { className: "saker-wb-detailsec" }, h("h3", null,
+			node.sourceCount > refs.length ? "记录来源 · " + refs.length + " / " + node.sourceCount : "记录来源"),
+			h("div", { className: "saker-wb-linklist" }, refs.map(function (ref, index) {
+				var openable = ["receipt", "execution", "http", "request", "material", "file", "asset"].indexOf(String(ref.kind || "")) >= 0;
+				return h("div", { key: String(ref.kind || "ref") + ":" + String(ref.id || "") + ":" + index, className: "saker-wb-linkrow" },
+					h("span", { className: "saker-wb-chip" }, wbEvidenceRefKindLabel(ref.kind)),
+					h("span", { className: "saker-wb-cell-main" }, ref.id || "未记录标识"),
+					props.onOpenSourceRef ? h("button", { type: "button", className: "saker-wb-btn",
+						disabled: !openable, title: openable ? "" : "该来源只有摘要，没有可打开的原件",
+						onClick: function () { props.onOpenSourceRef(ref, node); } }, openable ? "打开" : "仅摘要") : null);
+			}))) : h("div", { className: "saker-wb-empty" }, props.assetView && node.kind === "asset"
+				? "从已保存的接口记录整理。选择接口可查看来源。" : "没有保存的来源。"),
+		receipts.length ? h("section", { className: "saker-wb-detailsec" }, h("h3", null, "保存的回执"),
+			h("div", { className: "saker-wb-linklist" }, receipts.map(function (receipt) {
+				return h("div", { key: (receipt.rootId || "") + ":" + receipt.id, className: "saker-wb-linkrow" },
+					h("span", { className: "saker-wb-chip" }, receipt.status == null ? "回执" : String(receipt.status)),
+					h("span", { className: "saker-wb-cell-main" }, receipt.id),
+					props.onOpenReceipt ? h("button", { type: "button", className: "saker-wb-btn",
+						onClick: function () { props.onOpenReceipt(receipt, node); } }, "查看保存的回执") : null);
+			}))) : null));
 }
 function SakerHandoffPanel(props) {
 	var state = props.state || {};
@@ -8385,16 +11701,21 @@ function SakerHandoffPanel(props) {
 				props.onOpenFindings ? h("button", { type: "button", className: "saker-wb-btn", onClick: props.onOpenFindings }, "查看任务发现") : null,
 				props.onOpenAssets ? h("button", { type: "button", className: "saker-wb-btn", onClick: props.onOpenAssets }, "查看资产与文件") : null,
 				h("button", { type: "button", className: "saker-wb-btn", onClick: props.onClose }, "关闭"),
-				h("button", { type: "button", className: "saker-wb-btn primary", disabled: !data.snapshot || props.state.loading || props.downloading,
+				h("button", { type: "button", className: "saker-wb-btn primary", disabled: !data.snapshot || props.state.loading || state.stale || props.downloading,
 				onClick: props.onDownload }, props.downloading ? "生成中…" : "下载报告包"))),
 			state.loading ? h(SakerInspectorLoading, { label: "正在生成报告预览…" }) : null,
 		state.error ? h(SakerInspectorError, { message: "报告预览读取失败：" + state.error, onRetry: props.onRetry }) : null,
+		state.stale ? h("div", { className: "saker-wb-notice warn", role: "status" },
+			h("span", null, "导出内容已变化；当前预览的下载已禁用。"),
+			h("button", { type: "button", className: "saker-wb-btn", onClick: props.onRetry }, "刷新预览")) : null,
 		data.preview || data.files ? h("div", { className: "saker-wb-taskgrid" },
 			h("section", { className: "saker-wb-band" },
 				h("div", { className: "saker-wb-bandhead" }, h("h2", null, "范围与身份"), h("span", { className: "saker-wb-chip" }, wbBusinessLabel(root.businessState))),
 				h("dl", { className: "saker-wb-metadl" },
 					h("dt", null, "任务"), h("dd", null, wbRootTitle(root)),
 					h("dt", null, "范围"), h("dd", null, data.scope || root.targetSummary || root.title || "未记录"),
+					h("dt", null, "项目 / 环境"), h("dd", null, [data.projectKey, data.environmentId].filter(Boolean).join(" · ") || "未记录"),
+					h("dt", null, "轮次"), h("dd", null, data.roundId || root.roundId || "未记录"),
 					h("dt", null, "身份"), h("dd", null, (data.identities || []).length ? (data.identities || []).join("、") +
 						(data.identityUnknown ? " · 另有 " + data.identityUnknown + " 条未记录身份" : "") : "未记录身份"),
 					h("dt", null, "结论"), h("dd", null, "有效 " + (data.confirmedFindings || 0) + " 条"),
@@ -8429,8 +11750,13 @@ function SakerRootsTable(props) {
 			return h("th", { key: label, className: index >= 3 ? "saker-col-secondary" : "" }, label);
 		}))),
 		h("tbody", null, rows.map(function (row) {
-			return h("tr", { key: row.rootId, tabIndex: 0, onClick: function () { props.onOpen && props.onOpen(row.rootId); },
-				onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onOpen && props.onOpen(row.rootId); } } },
+			var key = "task:" + String(row.rootId || "");
+			var selected = props.selectedKey === key;
+			return h("tr", { key: row.rootId, tabIndex: 0, "data-saker-row": key,
+				"aria-selected": selected ? "true" : "false",
+				className: selected ? "selected" : "",
+				onClick: function () { props.onOpen && props.onOpen(row.rootId, null, row); },
+				onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onOpen && props.onOpen(row.rootId, null, row); } } },
 				h("td", null, h("div", { className: "saker-wb-cell-main" },
 					/按当前会话|^$/.test(String(row.title || "")) && row.targetSummary ? row.targetSummary : row.title),
 					h("div", { className: "saker-wb-cell-sub" }, [row.taskKind || "", row.targetSummary && row.targetSummary !== row.title ? row.targetSummary : "",
@@ -8466,7 +11792,9 @@ function SakerFindingDetail(props) {
 				h("p", { style: { margin: "4px 0" } }, data.summary || ""),
 				h("div", { className: "saker-wb-row", style: { flexWrap: "wrap", margin: "8px 0" } },
 					props.onOpenConversation ? h("button", { className: "saker-wb-btn", onClick: props.onOpenConversation }, "返回原会话") : null,
-			h("button", { className: "saker-wb-btn", onClick: props.onRetest }, "发起复测"),
+			h("button", { className: "saker-wb-btn", disabled: data.attribution?.archived === true,
+				title: data.attribution?.archived === true ? "历史轮次只读，不能从旧轮发起复测" : "",
+				onClick: props.onRetest }, "发起复测"),
 					props.onOpenEvidence && receipts[0] ? h("button", { className: "saker-wb-btn", onClick: function () { props.onOpenEvidence({ id: receipts[0].id, kind: "request" }); } }, "打开首条原件") : null),
 				data.description ? h("div", null, h("h4", null, "结论与影响"), h("p", null, data.description), data.impact ? h("p", null, data.impact) : null) : null,
 				data.poc ? h("div", null, h("h4", null, "复现过程"), h("pre", null, data.poc)) : null,
@@ -8482,9 +11810,12 @@ function SakerFindingDetail(props) {
 						props.onOpenEvidence && match ? h("button", { className: "saker-wb-btn", onClick: function () { props.onOpenEvidence({ id: match.id, kind: "request" }); } }, "打开回执") : null);
 				})) : h("p", { className: "saker-wb-sub" }, "没有可读依据引用。"),
 				receipts.length ? h("div", null, h("h4", null, "执行回执"), h("div", { style: { display: "grid", gap: "8px" } }, receipts.map(function (receipt) {
+					var check = wbReceiptCheckValue(receipt);
+					var version = wbRequestVersionState(receipt);
 					return h("div", { key: receipt.id, className: "saker-wb-row" },
-						h("span", { className: "saker-wb-chip " + (receipt.current && receipt.integrityValid ? "ok" : "warn") }, receipt.status != null ? "HTTP " + receipt.status : "回执"),
-						h("span", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, receipt.id + (receipt.current === false ? " · 已失效" : "")),
+						h("span", { className: "saker-wb-chip" }, wbHttpStatusText(receipt)),
+						h("span", { className: "saker-wb-chip " + wbReceiptCheckTone(check) }, wbReceiptCheckLabel(check)),
+						h("span", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, receipt.id + (version === "historical" ? " · 历史请求版本" : "")),
 						props.onOpenEvidence ? h("button", { className: "saker-wb-btn", onClick: function () { props.onOpenEvidence({ id: receipt.id, kind: "request" }); } }, "查看") : null);
 				}))) : null,
 				h("h4", null, "复测历史"), retests.length ? h("div", { style: { display: "grid", gap: "8px" } }, retests.map(function (item, index) {
@@ -8512,16 +11843,21 @@ function SakerListToolbar(props) {
 		props.filters || null,
 		dirty ? h("button", { className: "saker-wb-btn", onClick: props.onClear || function () { props.onText(""); } }, "清除") : null,
 		h("span", { className: "saker-wb-spacer" }),
+		props.pagination ? h("div", { className: "saker-wb-toolbar-pager" }, props.pagination) : null,
 		h("span", { className: "saker-wb-sub", "aria-live": "polite" }, props.loadedLabel || ""));
 }
 function SakerPager(props) {
 	var page = props.page;
-	if (!page) return null;
+	if (!page || (props.compact && !props.hasPrev && !page.hasMore)) return null;
 	var total = Number(page.total) || 0;
 	var loaded = Number(props.loaded) || 0;
-	return h("div", { className: "saker-wb-pager" },
+	var inline = props.inline === true;
+	var pageIndex = Math.max(0, Number(props.pageIndex) || 0);
+	return h("div", { className: "saker-wb-pager" + (inline ? " is-inline" : "") },
 		h("button", { className: "saker-wb-btn", disabled: !props.hasPrev, onClick: props.onPrev }, "上一页"),
-		h("span", null, "当前 " + loaded + " 条 · 共 " + total + " 条" + (page.hasMore ? " · 还有下一页" : "")),
+		inline
+			? h("span", null, "第 " + (pageIndex + 1) + " 页" + (total ? " · 共 " + total + " 条" : ""))
+			: props.compact ? null : h("span", null, "当前 " + loaded + " 条 · 共 " + total + " 条" + (page.hasMore ? " · 还有下一页" : "")),
 		h("button", { className: "saker-wb-btn", disabled: !page.nextCursor, onClick: props.onNext }, "下一页"));
 }
 function SakerQueryError(props) {
@@ -8568,7 +11904,7 @@ function SakerAssetDetail(props) {
 		h("div", { className: "saker-wb-row" }, h("h3", { style: { flex: 1, marginTop: 0 } }, row.url || row.endpoint || row.name || row.id),
 			h("span", { className: "saker-wb-chip" }, row.kind || "material")),
 		h("div", { className: "saker-wb-sub" }, "id：" + (row.id || "—") + " · " + (row.inScope === true ? "范围内" : row.inScope === false ? "范围外" : "") +
-			(row.reachable === true ? " · 可达" : "") + (row.authContext ? " · 账号 " + row.authContext : "")),
+			(row.reachable === true ? " · 可达" : "") + (row.authContext ? " · 账号 " + wbIdentityLabel(row.authContext) : "")),
 		requests.length ? h("div", null, h("h4", null, "关联 HTTP 请求"),
 			requests.map(function (request) {
 				return h("div", { key: request.id, className: "saker-wb-row" },
@@ -8587,9 +11923,13 @@ function SakerAssetDetail(props) {
 			props.onOpenTask ? h("button", { className: "saker-wb-btn", onClick: props.onOpenTask }, "查看任务资产") : null,
 			h("button", { className: "saker-wb-btn", onClick: props.onClose }, "关闭")));
 }
-function SakerKnowledgePage(props) {
-	var sessionId = props.rootId || "";
+function SakerKnowledgePageLegacy(props) {
+	var rootId = props.rootId || "";
+	var tabState = useState(rootId ? "project" : "public"), tab = tabState[0], setTab = tabState[1];
+	var viewState = useState("library"), libraryView = viewState[0], setLibraryView = viewState[1];
+	var experienceState = useState("published"), experienceTab = experienceState[0], setExperienceTab = experienceState[1];
 	var textState = useState(""), text = textState[0], setText = textState[1];
+	var searchDraftState = useState(null), searchDraft = searchDraftState[0], setSearchDraft = searchDraftState[1];
 	var offsetState = useState(0), offset = offsetState[0], setOffset = offsetState[1];
 	var rowsState = useState([]), rows = rowsState[0], setRows = rowsState[1];
 	var loadingState = useState(false), loading = loadingState[0], setLoading = loadingState[1];
@@ -8597,156 +11937,987 @@ function SakerKnowledgePage(props) {
 	var nextState = useState(null), nextOffset = nextState[0], setNextOffset = nextState[1];
 	var selectedState = useState(null), selected = selectedState[0], setSelected = selectedState[1];
 	var detailState = useState(null), detail = detailState[0], setDetail = detailState[1];
-	var requestSeq = useRef(0);
+	var detailBusyState = useState(false), detailBusy = detailBusyState[0], setDetailBusy = detailBusyState[1];
+	var detailErrorState = useState(""), detailError = detailErrorState[0], setDetailError = detailErrorState[1];
+	var removeConfirmState = useState(false), removeConfirm = removeConfirmState[0], setRemoveConfirm = removeConfirmState[1];
+	var removeBusyState = useState(false), removeBusy = removeBusyState[0], setRemoveBusy = removeBusyState[1];
+	var removeErrorState = useState(""), removeError = removeErrorState[0], setRemoveError = removeErrorState[1];
+	var listNoticeState = useState(""), listNotice = listNoticeState[0], setListNotice = listNoticeState[1];
+	var previewState = useState(null), preview = previewState[0], setPreview = previewState[1];
+	var previewErrorState = useState(""), previewError = previewErrorState[0], setPreviewError = previewErrorState[1];
+	var importingState = useState(false), importing = importingState[0], setImporting = importingState[1];
+	var acknowledgeState = useState(false), acknowledge = acknowledgeState[0], setAcknowledge = acknowledgeState[1];
+	var historyState = useState([]), history = historyState[0], setHistory = historyState[1];
+	var preferenceState = useState(null), preference = preferenceState[0], setPreference = preferenceState[1];
+	var preferenceBusyState = useState(false), preferenceBusy = preferenceBusyState[0], setPreferenceBusy = preferenceBusyState[1];
+	var preferenceErrorState = useState(""), preferenceError = preferenceErrorState[0], setPreferenceError = preferenceErrorState[1];
+	var preferenceNoticeState = useState(""), preferenceNotice = preferenceNoticeState[0], setPreferenceNotice = preferenceNoticeState[1];
+	var knownEnabledState = useState(false), knownEnabled = knownEnabledState[0], setKnownEnabled = knownEnabledState[1];
+	var knownStrategyState = useState("web-first"), knownStrategy = knownStrategyState[0], setKnownStrategy = knownStrategyState[1];
+	var requestSeq = useRef(0), entrySeq = useRef(0);
+	var searchComposing = useRef(false);
+	var packageSeq = useRef(0), fileInput = useRef(null), documentInput = useRef(null), detailTitle = useRef(null), listSearch = useRef(null);
+	var entryButtons = useRef(new Map()), originEntry = useRef("");
+	var restoreEntryFocus = useRef(""), restoreEntryTitle = useRef("");
+	var preferenceSeq = useRef(0), scopeEpoch = useRef(0), rootIdRef = useRef(rootId);
+	rootIdRef.current = rootId;
+	var retryState = useState(0), retry = retryState[0], setRetry = retryState[1];
+	var initialHistoryRouted = useRef(false), initialScopeRouted = useRef(false), preferenceHeading = useRef(null);
+	var scopeSession = (tab === "public" || tab === "history") ? "" : rootId;
+	var scopeReady = !scopeSession || props.scopeReady !== false;
 	var debouncedState = useState(""), debounced = debouncedState[0], setDebounced = debouncedState[1];
 	useEffect(function () {
 		var timer = setTimeout(function () { setDebounced(text.trim()); setOffset(0); }, 220);
 		return function () { clearTimeout(timer); };
 	}, [text]);
 	useEffect(function () {
-		if (!sessionId) { setRows([]); setNextOffset(null); setLoading(false); setError(""); return; }
+		if (!props.settingsMode || !rootId) { setPreference(null); setPreferenceError(""); return undefined; }
+		var live = true;
+		var targetSession = rootId;
+		var sequence = ++preferenceSeq.current;
+		setPreference(null); setPreferenceBusy(true); setPreferenceError(""); setPreferenceNotice("");
+		api("chat.settings", { sessionId: targetSession }).then(function (value) {
+			if (!live || sequence !== preferenceSeq.current || rootIdRef.current !== targetSession) return;
+			if (!value || value.ok === false) throw Error(value && value.error || "读取知识查询偏好失败");
+			var view = value.settingsView || {};
+			var knowledge = view.effective && view.effective.knowledge || {};
+			setPreference(view);
+			setKnownEnabled(knowledge.enabled === true);
+			setKnownStrategy(knowledge.strategy || "web-first");
+		}).catch(function (failure) {
+			if (live && sequence === preferenceSeq.current && rootIdRef.current === targetSession) {
+				setPreference(null); setPreferenceError(wbErrorText(failure));
+			}
+		}).finally(function () {
+			if (live && sequence === preferenceSeq.current && rootIdRef.current === targetSession) setPreferenceBusy(false);
+		});
+		return function () { live = false; };
+	}, [rootId, props.settingsMode, props.tick]);
+	useEffect(function () {
+		entrySeq.current++; packageSeq.current++; scopeEpoch.current++;
+		setOffset(0); setRows([]); setNextOffset(null); setSelected(null); setDetail(null); setPreview(null); setPreviewError("");
+		setRemoveConfirm(false); setRemoveBusy(false); setRemoveError(""); setListNotice("");
+	}, [tab, experienceTab, scopeSession, rootId]);
+	useEffect(function () {
+		if (selected || !restoreEntryFocus.current) return undefined;
+		var key = restoreEntryFocus.current;
+		var title = restoreEntryTitle.current;
+		var timers = [], cleared = false;
+		function target() {
+			return entryButtons.current.get(key)
+				|| Array.from(document.querySelectorAll(".saker-settings-list button"))
+					.find(function (button) { return title && String(button.textContent || "").trim().startsWith(title); });
+		}
+		function tryFocus() {
+			if (selected || cleared) return;
+			var node = target();
+			if (node && node.isConnected && node.getClientRects().length) node.focus({ preventScroll: true });
+		}
+		function clearTarget() {
+			cleared = true;
+			restoreEntryFocus.current = "";
+			restoreEntryTitle.current = "";
+		}
+		var frame = requestAnimationFrame(tryFocus);
+		[120, 350, 700, 1100].forEach(function (delay) {
+			timers.push(setTimeout(tryFocus, delay));
+		});
+		timers.push(setTimeout(clearTarget, 1450));
+		return function () {
+			cancelAnimationFrame(frame);
+			timers.forEach(clearTimeout);
+		};
+	}, [selected, rows, loading, tab, offset]);
+	useEffect(function () {
 		var current = ++requestSeq.current;
+		if (!scopeReady) { setLoading(false); return; }
 		setLoading(true); setError("");
-		api("knowledge.list", { sessionId: sessionId, query: debounced, limit: 30, offset: offset })
-			.then(function (value) {
-				if (current !== requestSeq.current) return;
-				if (!value || value.ok === false) throw Error((value && value.error) || "读取知识库失败");
-				setRows(value.rows || []); setNextOffset(value.nextOffset ?? null);
-			})
-			.catch(function (failure) { if (current === requestSeq.current) setError(wbErrorText(failure)); })
-			.finally(function () { if (current === requestSeq.current) setLoading(false); });
-	}, [sessionId, debounced, offset, props.tick]);
-	useEffect(function () { setSelected(null); setDetail(null); setOffset(0); }, [sessionId]);
+		var pending = tab === "experience" && experienceTab === "pending";
+		var request;
+		if (pending) {
+			if (!rootId) {
+				setRows([]); setNextOffset(null); setLoading(false);
+				setError("");
+				return;
+			}
+			request = api("knowledge.pending", { sessionId: rootId });
+		} else if (tab === "history") {
+			request = api("knowledge.legacy-list", { query: debounced, offset: offset, limit: 30 });
+		} else {
+			var options = { sessionId: scopeSession, query: debounced, limit: 30, offset: offset };
+			if (tab === "public") { options.scope = "public"; options.visibility = "global"; }
+			else if (tab === "project") {
+				if (!rootId) {
+					setRows([]); setNextOffset(null); setLoading(false);
+					setError("");
+					return;
+				}
+				options.scope = "project"; options.visibility = "project";
+			} else {
+				options.visibility = rootId ? "project" : "global";
+				options.sourceKind = "curation";
+			}
+			request = api("knowledge.list", options);
+		}
+		request.then(function (value) {
+			if (current !== requestSeq.current) return;
+			if (!value || value.ok === false) throw Error((value && value.error) || "读取知识库失败");
+			var items = value.rows || [];
+			if (pending && debounced) items = items.filter(function (row) {
+				return String(row.title || "").toLowerCase().includes(debounced.toLowerCase());
+			});
+			setRows(items); setNextOffset(!pending && value.nextOffset != null ? value.nextOffset : null);
+			if (tab === "public") api("knowledge.package-history", {}).then(function (answer) {
+				if (current === requestSeq.current && answer && answer.ok) setHistory(answer.rows || []);
+			}).catch(function () {});
+		}).catch(function (failure) {
+			if (current === requestSeq.current) setError(wbErrorText(failure));
+		}).finally(function () { if (current === requestSeq.current) setLoading(false); });
+		return function () { if (current === requestSeq.current) requestSeq.current++; };
+	}, [tab, experienceTab, scopeSession, scopeReady, debounced, offset, props.tick, retry]);
+	useEffect(function () {
+		if (initialScopeRouted.current || !rootId) return;
+		initialScopeRouted.current = true;
+		if (tab === "public") {
+			resetKnowledgeListForSwitch();
+			setTab("project");
+		}
+	}, [rootId]);
+	useEffect(function () {
+		if (initialHistoryRouted.current || tab !== "public" || loading || error || !props.legacy?.available) return;
+		if (rootId) return;
+		if (rows.length) return;
+		initialHistoryRouted.current = true;
+		resetKnowledgeListForSwitch();
+		setTab("history");
+	}, [tab, loading, error, rows.length, props.legacy?.available]);
 	function openEntry(row) {
-		setSelected(row); setDetail(null);
-		api("knowledge.read", { sessionId: sessionId, sourceId: row.sourceId, maxBytes: 8192 })
+		var current = ++entrySeq.current;
+		setSelected(row); setDetail(null); setDetailError(""); setDetailBusy(false);
+		setRemoveConfirm(false); setRemoveBusy(false); setRemoveError("");
+		api("knowledge.read", { sessionId: scopeSession, scope: tab === "public" ? "public" : undefined,
+			sourceId: row.sourceId, ref: row.ref || undefined, maxBytes: 8192 })
 			.then(function (value) {
+				if (current !== entrySeq.current) return;
 				if (!value || value.ok === false) throw Error((value && value.error) || "读取资料失败");
 				setDetail(value);
 			})
-			.catch(function (failure) { setDetail({ error: wbErrorText(failure) }); });
+			.catch(function (failure) { if (current === entrySeq.current) setDetail({ error: wbErrorText(failure) }); });
 	}
-	if (!sessionId) return h("div", { className: "saker-wb-empty" }, "先选择一个测试任务，再查看该项目导入的文档；正文只会在你打开时读取。");
-	var content = detail && detail.error ? h("div", { className: "saker-wb-error" }, detail.error) :
-		detail ? h("div", null, h("div", { className: "saker-wb-sub" }, (selected.title || selected.sourceLabel) + " · " + (selected.location || "")),
-			selected.review ? h("div", { className: "saker-wb-callout" },
-				"来源：" + (selected.review.sourceStateLabel || "来源待核")
-				+ (selected.review.verification ? " · " + selected.review.verification : "")
-				+ (selected.review.conditions ? " · 适用条件：" + selected.review.conditions : "")
-				+ (selected.review.sources ? " · 引用：" + selected.review.sources : "")) : null,
-			h("pre", null, detail.text || detail.section || detail.content || JSON.stringify(detail, null, 2).slice(0, 8000))) :
-			h("div", { className: "saker-wb-sub" }, "选一条资料，读取它的真实章节；列表不会预加载全文。");
-  return h("div", { className: "saker-wb-split saker-knowledge" },
-		h("div", { className: "saker-wb-main" },
-			h(SakerListToolbar, { text: text, onText: setText, placeholder: "搜索标题、位置或来源",
-				loadedLabel: loading ? "读取中…" : "显示 " + rows.length + " 条" + (nextOffset !== null ? " · 还有更多" : "") }),
-			error ? h("div", { className: "saker-wb-error", role: "alert" }, "读取知识库失败：" + error) : null,
-			loading && !rows.length ? h("div", { className: "saker-wb-empty" }, "读取中…") : null,
-			!loading && !rows.length ? h("div", { className: "saker-wb-empty" }, text ? "没有匹配的文档。清空搜索或更换关键词。" : "这个项目还没有导入文档；可在会话中导入后回到这里查看。") : null,
-			h("div", { className: "saker-wb-cards" }, rows.map(function (row) {
-				return h("button", { key: row.docId, type: "button", className: "saker-wb-card saker-wb-cardbtn" + (selected && selected.docId === row.docId ? " active" : ""),
-					onClick: function () { openEntry(row); } },
-					h("div", { className: "saker-wb-row" }, h("b", { style: { flex: 1 } }, row.title || row.sourceLabel || row.sourceId),
-						row.review && row.review.sourceState && row.review.sourceState !== "source-indexed"
-							? h("span", { className: "saker-wb-chip " + (row.review.sourceState === "source-unverified" ? "warn" : "") }, row.review.sourceStateLabel)
-							: null,
-						h("span", { className: "saker-wb-chip" }, row.applicability || "unknown")),
-					h("div", { className: "saker-wb-sub" }, (row.location || "—") + " · " + (row.sourceKind || row.status || "") +
-						(row.updatedAt ? " · " + wbTime(row.updatedAt) : "")));
-			})),
-			h(SakerPager, { page: nextOffset !== null ? { total: offset + rows.length + 1, hasMore: true, nextCursor: "next" } : { total: offset + rows.length, hasMore: false },
-				loaded: rows.length, hasPrev: offset > 0, onPrev: function () { setOffset(Math.max(0, offset - 30)); }, onNext: function () { if (nextOffset !== null) setOffset(nextOffset); } })),
-		h("aside", { className: "saker-wb-detail" },
-			h("div", { className: "saker-wb-row" }, h("h3", { style: { flex: 1, margin: 0 } }, selected ? (selected.title || "文档正文") : "文档正文"),
-				selected ? h("button", { className: "saker-wb-btn", onClick: function () { setSelected(null); setDetail(null); } }, "关闭") : null),
-			content));
+	function readMore() {
+		if (!selected || !detail?.nextCursor || detailBusy) return;
+		var current = ++entrySeq.current;
+		setDetailBusy(true); setDetailError("");
+		api("knowledge.read", { sessionId: scopeSession, scope: tab === "public" ? "public" : undefined,
+			sourceId: selected.sourceId, ref: selected.ref || undefined, maxBytes: 8192, cursor: detail.nextCursor })
+			.then(function (page) {
+				if (current !== entrySeq.current) return;
+				if (!page?.ok) throw Error(page?.error || "读取下一段失败");
+				var gap = page.sectionIndex === detail.sectionIndex ? "" : "\n\n";
+				setDetail(Object.assign({}, detail, { text: detail.text + gap + page.text,
+					sectionIndex: page.sectionIndex, nextCursor: page.nextCursor }));
+			})
+			.catch(function (failure) { if (current === entrySeq.current) setDetailError(wbErrorText(failure)); })
+			.finally(function () { if (current === entrySeq.current) setDetailBusy(false); });
+	}
+	function choosePackage(file) {
+		if (!file) return;
+		var request = ++packageSeq.current;
+		setPreviewError(""); setPreview(null); setAcknowledge(false);
+		var encoded = "";
+		fileBase64(file).then(function (base64) {
+			encoded = base64;
+			if (request !== packageSeq.current) return null;
+			return api("knowledge.package-preview", { sessionId: scopeSession, base64: base64,
+				packageScope: tab === "project" ? "project" : "public" });
+		}).then(function (value) {
+			if (request !== packageSeq.current) return;
+			if (!value || value.ok === false) throw Error((value && value.error) || "预览资料包失败");
+			setPreview(Object.assign({}, value, { base64: encoded }));
+		}).catch(function (failure) { if (request === packageSeq.current) setPreviewError(wbErrorText(failure)); });
+	}
+	function importDocuments(files) {
+		var list = Array.from(files || []);
+		if (!rootId || !list.length || importing) return;
+		var targetRoot = rootId;
+		var epoch = scopeEpoch.current;
+		setImporting(true); setPreviewError(""); setPreferenceNotice("");
+		var chain = Promise.resolve();
+		list.forEach(function (file) {
+			chain = chain.then(function () { return fileBase64(file); }).then(function (base64) {
+				return api("knowledge.import-base64", { sessionId: rootId, name: file.name, title: file.name, base64: base64 });
+			}).then(function (value) {
+				if (!value || value.ok === false) throw Error(value && value.error || ("导入失败：" + file.name));
+			});
+		});
+		chain.then(function () {
+			if (epoch !== scopeEpoch.current || rootIdRef.current !== targetRoot) return;
+			setOffset(0); setRetry(function (value) { return value + 1; });
+			setPreferenceNotice("已导入 " + list.length + " 份文档到当前项目资料。");
+		}).catch(function (failure) {
+			if (epoch !== scopeEpoch.current || rootIdRef.current !== targetRoot) return;
+			var message = wbErrorText(failure);
+			setPreviewError(message);
+			if (/其他范围|重新预览|目标范围|target/i.test(message)) setPreview(null);
+		})
+			.finally(function () {
+				if (epoch === scopeEpoch.current && rootIdRef.current === targetRoot) setImporting(false);
+			});
+	}
+	function savePreference() {
+		if (!rootId || !preference || preferenceBusy) return;
+		var targetSession = rootId;
+		var sequence = ++preferenceSeq.current;
+		setPreferenceBusy(true); setPreferenceError(""); setPreferenceNotice("");
+		api("task.settings", { sessionId: targetSession,
+			requestId: "knowledge-preference-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10),
+			expected: { settingsRevision: preference.settingsRevision, sceneRevision: preference.sceneRevision,
+				roundId: preference.roundId },
+			patch: { knowledge: { enabled: knownEnabled === true, strategy: knownStrategy || "web-first" } } })
+			.then(function (value) {
+				if (sequence !== preferenceSeq.current || rootIdRef.current !== targetSession) return;
+				if (!value || value.ok === false) throw Error(value && value.error || "保存知识查询偏好失败");
+				var view = value.settingsView || preference;
+				var knowledge = view.effective && view.effective.knowledge || {};
+				setPreference(view);
+				setKnownEnabled(knowledge.enabled === true);
+				setKnownStrategy(knowledge.strategy || "web-first");
+				setPreferenceNotice(value.noChange ? "查询偏好没有变化。" : "查询偏好已保存；不会自动查询或打开当前会话。");
+			})
+			.catch(function (failure) {
+				if (sequence !== preferenceSeq.current || rootIdRef.current !== targetSession) return;
+				var saved = preference && preference.effective && preference.effective.knowledge || {};
+				setKnownEnabled(saved.enabled === true);
+				setKnownStrategy(saved.strategy || "web-first");
+				setPreferenceError(wbErrorText(failure) + "；控件已回到上次保存值。");
+			})
+			.finally(function () {
+				if (sequence === preferenceSeq.current && rootIdRef.current === targetSession) setPreferenceBusy(false);
+			});
+	}
+	function importPackage() {
+		if (!preview || importing) return;
+		var epoch = scopeEpoch.current;
+		var targetSession = scopeSession;
+		var previewDigest = preview.packageDigest;
+		setImporting(true); setPreviewError("");
+		api("knowledge.package-import", { sessionId: targetSession, base64: preview.base64,
+			packageScope: preview.scope === "public" ? "public" : "project",
+			expectedTargetKey: preview.targetKey,
+			expectedPackageDigest: preview.packageDigest, expectedIndexRevision: preview.indexRevision,
+			acknowledgeRejected: acknowledge }).then(function (value) {
+			if (epoch !== scopeEpoch.current || previewDigest !== preview?.packageDigest) return;
+			if (!value || value.ok === false) throw Error((value && value.error) || "导入资料包失败");
+			setPreview(null); setOffset(0); setRetry(function (value) { return value + 1; });
+		}).catch(function (failure) {
+			if (epoch === scopeEpoch.current && previewDigest === preview?.packageDigest) setPreviewError(wbErrorText(failure));
+		}).finally(function () {
+			if (epoch === scopeEpoch.current) setImporting(false);
+		});
+	}
+	var tabs = [["public", "公共公告"], ["project", "项目资料"], ["experience", "经验"], ["history", "历史资料"]];
+	var content = detail && detail.error ? h("div", { className: "saker-wb-error", role: "alert" }, detail.error) :
+		detail ? h("div", { className: "saker-kb-detailbody" },
+			detail.withdrawn ? h("div", { className: "saker-wb-callout" }, "该版本已撤回") : null,
+			detail.historical ? h("div", { className: "saker-wb-notice" }, "当时引用 · 当前版另可对照") : null,
+			h("dl", { className: "saker-wb-metadl" },
+				h("dt", null, "编号"), h("dd", null, detail.announcement?.identifier || selected?.identifier || selected?.sourceId || "未记录"),
+				h("dt", null, "来源"), h("dd", null, detail.sourceLabel || selected?.sourceLabel || "未记录"),
+				h("dt", null, "发布日期"), h("dd", null, detail.sourceDate ? wbTime(detail.sourceDate) : "未记录"),
+				h("dt", null, "受影响范围"), h("dd", null, detail.announcement?.affectedScope || "未记录"),
+				h("dt", null, "修复版本"), h("dd", null, detail.announcement?.fixedVersion || "未记录"),
+				h("dt", null, "配置条件"), h("dd", null, detail.announcement?.conditions || detail.review?.conditions || "未记录"),
+				h("dt", null, "适用性"), h("dd", null, ({ applicable: "适用", "not-applicable": "不适用",
+					unknown: "未知", "source-conflict": "来源冲突" })[detail.applicability] || "未知")),
+			h("pre", { className: "saker-wb-original" }, detail.text || "")) :
+			h("div", { className: "saker-wb-empty" }, tab === "project" && !rootId
+				? h("div", null,
+					h("strong", null, "项目资料需要先选择项目"),
+					h("p", null, "公共公告仍可浏览；在页面顶部选择任务轮次，或到「项目与目标」选择项目。"),
+					props.onChooseProject ? h("button", { type: "button", className: "saker-wb-btn",
+						onClick: props.onChooseProject }, "选择项目") : null)
+				: "选一条资料，读取实际章节；列表不会预加载全文。");
+	function resetKnowledgeListForSwitch() {
+		entrySeq.current++; packageSeq.current++; requestSeq.current++; scopeEpoch.current++;
+		setOffset(0); setRows([]); setNextOffset(null); setLoading(true); setError("");
+		setSelected(null); setDetail(null); setDetailError(""); setDetailBusy(false);
+		setPreview(null); setPreviewError(""); setAcknowledge(false);
+		setRemoveConfirm(false); setRemoveBusy(false); setRemoveError(""); setListNotice("");
+	}
+	function changeTab(value) {
+		if (importing || value === tab) return;
+		resetKnowledgeListForSwitch();
+		setTab(value); setText(""); setSearchDraft(null); setDebounced("");
+	}
+	function changeExperienceTab(value) {
+		if (value === experienceTab) return;
+		resetKnowledgeListForSwitch();
+		setExperienceTab(value);
+	}
+	function entryKey(row) {
+		return String(row.legacy && row.ref ? row.ref : (row.docId || row.requestId || row.sourceId || row.ref || ""));
+	}
+	function showEntry(row) {
+		originEntry.current = entryKey(row);
+		restoreEntryFocus.current = originEntry.current;
+		restoreEntryTitle.current = String(row.title || row.identifier || row.sourceId || "").trim();
+		if (tab === "experience" && experienceTab === "pending") { setSelected(row); setDetail(null); }
+		else openEntry(row);
+		requestAnimationFrame(function () { detailTitle.current?.focus(); });
+	}
+	function backToKnowledge() {
+		entrySeq.current++;
+		restoreEntryFocus.current = originEntry.current;
+		setSelected(null); setDetail(null); setDetailError(""); setDetailBusy(false);
+		setRemoveConfirm(false); setRemoveBusy(false); setRemoveError("");
+	}
+	function beginRemove() {
+		if (!selected || !selected.sourceId || removeBusy) return;
+		setRemoveConfirm(true); setRemoveError("");
+	}
+	function cancelRemove() {
+		if (removeBusy) return;
+		setRemoveConfirm(false); setRemoveError("");
+	}
+	function confirmRemove() {
+		if (!selected || !selected.sourceId || removeBusy) return;
+		var row = selected;
+		var removeScope = tab === "public" ? "public" : "project";
+		var epoch = scopeEpoch.current;
+		var targetSession = scopeSession;
+		setRemoveBusy(true); setRemoveError("");
+		api("knowledge.delete", { sessionId: targetSession, scope: removeScope, sourceId: row.sourceId })
+			.then(function (value) {
+				if (epoch !== scopeEpoch.current) return;
+				if (!value || value.ok === false) throw Error((value && value.error) || "移除资料失败");
+				setRows(function (current) {
+					return current.filter(function (item) { return entryKey(item) !== entryKey(row); });
+				});
+				setSelected(null); setDetail(null); setDetailError(""); setRemoveConfirm(false);
+				setListNotice("已从" + (removeScope === "public" ? "公共公告" : "当前项目资料") + "移除「" +
+					(row.title || row.sourceId) + "」。已保存的会话引用仍按原修订保留。");
+				setRetry(function (value) { return value + 1; });
+				requestAnimationFrame(function () { listSearch.current?.focus(); });
+			})
+			.catch(function (failure) {
+				if (epoch === scopeEpoch.current) setRemoveError(wbErrorText(failure));
+			})
+			.finally(function () {
+				if (epoch === scopeEpoch.current) setRemoveBusy(false);
+			});
+	}
+	var canRemove = !!(selected && selected.sourceId && (tab === "public" || tab === "project"));
+	var removeScopeLabel = tab === "public" ? "公共公告"
+		: "项目资料 · " + (props.sessionLabel || "当前共享工作区");
+	var removePanel = canRemove && removeConfirm ? h("section", { className: "saker-kb-remove", role: "alert", "aria-live": "assertive" },
+		h("strong", null, "确认移除资料"),
+		h("p", null, "对象：" + (selected.title || selected.sourceId)),
+		h("p", null, "范围：" + removeScopeLabel + "。移除后不会出现在知识库列表和后续检索中；已保存的会话引用仍按原修订读取。"),
+		removeError ? h("p", { className: "saker-wb-error" }, removeError) : null,
+		h("div", { className: "saker-settings-actions" },
+			h("button", { type: "button", className: "saker-settings-button", disabled: removeBusy, onClick: cancelRemove },
+				"取消"),
+			h("button", { type: "button", className: "saker-settings-button danger", disabled: removeBusy, onClick: confirmRemove },
+				removeBusy ? "移除中…" : "确认移除"))) :
+		removeError ? h("p", { className: "saker-wb-error", role: "alert" }, removeError) : null;
+	var removeAction = canRemove ? h("button", { type: "button", className: "saker-settings-button danger",
+		disabled: removeBusy, onClick: beginRemove }, "移除") : null;
+	var importDocumentButton = tab === "project" && rootId && !selected
+		? h("button", { type: "button", className: "saker-settings-button", disabled: importing,
+			onClick: function () { documentInput.current?.click(); } }, "导入文档") : null;
+	var importPackageButton = (tab === "public" || (tab === "project" && rootId)) && !selected
+		? h("button", { type: "button", className: "saker-settings-button primary", disabled: importing,
+			onClick: function () { fileInput.current?.click(); } }, "导入资料包") : null;
+	var preferenceAction = props.settingsMode && rootId
+		? h("button", { type: "button", className: "saker-settings-button",
+			onClick: function () { setLibraryView("preferences"); requestAnimationFrame(function () { preferenceHeading.current?.focus(); }); } },
+			"查询偏好") : null;
+	var importAction = h("div", { className: "saker-settings-header-actions" },
+		preferenceAction, importDocumentButton, importPackageButton);
+	var savedKnowledge = preference && preference.effective && preference.effective.knowledge || {};
+	var preferencePanel = props.settingsMode && rootId ? h("section", { className: "saker-kb-preference", "aria-label": "知识查询偏好" },
+		h("div", { className: "saker-kb-preference-head" },
+			h("div", null, h("strong", null, "知识查询偏好"),
+				h("p", null, "保存到当前所选会话，只影响该会话后续的模型请求；浏览、导入和搜索本身不会写回或打开查询。")),
+			h("div", { className: "saker-wb-row" },
+				props.sessionLabel ? h("span", { className: "saker-wb-chip" }, "会话 " + props.sessionLabel) : null,
+				h("span", { className: "saker-wb-chip" }, "只影响该会话后续请求"))),
+		preferenceError ? h("div", { role: "alert", className: "saker-wb-error" }, preferenceError) : null,
+		preferenceBusy && !preference ? h("p", { role: "status", className: "saker-settings-sub" }, "正在读取知识查询偏好…") : null,
+		preference ? h(React.Fragment, null,
+			h("label", { className: "saker-check" }, h("input", { type: "checkbox", checked: knownEnabled,
+				onChange: function (event) { setKnownEnabled(event.target.checked); } }),
+			"允许模型按需查询当前项目资料"),
+			h("label", { className: "saker-kb-preference-strategy" }, h("span", null, "查询顺序"),
+				h("select", { value: knownStrategy, disabled: !knownEnabled,
+					onChange: function (event) { setKnownStrategy(event.target.value); } },
+					h("option", { value: "web-first" }, "先联网，再查资料"),
+					h("option", { value: "knowledge-first" }, "先查资料，再联网"),
+					h("option", { value: "knowledge-only" }, "只查资料"))),
+			h("div", { className: "saker-settings-actions" },
+				h("button", { type: "button", className: "saker-settings-button primary", disabled: preferenceBusy, onClick: savePreference },
+					preferenceBusy ? "保存中…" : "保存查询偏好"),
+				preferenceNotice ? h("span", { role: "status", className: "saker-settings-sub" }, preferenceNotice) : null),
+			h("p", { className: "saker-settings-sub" }, "当前保存值：" + (savedKnowledge.enabled === true ? "允许查询" : "关闭查询") + " · " +
+				(({ "web-first": "先联网", "knowledge-first": "先查资料", "knowledge-only": "只查资料" })[savedKnowledge.strategy] || savedKnowledge.strategy || "先联网"))) : null) : null;
+	var previewPanel = preview ? h("section", { className: "saker-kb-preview", "aria-label": "资料包导入预览" },
+		h("strong", null, preview.manifest.publisher + " · " + preview.manifest.packageVersion),
+		h("div", { className: "saker-settings-sub" }, "新增 " + preview.counts.new + " · 更新 " + preview.counts.update +
+			" · 相同 " + preview.counts.same + " · 拒绝 " + preview.counts.rejected),
+		preview.rows.slice(0, 8).map(function (row) {
+			return h("div", { key: row.index, className: "saker-kb-preview-row" },
+				h("span", null, ({ new: "新增", update: "更新", same: "相同", rejected: "拒绝" })[row.action]),
+				h("span", null, row.title || row.relative || row.sourceId),
+				row.reasons.length ? h("small", null, row.reasons.join("；")) : null);
+		}),
+		preview.counts.rejected ? h("label", { className: "saker-check" },
+			h("input", { type: "checkbox", checked: acknowledge, onChange: function (event) { setAcknowledge(event.target.checked); } }),
+			"已检查拒绝项，只导入其余条目") : null,
+		h("div", { className: "saker-settings-actions" },
+			h("button", { type: "button", className: "saker-settings-button", disabled: importing,
+				onClick: function () { setPreview(null); setPreviewError(""); } }, "取消"),
+			h("button", { type: "button", className: "saker-settings-button primary", disabled: importing || (preview.counts.rejected > 0 && !acknowledge),
+				onClick: importPackage }, importing ? "导入中…" : "确认导入"))) : null;
+	if (libraryView === "preferences") return h("section", { className: "saker-settings-library saker-settings-knowledge saker-settings-preferences" },
+		h("button", { type: "button", className: "saker-settings-back",
+			onClick: function () { setLibraryView("library"); requestAnimationFrame(function () { listSearch.current?.focus(); }); } }, "‹ 知识库"),
+		h(SakerSettingsHeader, { title: "查询偏好", titleRef: preferenceHeading,
+			description: "选择目标会话，设置仅在后续模型请求中使用的资料查询方式。" }),
+		props.scopeControl,
+		props.scopeError ? h("div", { role: "alert", className: "saker-wb-error" }, props.scopeError,
+			h("button", { type: "button", className: "saker-settings-button", onClick: props.onRetryScope }, "重试")) : null,
+		!rootId ? h("div", { className: "saker-settings-empty" }, "先选择一个会话，再读取和保存查询偏好。") : preferencePanel);
+	if (selected) return h("section", { className: "saker-settings-library saker-settings-knowledge saker-settings-reading" },
+		h("button", { type: "button", className: "saker-settings-back", onClick: backToKnowledge }, "‹ 知识库"),
+		h(SakerSettingsHeader, { title: selected.title || "资料详情", titleRef: detailTitle,
+			description: [selected.identifier, selected.sourceLabel].filter(Boolean).join(" · "), actions: removeAction }),
+		removePanel,
+		tab === "experience" && experienceTab === "pending" ? h("article", { className: "saker-kb-detailbody" },
+			h("p", { className: "saker-settings-sub" }, "从原会话的整理入口编辑并确认发布。"),
+			h("pre", { className: "saker-wb-original" }, selected.body || "正文未记录"),
+			h("p", { className: "saker-settings-sub" }, [selected.conditions, selected.sources, selected.product].filter(Boolean).join(" · ")))
+			: !detail ? h("p", { role: "status", className: "saker-settings-empty" }, "正在读取正文…")
+				: detail.error ? h("div", { role: "alert", className: "saker-wb-error" }, detail.error,
+					h("button", { type: "button", className: "saker-settings-button", onClick: function () { openEntry(selected); } }, "重试")) :
+					h(React.Fragment, null, content,
+						detailError ? h("p", { className: "saker-wb-error", role: "alert" }, detailError) : null,
+						detail.nextCursor ? h("div", { className: "saker-settings-actions" },
+							h("button", { type: "button", className: "saker-settings-button", disabled: detailBusy, onClick: readMore },
+								detailBusy ? "读取中…" : detailError ? "重试读取下一段" : "读取下一段")) : null));
+	var showSearch = tab !== "project" || !!rootId;
+	var legacy = props.legacy;
+	var historyStatus = tab === "history" ? h("section", { className: "saker-kb-history-status", "aria-label": "历史资料状态" },
+		h("div", null, h("strong", null, legacy?.available ? "旧索引可读" : "旧索引不可读"),
+			h("p", null, legacy?.available
+				? Number(legacy.documents || 0).toLocaleString() + " 篇 · " + Number(legacy.chunks || 0).toLocaleString() + " 个片段。目录只读，打开后读取已保存片段。"
+				: "本机没有找到可读的旧知识索引；当前知识库仍可正常浏览。")),
+		legacy?.path ? h("code", null, legacy.path) : null,
+		props.legacyError ? h("p", { role: "alert", className: "saker-wb-error" }, props.legacyError,
+			h("button", { type: "button", className: "saker-settings-button", onClick: props.onRetryLegacy }, "重试")) : null) : null;
+	return h("section", { className: "saker-settings-library saker-settings-knowledge" },
+		h(SakerSettingsHeader, { title: "知识库", description: "首屏直接浏览；项目资料按共享工作区读取，查询偏好按所选会话单独保存。", actions: importAction }),
+		h("input", { ref: fileInput, type: "file", accept: ".zip", hidden: true,
+			onChange: function (event) { choosePackage(event.target.files?.[0]); event.target.value = ""; } }),
+		h("input", { ref: documentInput, type: "file", multiple: true, hidden: true,
+			accept: ".md,.txt,.json,.html,.htm,.csv,.pdf,.docx,.xlsx,.log,.xml,.yaml,.yml",
+			onChange: function (event) { importDocuments(event.target.files); event.target.value = ""; } }),
+		h("div", { className: "saker-kb-browsebar" },
+			h("div", { className: "saker-settings-tabs", role: "group", "aria-label": "资料分类" },
+				tabs.map(function (item) {
+					return h("button", { key: item[0], type: "button", "aria-pressed": tab === item[0], disabled: importing,
+						onClick: function () { changeTab(item[0]); } }, item[1]);
+				})),
+			showSearch ? h("div", { className: "saker-kb-search" },
+				h("input", { ref: listSearch, type: "search", "aria-label": "搜索资料", placeholder: "搜索标题、编号、产品或来源",
+					value: searchDraft !== null ? searchDraft : text,
+					onChange: function (event) {
+						var value = event.target.value;
+						if (searchComposing.current || (event.nativeEvent && event.nativeEvent.isComposing)) {
+							setSearchDraft(value);
+							return;
+						}
+						setText(value);
+					},
+					onCompositionStart: function () { searchComposing.current = true; setSearchDraft(text); },
+					onCompositionEnd: function (event) {
+						searchComposing.current = false; setSearchDraft(null); setText(event.target.value);
+					} })) : null,
+			h("span", { className: "saker-kb-loaded" }, loading ? "读取中…" : "当前 " + rows.length + " 条")),
+		tab === "project" && props.scopeControl ? null : h("div", { className: "saker-kb-scopeline" },
+			h("strong", null, ({ public: "公共公告", project: "项目资料", experience: "经验", history: "历史资料" })[tab] || "资料"),
+			h("span", null, tab === "project" ? (rootId ? "共享工作区 · " + (props.sessionLabel || props.workspaceLabel || "当前会话") : "尚未选择项目") :
+				tab === "public" ? "所有项目可用的公告与文档" : tab === "experience" ? "已审查后沉淀的经验" : "旧索引只读"),
+			tab === "public" && history.length ? h("span", null, "上次导入 " + wbTime(history[0].importedAt)) : null),
+		tab !== "public" && tab !== "history" ? props.scopeControl : null,
+		tab !== "public" && props.scopeError ? h("div", { role: "alert", className: "saker-wb-error" },
+			props.scopeError, h("button", { type: "button", className: "saker-settings-button", onClick: props.onRetryScope }, "重试")) : null,
+		tab === "experience" ? h("div", { className: "saker-settings-tabs saker-settings-subtabs", role: "group", "aria-label": "经验状态" },
+			[["published", "已发布"], ["pending", "待审"]].map(function (item) {
+				return h("button", { key: item[0], type: "button", "aria-pressed": experienceTab === item[0],
+					onClick: function () { changeExperienceTab(item[0]); } }, item[1]);
+			})) : null,
+		listNotice ? h("p", { role: "status", className: "saker-settings-feedback" }, listNotice) : null,
+		previewError ? h("p", { role: "alert", className: "saker-wb-error" }, previewError) : null,
+		previewPanel,
+		historyStatus,
+		(!scopeReady && !props.scopeError) || loading ? h("p", { role: "status", className: "saker-settings-empty" }, "正在读取资料…") :
+			error ? h(SakerQueryError, { state: { error: error }, label: "知识库",
+				onRetry: function () { setRetry(function (value) { return value + 1; }); } }) :
+			!scopeReady ? null :
+			rows.length ? h("ul", { className: "saker-settings-list" }, rows.map(function (row) {
+				var key = entryKey(row);
+				var pending = tab === "experience" && experienceTab === "pending";
+				return h(SakerSettingsListRow, { key: key, title: row.title || row.identifier || row.sourceId,
+					label: pending ? (row.state === "failed" ? "生成失败" : "待审") : "",
+					description: pending ? row.error : [row.identifier, row.sourceLabel, row.product, row.version, row.sourceDate ? wbTime(row.sourceDate) : ""].filter(Boolean).join(" · "),
+					buttonRef: function (element) { if (element) entryButtons.current.set(key, element); else entryButtons.current.delete(key); },
+					onClick: function () { showEntry(row); } });
+			})) : h("div", { className: "saker-settings-empty" },
+				h("strong", null, text ? "没有匹配的资料" : tab === "public" ? "暂无公共公告" : tab === "history"
+					? (legacy?.available ? "旧索引没有可浏览条目" : "本机没有可读的旧索引") : tab === "project"
+					? (rootId ? "该项目暂无资料" : "选择会话以查看项目资料")
+					: experienceTab === "pending" ? (rootId ? "暂无待审经验" : "选择会话以查看待审经验") : "暂无已发布经验"),
+				text ? h("p", null, "试试其他关键词。") : tab === "public" ? h("p", null, "导入公告资料包后，可在这里搜索并阅读。")
+					: tab === "history" ? h("p", null, "可以调整搜索词，或回到当前知识库的其他分区。") : null,
+				h("div", { className: "saker-kb-emptyactions" },
+					text ? h("button", { type: "button", className: "saker-settings-button", onClick: function () { setText(""); } }, "清除搜索") : null,
+					tab === "public" ? h("button", { type: "button", className: "saker-settings-button primary",
+						onClick: function () { fileInput.current?.click(); } }, "导入公告资料包") : null,
+					tab === "project" && rootId ? h("button", { type: "button", className: "saker-settings-button primary",
+						onClick: function () { documentInput.current?.click(); } }, "导入项目文档") : null,
+					props.settingsMode && rootId ? h("button", { type: "button", className: "saker-settings-button",
+						onClick: function () { setLibraryView("preferences"); } }, "查询偏好") : null)),
+		!loading && (offset > 0 || nextOffset !== null) ? h("nav", { className: "saker-settings-pagination", "aria-label": "知识库分页" },
+			h("button", { type: "button", className: "saker-settings-button", disabled: offset === 0,
+				onClick: function () { setOffset(Math.max(0, offset - 30)); } }, "上一页"),
+			h("span", null, "第 " + (Math.floor(offset / 30) + 1) + " 页"),
+			h("button", { type: "button", className: "saker-settings-button", disabled: nextOffset === null,
+				onClick: function () { if (nextOffset !== null) setOffset(nextOffset); } }, "下一页")) : null,
+		tab === "history" && legacy?.available ? h("div", { className: "saker-settings-sub" },
+			"已显示 " + rows.length + " 条，共 " + Number(legacy.documents || 0).toLocaleString() + " 篇。") : null);
+}
+function knowledgeTypeLabel(row) {
+	if (row && row.legacy) return "参考文档";
+	if (row && row.announcement) return "公告";
+	if (row && row.sourceKind === "curation") return "复核记录";
+	if (row && row.sourceKind === "manual") return "笔记";
+	if (row && row.sourceKind === "local") return "导入文档";
+	return "资料";
+}
+function SakerKnowledgePage(props) {
+	var textState = useState(""), text = textState[0], setText = textState[1];
+	var debouncedState = useState(""), debounced = debouncedState[0], setDebounced = debouncedState[1];
+	var sourceModeState = useState("mine"), sourceMode = sourceModeState[0], setSourceMode = sourceModeState[1];
+	var builtinCountState = useState(0), builtinCount = builtinCountState[0], setBuiltinCount = builtinCountState[1];
+	var matchedCountState = useState(null), matchedCount = matchedCountState[0], setMatchedCount = matchedCountState[1];
+	var rowsState = useState([]), rows = rowsState[0], setRows = rowsState[1];
+	var offsetState = useState(0), offset = offsetState[0], setOffset = offsetState[1];
+	var nextState = useState(null), nextOffset = nextState[0], setNextOffset = nextState[1];
+	var loadingState = useState(false), loading = loadingState[0], setLoading = loadingState[1];
+	var errorState = useState(""), error = errorState[0], setError = errorState[1];
+	var retryState = useState(0), retry = retryState[0], setRetry = retryState[1];
+	var selectedState = useState(null), selected = selectedState[0], setSelected = selectedState[1];
+	var detailState = useState(null), detail = detailState[0], setDetail = detailState[1];
+	var detailBusyState = useState(false), detailBusy = detailBusyState[0], setDetailBusy = detailBusyState[1];
+	var detailErrorState = useState(""), detailError = detailErrorState[0], setDetailError = detailErrorState[1];
+	var editorState = useState(null), editor = editorState[0], setEditor = editorState[1];
+	var editorBusyState = useState(false), editorBusy = editorBusyState[0], setEditorBusy = editorBusyState[1];
+	var editorErrorState = useState(""), editorError = editorErrorState[0], setEditorError = editorErrorState[1];
+	var removeConfirmState = useState(false), removeConfirm = removeConfirmState[0], setRemoveConfirm = removeConfirmState[1];
+	var removeBusyState = useState(false), removeBusy = removeBusyState[0], setRemoveBusy = removeBusyState[1];
+	var noticeState = useState(""), notice = noticeState[0], setNotice = noticeState[1];
+	var requestSeq = useRef(0), detailSeq = useRef(0);
+	var sourceTouched = useRef(false);
+	var searchComposing = useRef(false), searchRef = useRef(null), fileInput = useRef(null), editorTitle = useRef(null);
+	useEffect(function () {
+		var timer = setTimeout(function () { setDebounced(text.trim()); setOffset(0); }, 220);
+		return function () { clearTimeout(timer); };
+	}, [text]);
+	useEffect(function () {
+		api("knowledge.status", {}).then(function (value) {
+			if (!value || value.ok === false) return;
+			var builtinTotal = Number(value.legacy && value.legacy.documents || 0);
+			setBuiltinCount(builtinTotal);
+			if (!sourceTouched.current && Number(value.documents || 0) === 0 && builtinTotal > 0) {
+				setSourceMode("builtin"); setRows([]); setLoading(true); setOffset(0); setNextOffset(null); setMatchedCount(null);
+			}
+		}).catch(function () {});
+	}, []);
+	useEffect(function () {
+		var current = ++requestSeq.current;
+		setLoading(true); setError("");
+		var request = sourceMode === "builtin"
+			? api("knowledge.legacy-list", { query: debounced, limit: 50, offset: offset })
+			: api("knowledge.list", { visibility: "global", query: debounced, limit: 50, offset: offset });
+		request
+			.then(function (value) {
+				if (current !== requestSeq.current) return;
+				if (!value || value.ok === false) throw Error(value && value.error || "读取知识库失败");
+				setRows(value.rows || []);
+				setNextOffset(value.nextOffset == null ? null : value.nextOffset);
+				if (sourceMode === "builtin") {
+					var total = Number(value.total || 0);
+					setMatchedCount(debounced ? total : null);
+					if (!debounced && !builtinCount) setBuiltinCount(total);
+				}
+			})
+			.catch(function (failure) {
+				if (current === requestSeq.current) setError(wbErrorText(failure));
+			})
+			.finally(function () { if (current === requestSeq.current) setLoading(false); });
+		return function () { if (current === requestSeq.current) requestSeq.current += 1; };
+	}, [debounced, offset, retry, sourceMode]);
+	function readAll(row) {
+		var parts = [];
+		function next(cursor) {
+			var payload = row.legacy
+				? { ref: row.ref, cursor: cursor || undefined, maxBytes: 8192 }
+				: { sourceId: row.sourceId, revision: row.revision, visibility: "global",
+					cursor: cursor || undefined, maxBytes: 8192 };
+			return api("knowledge.read", payload).then(function (value) {
+					if (!value || value.ok === false) throw Error(value && value.error || "读取知识失败");
+					parts.push(String(value.text || ""));
+					return value.nextCursor ? next(value.nextCursor) : parts.join("");
+				});
+		}
+		return next("");
+	}
+	function openEntry(row) {
+		var current = ++detailSeq.current;
+		setSelected(row); setDetail(null); setDetailError(""); setDetailBusy(true); setEditor(null);
+		setRemoveConfirm(false); setRemoveBusy(false); setNotice("");
+		readAll(row).then(function (value) {
+			if (current === detailSeq.current) setDetail({ text: value, title: row.title, sourceId: row.sourceId });
+		}).catch(function (failure) {
+			if (current === detailSeq.current) setDetailError(wbErrorText(failure));
+		}).finally(function () { if (current === detailSeq.current) setDetailBusy(false); });
+	}
+	function beginNew() {
+		setSelected(null); setDetail(null); setDetailError(""); setRemoveConfirm(false); setNotice("");
+		setEditor({ sourceId: "note-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+			title: "", text: "", sourceKind: "manual" });
+		setEditorError("");
+		requestAnimationFrame(function () { editorTitle.current?.focus(); });
+	}
+	function chooseSourceMode(next) {
+		if (next === sourceMode) return;
+		sourceTouched.current = true;
+		setSourceMode(next); setRows([]); setLoading(true); setOffset(0); setNextOffset(null); setMatchedCount(null);
+		setSelected(null); setDetail(null); setDetailError(""); setRemoveConfirm(false); setNotice("");
+	}
+	function beginEdit() {
+		if (!selected || !detail || editorBusy) return;
+		setEditor({ sourceId: selected.sourceId, title: selected.title || "", text: detail.text || "",
+			sourceKind: selected.sourceKind || "manual" });
+		setEditorError(""); setNotice("");
+		requestAnimationFrame(function () { editorTitle.current?.focus(); });
+	}
+	function saveEditor() {
+		if (!editor || editorBusy) return;
+		if (!String(editor.title || "").trim()) { setEditorError("请填写标题。"); return; }
+		if (!String(editor.text || "").trim()) { setEditorError("请填写正文。"); return; }
+		setEditorBusy(true); setEditorError("");
+		api("knowledge.import-text", { sourceId: editor.sourceId, title: String(editor.title).trim(),
+			text: String(editor.text), visibility: "global", scope: "public", sourceKind: "manual",
+			sourceLabel: "Saker 知识库", projectKey: "__public__" })
+			.then(function (value) {
+				if (!value || value.ok === false) throw Error(value && value.error || "保存知识失败");
+				setEditor(null); setSelected(null); setDetail(null); setOffset(0);
+				setNotice("已保存「" + String(editor.title).trim() + "」。");
+				setRetry(function (previous) { return previous + 1; });
+			})
+			.catch(function (failure) { setEditorError(wbErrorText(failure)); })
+			.finally(function () { setEditorBusy(false); });
+	}
+	function importFiles(files) {
+		var list = Array.from(files || []);
+		if (!list.length || editorBusy) return;
+		setEditorBusy(true); setEditorError(""); setNotice("");
+		var chain = Promise.resolve();
+		list.forEach(function (file) {
+			chain = chain.then(function () { return fileBase64(file); }).then(function (base64) {
+				return api("knowledge.import-base64", { name: file.name, title: file.name, base64: base64,
+					visibility: "global", scope: "public", sourceKind: "local", sourceLabel: file.name });
+			}).then(function (value) {
+				if (!value || value.ok === false) throw Error(value && value.error || "导入失败：" + file.name);
+			});
+		});
+		chain.then(function () {
+			setNotice("已导入 " + list.length + " 个文档。");
+			setOffset(0); setRetry(function (previous) { return previous + 1; });
+		}).catch(function (failure) { setEditorError(wbErrorText(failure)); })
+			.finally(function () { setEditorBusy(false); });
+	}
+	function removeEntry() {
+		if (!selected || removeBusy) return;
+		if (!removeConfirm) { setRemoveConfirm(true); return; }
+		setRemoveBusy(true); setEditorError("");
+		api("knowledge.delete", { scope: "public", visibility: "global", sourceId: selected.sourceId })
+			.then(function (value) {
+				if (!value || value.ok === false) throw Error(value && value.error || "删除知识失败");
+				setRows(function (current) { return current.filter(function (row) { return row.sourceId !== selected.sourceId; }); });
+				setSelected(null); setDetail(null); setRemoveConfirm(false);
+				setNotice("已删除「" + (selected.title || selected.sourceId) + "」。");
+			})
+			.catch(function (failure) { setEditorError(wbErrorText(failure)); })
+			.finally(function () { setRemoveBusy(false); });
+	}
+	if (editor) return h("section", { className: "saker-settings-library saker-settings-knowledge saker-knowledge-editor-page" },
+		h("button", { type: "button", className: "saker-settings-back",
+			onClick: function () { setEditor(null); setEditorError(""); requestAnimationFrame(function () { searchRef.current?.focus(); }); } }, "‹ 知识库"),
+		h(SakerSettingsHeader, { title: editorBusy ? "正在保存知识…" : "编辑知识",
+			description: "全局知识；模型会按需检索。标题、正文保存后会立即出现在搜索中。" }),
+		editorError ? h("p", { className: "saker-wb-error", role: "alert" }, editorError) : null,
+		h("div", { className: "saker-knowledge-editor" },
+			h("label", { className: "saker-field" }, h("span", null, "标题"),
+				h("input", { ref: editorTitle, value: editor.title || "", placeholder: "例如：某接口的鉴权边界",
+					onChange: function (event) { setEditor(Object.assign({}, editor, { title: event.target.value })); } })),
+			h("label", { className: "saker-field" }, h("span", null, "正文"),
+				h("textarea", { rows: 10, value: editor.text || "", placeholder: "写下适用范围、判断依据、步骤、证据要求或交付结果。",
+					onChange: function (event) { setEditor(Object.assign({}, editor, { text: event.target.value })); } })),
+			h("div", { className: "saker-settings-actions" },
+				h("button", { type: "button", className: "saker-settings-button", disabled: editorBusy,
+					onClick: function () { setEditor(null); setEditorError(""); } }, "取消"),
+				h("button", { type: "button", className: "saker-settings-button primary", disabled: editorBusy,
+					onClick: saveEditor }, editorBusy ? "保存中…" : "保存"))));
+	if (selected) return h("section", { className: "saker-settings-library saker-settings-knowledge saker-knowledge-detail-page" },
+		h("button", { type: "button", className: "saker-settings-back",
+			onClick: function () { detailSeq.current += 1; setSelected(null); setDetail(null); setDetailError(""); setRemoveConfirm(false); } }, "‹ 知识库"),
+		h(SakerSettingsHeader, { title: selected.title || "知识正文",
+			description: [knowledgeTypeLabel(selected), selected.sourceLabel || "本机知识", selected.updatedAt ? wbTime(selected.updatedAt) : ""].filter(Boolean).join(" · "),
+			actions: selected.legacy ? null : h("div", { className: "saker-settings-header-actions" },
+				h("button", { type: "button", className: "saker-settings-button", disabled: detailBusy || !detail,
+					onClick: beginEdit }, "编辑"),
+				h("button", { type: "button", className: "saker-settings-button danger", disabled: removeBusy,
+					onClick: removeEntry }, removeConfirm ? "确认删除" : "删除")) }),
+		editorError ? h("p", { className: "saker-wb-error", role: "alert" }, editorError) : null,
+		removeConfirm ? h("p", { className: "saker-wb-callout" }, "再次点击“确认删除”会从知识库移除这条内容；已保存的会话引用仍按原版本读取。") : null,
+		detailBusy ? h("p", { className: "saker-settings-empty", role: "status" }, "正在读取正文…") :
+			detailError ? h("div", { className: "saker-wb-error", role: "alert" }, detailError,
+				h("button", { type: "button", className: "saker-settings-button", onClick: function () { openEntry(selected); } }, "重试")) :
+				detail ? h("article", { className: "saker-method-body saker-method-readmd saker-wb-longvalue" }, sakerMarkdownPreview(detail.text)) : null);
+	return h("section", { className: "saker-settings-library saker-settings-knowledge saker-knowledge-page" },
+		h(SakerSettingsHeader, { title: "知识库", description: "保存可复用的笔记和文档；模型只在需要时检索。",
+			actions: h("div", { className: "saker-settings-header-actions" },
+				h("button", { type: "button", className: "saker-settings-button", disabled: editorBusy,
+					onClick: function () { fileInput.current?.click(); } }, "导入文档"),
+				h("button", { type: "button", className: "saker-settings-button primary", onClick: beginNew }, "新增笔记")) }),
+		h("input", { ref: fileInput, type: "file", multiple: true, hidden: true,
+			accept: ".md,.txt,.json,.html,.htm,.csv,.pdf,.docx,.xlsx,.log,.xml,.yaml,.yml",
+			onChange: function (event) { importFiles(event.target.files); event.target.value = ""; } }),
+		h("div", { className: "saker-settings-tabs saker-knowledge-source-tabs", role: "tablist", "aria-label": "知识来源" },
+			h("button", { type: "button", role: "tab", "aria-selected": sourceMode === "mine" ? "true" : "false",
+				"aria-pressed": sourceMode === "mine", className: sourceMode === "mine" ? "active" : "",
+				onClick: function () { chooseSourceMode("mine"); } }, "我的知识"),
+			h("button", { type: "button", role: "tab", "aria-selected": sourceMode === "builtin" ? "true" : "false",
+				"aria-pressed": sourceMode === "builtin", className: sourceMode === "builtin" ? "active" : "",
+				onClick: function () { chooseSourceMode("builtin"); } }, "内置资料" + (builtinCount ? " " + Number(builtinCount).toLocaleString() : ""))),
+		h("div", { className: "saker-knowledge-searchrow" },
+			h("input", { ref: searchRef, type: "search", value: text, placeholder: "搜索标题、正文或来源",
+				"aria-label": "搜索知识", onChange: function (event) {
+					var value = event.target.value;
+					if (searchComposing.current || event.nativeEvent && event.nativeEvent.isComposing) return;
+					sourceTouched.current = true; setText(value);
+				}, onCompositionStart: function () { searchComposing.current = true; },
+				onCompositionEnd: function (event) { searchComposing.current = false; sourceTouched.current = true; setText(event.target.value); } }),
+			h("span", null, loading ? "读取中…" : sourceMode === "builtin"
+				? "当前 " + rows.length + " 条" + (matchedCount !== null ? " · 匹配 " + Number(matchedCount).toLocaleString() + " 篇" : "")
+					+ " · 库 " + Number(builtinCount).toLocaleString() + " 篇"
+				: "共 " + rows.length + " 条")),
+		notice ? h("p", { className: "saker-settings-feedback", role: "status" }, notice) : null,
+		error ? h(SakerQueryError, { state: { error: error }, label: "知识库", onRetry: function () { setRetry(function (previous) { return previous + 1; }); } }) :
+			loading && !rows.length ? h("p", { className: "saker-settings-empty", role: "status" }, "正在读取知识…") :
+				rows.length ? h("div", { className: "saker-knowledge-list" },
+					h("div", { className: "saker-knowledge-listhead" }, h("span", null, "知识"), h("span", null, "类型"),
+						h("span", { className: "saker-knowledge-head-source" }, "来源"), h("span", null, "更新")),
+					rows.map(function (row) {
+						var summary = String(row.excerpt || row.location || "").replace(/\s+/g, " ").trim();
+						return h("button", { key: row.sourceId, type: "button", className: "saker-knowledge-row",
+							onClick: function () { openEntry(row); } },
+							h("span", { className: "saker-knowledge-title" }, h("strong", null, row.title || row.sourceId),
+								h("small", { title: summary }, summary || "没有摘要；打开后读取正文")),
+							h("span", { className: "saker-knowledge-type" }, knowledgeTypeLabel(row)),
+							h("span", { className: "saker-knowledge-source" }, row.sourceLabel || "本机知识"),
+							h("time", null, row.updatedAt ? wbTime(row.updatedAt) : row.sourceDate ? wbTime(row.sourceDate) : "—"));
+					})) : h("div", { className: "saker-settings-empty saker-knowledge-empty" },
+						h("strong", null, text ? "没有匹配的知识" : (sourceMode === "builtin" ? "没有匹配的内置资料" : "还没有自己的知识")),
+						h("p", null, text ? "试试标题、正文或来源中的其他关键词。" : (sourceMode === "builtin"
+							? "内置参考资料来自本机资料索引，只读。"
+							: "新增一条笔记，或导入现有的 Markdown、文档或资料包。")),
+						h("div", { className: "saker-kb-emptyactions" },
+							text ? h("button", { type: "button", className: "saker-settings-button", onClick: function () { setText(""); } }, "清除搜索") : null,
+							sourceMode === "mine" ? h("button", { type: "button", className: "saker-settings-button primary", onClick: beginNew }, "新增笔记") : null,
+							sourceMode === "mine" ? h("button", { type: "button", className: "saker-settings-button", onClick: function () { fileInput.current?.click(); } }, "导入文档") : null,
+							sourceMode === "mine" && builtinCount ? h("button", { type: "button", className: "saker-settings-button",
+								onClick: function () { chooseSourceMode("builtin"); } }, "浏览内置资料") : null)),
+		nextOffset !== null ? h("div", { className: "saker-settings-pagination" },
+			h("button", { type: "button", className: "saker-settings-button", disabled: offset === 0,
+				onClick: function () { setOffset(Math.max(0, offset - 50)); } }, "上一页"),
+			h("button", { type: "button", className: "saker-settings-button", disabled: nextOffset === null,
+				onClick: function () { if (nextOffset !== null) setOffset(nextOffset); } }, "下一页")) : null);
 }
 function SakerFindingsTable(props) {
 	var rows = props.rows || [];
 	if (!rows.length) return h("div", { className: "saker-wb-empty" }, "当前范围没有发现。未测缺口不是发现。");
 	var showRoot = props.showRoot !== false;
-	// 日常 1280 同时打开宿主栏和 Saker 文字栏时，主区只有约 780px。
-	// 任务列原来放整段会话 UUID，会挤到目标列只剩半行；这里把可读任务名并入次行，
-	// 完整 ID 和长目标仍可在详情里看，主表优先保证标题、状态、严重度和目标。
 	var compact = props.compact === true;
-	var columns = compact ? ["发现", "验证状态", "严重度"] : ["发现", "验证状态", "严重度", "目标", "更新时间"];
-	var widths = compact ? ["58%", "20%", "22%"] : ["37%", "14%", "10%", "29%", "10%"];
-	return h("table", { className: "saker-wb-table" },
-		h("colgroup", null, widths.map(function (width, index) {
-			return h("col", { key: index, style: { width: width }, className: !compact && index >= 3 ? "saker-col-secondary" : "" });
+	var columns = compact
+		? [
+			{ label: "发现", className: "saker-col-finding", width: "58%" },
+			{ label: "等级", className: "saker-col-severity", width: "16%" },
+			{ label: "复核", className: "saker-col-check", width: "26%" }
+		]
+		: [
+			{ label: "发现", className: "saker-col-finding", width: "42%" },
+			{ label: "等级", className: "saker-col-severity", width: "10%" },
+			{ label: "复核", className: "saker-col-check", width: "15%" },
+			{ label: "目标／环境", className: "saker-col-target", width: "23%" },
+			{ label: "依据", className: "saker-col-action", width: "10%" }
+		];
+	return h("table", { className: "saker-wb-table saker-findings-table" },
+		h("colgroup", null, columns.map(function (column, index) {
+			return h("col", { key: index, className: column.className, style: { width: column.width } });
 		})),
-		h("thead", null, h("tr", null, columns.map(function (label, index) {
-			return h("th", { key: label, className: !compact && index === columns.length - 1 ? "saker-col-secondary" : "" }, label);
+		h("thead", null, h("tr", null, columns.map(function (column) {
+			return h("th", { key: column.label, className: column.className }, column.label);
 		}))),
 		h("tbody", null, rows.map(function (row) {
 			var findingId = row.findingId || row.id;
 			var ownerId = row.sessionId || row.rootId || props.rootId || "";
 			var ownerLabel = props.rootLabel ? props.rootLabel(ownerId) : "";
-			var subline = compact
-				? [row.target ? "目标 " + row.target : "", showRoot && ownerLabel ? "任务 " + ownerLabel : "", row.summary || ""].filter(Boolean).join(" · ")
-				: (showRoot && ownerLabel ? "任务 " + ownerLabel + " · " : "") + (row.summary || row.findingId);
-			var selectionKey = "finding:" + String(row.sessionId || row.rootId || props.rootId || "") + ":" + findingId;
-			return h("tr", { key: String(row.sessionId || row.rootId || "") + "/" + findingId, tabIndex: 0,
+			var environment = row.environmentId || row.attribution?.environmentId || "";
+			var subline = [
+				row.target ? "目标 " + row.target : "",
+				environment ? "环境 " + environment : "",
+				showRoot && ownerLabel ? "任务 " + ownerLabel : ""
+			].filter(Boolean).join(" · ") || "范围未记录";
+			var targetEnv = [row.targetLabel || wbTargetLabel(row.target, "范围未记录"), environment].filter(Boolean).join(" · ");
+			var selectionKey = "finding:" + String(row.sessionId || row.rootId || props.rootId || "") + ":" +
+				String(row.roundId || "") + ":" + findingId;
+			var hasOriginal = row.evidenceState === "available" || row.evidenceState === "unresolved"
+				|| (Array.isArray(row.evidenceRefs) && row.evidenceRefs.length > 0);
+			return h("tr", { key: String(row.sessionId || row.rootId || "") + "/" + String(row.roundId || "") + "/" + findingId, tabIndex: 0,
 				"data-saker-row": selectionKey, className: props.selectedKey === selectionKey ? "selected" : "",
-				onClick: function () { props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId); },
-				onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId); } } },
-				h("td", null, h("div", { className: "saker-wb-cell-main" }, row.title),
-					h("div", { className: "saker-wb-cell-sub" + (compact ? " saker-wb-clamp-2" : "") }, subline)),
-				h("td", null, h("span", { className: "saker-wb-chip " + (row.verificationState === "verified" ? "ok" : row.verificationState === "candidate" ? "warn" : "") }, wbVerificationLabel(row.verificationState))),
-				h("td", null, ({ critical: "严重", high: "高危", medium: "中危", low: "低危" })[row.severity] || row.severity || "未定级"),
-				compact ? null : h("td", { className: "saker-wb-clamp-2" }, row.target || "—"),
-				compact ? null : h("td", { className: "saker-col-secondary" }, wbTime(row.updatedAt)));
+				onClick: function () { props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId, row.roundId || ""); },
+				onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId, row.roundId || ""); } } },
+				h("td", { className: "saker-col-finding" }, h("div", { className: "saker-wb-cell-main", title: row.title }, row.title),
+					(row.note?.body || compact) ? h("div", { className: "saker-wb-cell-sub", title: row.note?.body || subline },
+						row.note?.body ? "备注：" + row.note.body : subline) : null,
+					compact ? null : h("div", { className: "saker-wb-cell-sub saker-findings-mobile-scope", title: targetEnv }, targetEnv)),
+				h("td", { className: "saker-col-severity" }, h("span", { className: "saker-sev sev-" + String(row.severity || "unknown") },
+					({ critical: "严重", high: "高危", medium: "中危", low: "低危", info: "信息" })[row.severity] || "未定级")),
+				h("td", { className: "saker-col-check" }, h("span", { className: "saker-wb-chip " + (row.verificationState === "verified" ? "ok"
+					: (row.verificationState === "candidate" || row.verificationState === "needs-recheck") ? "warn" : "") },
+					wbVerificationLabel(row.verificationState))),
+				compact ? null : h("td", { className: "saker-col-target", title: targetEnv }, targetEnv),
+				compact ? null : h("td", { className: "saker-col-action" },
+					h("button", { type: "button", className: "saker-wb-linkbtn", disabled: !hasOriginal,
+						title: hasOriginal ? "打开保存的依据" : "这条发现没有可打开的保存原件",
+						onClick: function (event) {
+							event.stopPropagation();
+							if (props.onOpenOriginal) props.onOpenOriginal(row);
+							else props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId, row.roundId || "");
+						} }, row.evidenceHint || (hasOriginal ? "查看依据" : "原件未保存"))));
 		})));
 }
 function SakerTrafficTable(props) {
 	var rows = props.rows || [];
-	if (!rows.length) return h("div", { className: "saker-wb-empty" }, "还没有可观测回执。回执数不是全部网络请求数。");
-	return h("table", { className: "saker-wb-table" },
-		h("colgroup", null, ["12%", "36%", "8%", "12%", "18%", "14%"].map(function (width, index) {
-			return h("col", { key: index, style: { width: width }, className: index >= 4 ? "saker-col-secondary" : "" });
-		})),
-		h("thead", null, h("tr", null, ["时间", "请求", "状态", "账号", "来源", "有效性"].map(function (label, index) {
-			return h("th", { key: label, className: index >= 4 ? "saker-col-secondary" : "" }, label);
-		}))),
-		h("tbody", null, rows.map(function (row) {
-			var selectionKey = "http:" + row.rootId + ":" + row.id;
-			return h("tr", { key: row.rootId + "/" + row.id, tabIndex: 0,
-				"data-saker-row": selectionKey, className: props.selectedKey === selectionKey ? "selected" : "",
-				onClick: function () { props.onSelect && props.onSelect(row); },
-				onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect && props.onSelect(row); } } },
-				h("td", null, wbTime(row.at)), h("td", null, h("div", { className: "saker-wb-cell-main" }, (row.method || "—") + " " + (row.url || "")), h("div", { className: "saker-wb-cell-sub" }, row.id)),
-				h("td", null, row.status || "—"), h("td", null, row.identity || "—"),
-				h("td", { className: "saker-col-secondary" }, row.source || "—"),
-				h("td", null, h("span", { className: "saker-wb-chip " + (row.integrityValid ? "ok" : "bad") }, row.integrityValid ? "完整" : "失效")));
-		})));
+	if (!rows.length) return h("div", { className: "saker-wb-empty" },
+		h("div", null, props.filtered ? "没有匹配记录。当前筛选条件已保留。" : "还没有可观测回执。回执数不是全部网络请求数。"),
+		props.filtered && props.onClearFilter ? h("button", { type: "button", className: "saker-wb-btn", onClick: props.onClearFilter }, "清除筛选") : null);
+	var rootLabel = props.rootLabel || function (id) { return id ? "范围 " + String(id).slice(-8) : "范围未记录"; };
+	return h("div", { className: "saker-wb-table-wrap" },
+		h("table", { className: "saker-wb-table saker-traffic-table" },
+			h("colgroup", null, ["47%", "13%", "22%", "18%"].map(function (width, index) {
+				return h("col", { key: index, style: { width: width }, className: index === 3 ? "saker-http-time-col" : "" });
+			})),
+			h("thead", null, h("tr", null, [
+				h("th", { key: "request" }, "请求"),
+				h("th", { key: "status", className: "num" }, "状态码"),
+				h("th", { key: "check" }, "回执校验"),
+				h("th", { key: "time", className: "num saker-http-time-col" }, "时间")
+			])),
+			h("tbody", null, rows.map(function (row) {
+				var selectionKey = "http:" + row.rootId + ":" + String(row.roundId || "") + ":" + row.id;
+				var check = wbReceiptCheckValue(row);
+				var version = wbRequestVersionState(row);
+				var partial = wbPartialResponse(row);
+				var roundStateText = row.roundState === "archived" ? "已归档轮次"
+					: row.roundState === "current" ? "当前轮次"
+					: row.roundState === "unknown" ? "轮次未归属" : "";
+				var roundAttribution = roundStateText + (row.roundLabel ? " · " + String(row.roundLabel).slice(0, 40) : "");
+				return h("tr", { key: row.rootId + "/" + String(row.roundId || "") + "/" + row.id, tabIndex: 0,
+					"data-saker-row": selectionKey, className: props.selectedKey === selectionKey ? "selected" : "",
+					"data-saker-round-state": row.roundState || "",
+					onClick: function () { props.onSelect && props.onSelect(row); },
+					onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect && props.onSelect(row); } } },
+					h("td", null,
+						h("div", { className: "saker-wb-cell-main" }, (row.method || "—") + " " + (row.url || "")),
+						h("div", { className: "saker-wb-cell-sub" },
+							rootLabel(row.rootId),
+							roundAttribution ? " · " + roundAttribution : null,
+							h("span", { className: "saker-http-subtime" }, " · " + wbTime(row.at)),
+							partial ? " · 部分响应" : null,
+							version === "historical" ? " · 历史请求版本" : null)),
+					h("td", { className: "num" }, h("span", { className: "saker-http-status" }, wbHttpStatusText(row))),
+					h("td", null, h("span", { className: "saker-wb-chip " + wbReceiptCheckTone(check) }, wbReceiptCheckLabel(check))),
+					h("td", { className: "num saker-http-time-col" }, wbTime(row.at)));
+			}))));
 }
 function SakerAssetsTable(props) {
 	var rows = props.rows || [];
 	if (!rows.length) return h("div", { className: "saker-wb-empty" }, "当前范围没有资产或文件记录。");
-	var showRoot = props.showRoot === true;
-	var labels = (showRoot ? ["测试任务", "类型", "对象", "条件", "来源/版本"] : ["类型", "对象", "条件", "来源/版本"]);
-	var widths = showRoot ? ["15%", "8%", "30%", "20%", "27%"] : ["10%", "34%", "24%", "32%"];
-	return h("table", { className: "saker-wb-table" },
-		h("colgroup", null, widths.map(function (width, index) {
-			return h("col", { key: index, style: { width: width }, className: index >= widths.length - 1 ? "saker-col-secondary" : "" });
-		})),
-		h("thead", null, h("tr", null, labels.map(function (label, index) {
-			return h("th", { key: label, className: index >= labels.length - 1 ? "saker-col-secondary" : "" }, label);
-		}))),
-		h("tbody", null, rows.map(function (row, index) {
-			var selectionKey = (row.kind === "material" ? "material:" : "asset:") + String(row.rootId || props.rootId || "") + ":" + String(row.id || index);
-			return h("tr", { key: String(row.rootId || "") + "/" + row.kind + (row.id || index), tabIndex: 0,
-				"data-saker-row": selectionKey, className: props.selectedKey === selectionKey ? "selected" : "",
-				onClick: function () { props.onSelect && props.onSelect(row); },
-				onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect && props.onSelect(row); } } },
-				showRoot ? h("td", null, h("div", { className: "saker-wb-cell-sub" }, props.rootLabel ? props.rootLabel(row.rootId) : (row.rootId || "—"))) : null,
-				h("td", null, h("span", { className: "saker-wb-chip" }, wbGraphKindLabel(row.kind))),
-				h("td", null, h("div", { className: "saker-wb-cell-main" }, row.url || row.endpoint || row.name || row.id),
-					h("div", { className: "saker-wb-cell-sub" }, row.id)),
-				h("td", null, row.kind === "asset" ? (row.inScope ? "范围内" : "范围外") + (row.reachable ? " · 可达" : "") :
-					row.kind === "request" ? (row.valid ? "已确认" : "待确认") + " · 账号 " + (row.authContext || "—") : "—"),
-				h("td", { className: "saker-col-secondary" }, row.revision || row.format || "—"));
-		})));
+	var rootLabel = props.rootLabel || function (id) { return id ? "范围 " + String(id).slice(-8) : "范围未记录"; };
+	function recordState(row) {
+		if (row.kind === "asset") {
+			var scope = wbScopeState(row);
+			var reach = row.reachable === true ? "可达" : row.reachable === false ? "不可达" : "可达性未记录";
+			return { label: wbScopeStateLabel(scope), tone: scope === "in" ? "ok" : scope === "out" ? "bad" : "warn", detail: reach };
+		}
+		if (row.kind === "request") {
+			var confirmation = wbConfirmationState(row);
+			return { label: wbConfirmationLabel(confirmation),
+				tone: confirmation === "confirmed" ? "ok" : confirmation === "unconfirmed" ? "warn" : "",
+				detail: row.authContext ? "账号 " + wbIdentityLabel(row.authContext) : "账号未记录" };
+		}
+		if (row.kind === "check") {
+			return { label: "检查汇总", tone: row.blocked ? "warn" : "",
+				detail: "已测 " + (row.tested || 0) + " · 未测 " + (row.notTested || 0) + " · 受阻 " + (row.blocked || 0) };
+		}
+		var materialLabel = row.missing ? "文件缺失" : row.recordStateLabel || "已记录";
+		return { label: materialLabel, tone: row.missing ? "warn" : "", detail: row.format || row.revision || "" };
+	}
+	return h("div", { className: "saker-wb-table-wrap" },
+		h("table", { className: "saker-wb-table saker-assets-table" },
+			h("colgroup", null, ["58%", "12%", "30%"].map(function (width, index) {
+				return h("col", { key: index, style: { width: width } });
+			})),
+			h("thead", null, h("tr", null,
+				h("th", { key: "object" }, "对象"),
+				h("th", { key: "type" }, "类型"),
+				h("th", { key: "state" }, "记录状态"))),
+			h("tbody", null, rows.map(function (row, index) {
+				var selectionKey = (row.kind === "material" ? "material:" : "asset:") + String(row.rootId || props.rootId || "") + ":" +
+					String(row.roundId || "") + ":" + String(row.id || index);
+				var state = recordState(row);
+				var title = row.kind === "check" ? "检查记录汇总" : (row.url || row.endpoint || row.name || row.id);
+				var roundStateText = row.roundState === "archived" ? "已归档轮次"
+					: row.roundState === "current" ? "当前轮次"
+					: row.roundState === "unknown" ? "轮次未归属" : "";
+				var subline = [rootLabel(row.rootId), roundStateText,
+					row.roundLabel ? String(row.roundLabel).slice(0, 40) : "", row.revision ? "版本 " + row.revision : "",
+					row.format || ""].filter(Boolean).join(" · ");
+				return h("tr", { key: String(row.rootId || "") + "/" + String(row.roundId || "") + "/" + row.kind + (row.id || index), tabIndex: 0,
+					"data-saker-row": selectionKey, className: props.selectedKey === selectionKey ? "selected" : "",
+					"data-saker-round-state": row.roundState || "",
+					onClick: function () { props.onSelect && props.onSelect(row); },
+					onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect && props.onSelect(row); } } },
+					h("td", null, h("div", { className: "saker-wb-cell-main" }, title),
+						h("div", { className: "saker-wb-cell-sub" }, subline || "来源未记录")),
+					h("td", null, h("span", { className: "saker-wb-chip" }, wbGraphKindLabel(row.kind))),
+					h("td", null, h("span", { className: "saker-wb-chip " + state.tone }, state.label),
+						state.detail ? h("div", { className: "saker-wb-cell-sub" }, state.detail) : null));
+			}))));
 }
 function SakerModulesPage(props) {
 	var rootId = props.rootId || "";
@@ -8769,6 +12940,8 @@ function SakerModulesPage(props) {
 	var detailLoadingState = useState(false), detailLoading = detailLoadingState[0], setDetailLoading = detailLoadingState[1];
 	var detailSeq = useRef(0);
 	var copyState = useState(null), copyDraft = copyState[0], setCopyDraft = copyState[1];
+	var reviseState = useState(null), reviseDraft = reviseState[0], setReviseDraft = reviseState[1];
+	var archiveConfirmState = useState(false), archiveConfirm = archiveConfirmState[0], setArchiveConfirm = archiveConfirmState[1];
 	var favState = useState(function () {
 		try { return JSON.parse(localStorage.getItem("saker.module.favorites") || "[]"); } catch (errorValue) { return []; }
 	}), favorites = favState[0], setFavorites = favState[1];
@@ -8780,7 +12953,7 @@ function SakerModulesPage(props) {
 		return function () { clearTimeout(timer); };
 	}, [text]);
 	useEffect(function () {
-		setSelected(""); setDetail(null); setDetailRoot(""); setCopyDraft(null); setCursor(""); setStack([]); setSubcategory("");
+		setSelected(""); setDetail(null); setDetailRoot(""); setCopyDraft(null); setReviseDraft(null); setArchiveConfirm(false); setCursor(""); setStack([]); setSubcategory("");
 	}, [rootId]);
 	useEffect(function () {
 		var live = true;
@@ -8817,7 +12990,7 @@ function SakerModulesPage(props) {
 	}
 	function openModule(item) {
 		var seq = ++detailSeq.current;
-		setSelected(item.id); setCopyDraft(null);
+		setSelected(item.id); setCopyDraft(null); setReviseDraft(null); setArchiveConfirm(false);
 		setDetailLoading(true); setDetail(null); setDetailRoot(rootId); rememberRecent(item);
 		api("workbench.query", { kind: "modules.detail", context: { rootId: rootId,
 			moduleRef: item.moduleRef || { id: item.id, version: item.version, ownerKey: item.ownerKey } } })
@@ -8915,7 +13088,7 @@ function SakerModulesPage(props) {
 	var detailView = h("div", { className: "saker-mod-detail" },
 		h("div", { className: "saker-wb-row", style: { marginBottom: "8px" } },
 			h("h3", { style: { flex: 1, margin: 0 } }, (shownDetail && shownDetail.title) || "模块详情"),
-			h("button", { className: "saker-wb-btn", onClick: function () { setSelected(""); setDetail(null); setCopyDraft(null); } }, "关闭")),
+			h("button", { className: "saker-wb-btn", onClick: function () { setSelected(""); setDetail(null); setCopyDraft(null); setReviseDraft(null); setArchiveConfirm(false); } }, "关闭")),
 		detailLoading ? h("div", { className: "saker-wb-sub" }, "读取中…") :
 			!shownDetail ? h("div", { className: "saker-wb-sub" }, "选一个模块，查看它的适用问题、专家做法、输入输出和退出判据。") :
 				shownDetail.error ? h("div", { className: "saker-wb-error" }, shownDetail.error) :
@@ -8931,9 +13104,23 @@ function SakerModulesPage(props) {
 								setCopyDraft({ id: String(detail.id || "module").toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) + "-copy-" + Date.now().toString(36).slice(-4),
 									title: (detail.title || detail.id) + "（副本）" });
 							} }, "复制修改"),
+							detail.source !== "builtin" && detail.ownerKey !== "builtin" ? h("button", { type: "button", className: "saker-wb-btn", disabled: detailLoading, onClick: function () {
+								setReviseDraft({ title: detail.title || "", userSummary: detail.userSummary || "", purpose: detail.purpose || "", outputSummary: detail.outputSummary || "" });
+								setCopyDraft(null); setArchiveConfirm(false);
+							} }, "修订为下一版") : null,
 							h("button", { type: "button", className: "saker-wb-btn", disabled: detailLoading, onClick: function () {
 								props.run("module.save", { moduleSnapshotRef: detail.moduleRef || { id: detail.id, version: detail.version, digest: detail.digest, ownerKey: detail.ownerKey } }, null, { rootId: props.rootId, sessionId: props.rootId });
 							} }, "另存为个人模块"),
+							detail.source !== "builtin" && detail.ownerKey !== "builtin" ? h("button", { type: "button", className: "saker-wb-btn danger", disabled: detailLoading,
+								onClick: function () {
+									if (!archiveConfirm) { setArchiveConfirm(true); return; }
+									props.run("module.archive", {
+										definitionRef: detail.moduleRef || { id: detail.id, version: detail.version, digest: detail.digest, ownerKey: detail.ownerKey },
+										reason: "用户从能力页归档",
+									}, function () {
+										setSelected(""); setDetail(null); setCopyDraft(null); setReviseDraft(null); setArchiveConfirm(false);
+									}, { rootId: props.rootId, sessionId: props.rootId });
+								} }, archiveConfirm ? "确认归档" : "归档") : null,
 							h("span", { className: "saker-wb-sub" }, props.rootId ? "只影响下一次测试，不会发送目标请求。" : "先打开测试任务才能设置偏好；复制和另存为不需要任务。")),
 						copyDraft ? h("div", { className: "saker-wb-card", style: { margin: "8px 0" } },
 							h("h4", { style: { marginTop: 0 } }, "复制为我的模块"),
@@ -8956,6 +13143,23 @@ function SakerModulesPage(props) {
 										}, function () { setCopyDraft(null); });
 									} }, "保存为我的模块"),
 								h("button", { className: "saker-wb-btn", onClick: function () { setCopyDraft(null); } }, "取消"))) : null,
+						reviseDraft ? h("div", { className: "saker-wb-card", style: { margin: "8px 0" } },
+							h("h4", { style: { marginTop: 0 } }, "修订个人模块"),
+							h("label", { className: "saker-wb-field" }, "名称", h("input", { value: reviseDraft.title,
+								onChange: function (event) { setReviseDraft(Object.assign({}, reviseDraft, { title: event.target.value })); } })),
+							h("label", { className: "saker-wb-field" }, "摘要", h("textarea", { rows: 3, value: reviseDraft.userSummary,
+								onChange: function (event) { setReviseDraft(Object.assign({}, reviseDraft, { userSummary: event.target.value })); } })),
+							h("div", { className: "saker-wb-row" },
+								h("button", { className: "saker-wb-btn primary", disabled: !reviseDraft.title || !reviseDraft.userSummary,
+									onClick: function () {
+										props.run("module.revise", {
+											baseSnapshotRef: detail.moduleRef || { id: detail.id, version: detail.version, digest: detail.digest, ownerKey: detail.ownerKey },
+											changes: { title: reviseDraft.title, userSummary: reviseDraft.userSummary, purpose: reviseDraft.purpose, outputSummary: reviseDraft.outputSummary },
+											reason: "用户从能力页修订",
+											destination: detail.ownerKey === "personal" ? "personal" : "session",
+										}, function () { setReviseDraft(null); setSelected(""); setDetail(null); }, { rootId: props.rootId, sessionId: props.rootId });
+									} }, "保存下一版"),
+								h("button", { className: "saker-wb-btn", onClick: function () { setReviseDraft(null); } }, "取消"))) : null,
 						h("h4", null, "依赖检查"), detail.capabilities && detail.capabilities.length ? h("div", { style: { display: "grid", gap: "8px" } }, detail.capabilities.map(function (cap) {
 							return h("div", { key: cap.key, className: "saker-wb-row" },
 								h("span", { className: "saker-wb-chip " + (cap.status === "verified" ? "ok" : cap.status === "missing" ? "bad" : "warn") }, cap.status === "verified" ? "已验证" : cap.status === "present" ? "仅二进制" : "缺失"),
@@ -8985,29 +13189,105 @@ function SakerMethodsList(props) {
 			h("div", { className: "saker-wb-sub" }, row.description || "无说明"),
 			h("div", { className: "saker-wb-sub", style: { marginTop: "4px" } }, row.nodeCount + " 个动作 · 版本 " + row.version),
 			h("div", { style: { marginTop: "8px" } }, h("button", { className: "saker-wb-btn", disabled: !props.rootId,
-				onClick: function () { props.run("method.select", { methodRef: { id: row.methodId } }); } }, "用于下一次测试")));
+				onClick: function () { props.run("method.select", { methodRef: { id: row.methodId, version: row.version, digest: row.contentHash } }); } }, "用于下一次测试")));
 	}));
 }
 function SakerMethodCombos(props) {
 	var textState = useState(""), text = textState[0], setText = textState[1];
 	var cursorState = useState(""), cursor = cursorState[0], setCursor = cursorState[1];
 	var stackState = useState([]), stack = stackState[0], setStack = stackState[1];
+	var editorState = useState(null), editor = editorState[0], setEditor = editorState[1];
+	var noticeState = useState(""), notice = noticeState[0], setNotice = noticeState[1];
+	var errorState = useState(""), error = errorState[0], setError = errorState[1];
 	var query = useWorkbenchQuery("methods.list", { rootId: props.rootId || "" }, props.tick || 0, true,
 		{ filter: { text: text }, page: { limit: 50, cursor: cursor } });
 	var rows = query.data || [];
+	function beginNew() {
+		setError("");
+		setNotice("");
+		setEditor({ id: "", version: "", expectedVersion: 0, title: "我的测试流程",
+			description: "按你的工作顺序安排的测试步骤。", mode: "pentest",
+			nodes: workflowClone(WORKFLOW_NEW_NODES).slice(0, 3) });
+	}
+	function loadForEdit(row, copy) {
+		setError("");
+		api("workbench.query", { kind: "methods.detail", context: { rootId: props.rootId || "",
+			methodId: row.methodId, version: row.version, contentHash: row.contentHash || "" } })
+			.then(function (response) {
+				var failure = wbResponseError(response, "读取流程版本失败");
+				if (failure) throw failure;
+				var value = workflowClone(response.data || {});
+				value.nodes = Array.isArray(value.nodes) ? value.nodes : workflowClone(WORKFLOW_NEW_NODES);
+				value.id = copy || row.scope === "builtin" ? "" : value.id;
+				value.title = (value.title || "我的测试流程") + (copy || row.scope === "builtin" ? " 副本" : "");
+				value.version = copy || row.scope === "builtin" ? "" : value.version;
+				value.expectedVersion = copy || row.scope === "builtin" ? 0 : Number(value.version) || 0;
+				value.expectedContentHash = copy || row.scope === "builtin" ? "" : String(value.contentHash || "");
+				setEditor(value);
+			})
+			.catch(function (failure) { setError(wbErrorText(failure)); });
+	}
+	function patchEditor(patch) { setEditor(Object.assign({}, editor, patch)); }
+	function patchNode(index, patch) {
+		var nodes = (editor && editor.nodes || []).map(function (node, nodeIndex) {
+			return nodeIndex === index ? Object.assign({}, node, patch) : node;
+		});
+		patchEditor({ nodes: nodes });
+	}
+	function saveEditor() {
+		if (!editor || !String(editor.title || "").trim()) { setError("先给流程起个名字。"); return; }
+		if (!editor.nodes || editor.nodes.length < 2) { setError("至少保留两个步骤。"); return; }
+		setError(""); setNotice("");
+		var definition = Object.assign({}, editor, {
+			expectedVersion: Number(editor.expectedVersion) || 0,
+			expectedContentHash: editor.expectedContentHash || "",
+			nodes: editor.nodes.map(function (node) { return Object.assign({}, node); }),
+		});
+		props.run("method.save", { destination: "personal", definition: definition }, function (result) {
+			var saved = result && result.result ? result.result : result;
+			setEditor(null);
+			setNotice("已保存个人流程 " + (saved?.definitionRef?.methodId || "") + " v" + (saved?.definitionRef?.version || ""));
+		});
+	}
+	var editorPanel = editor ? h("section", { className: "saker-wb-band", "data-saker-method-editor": "workflow" },
+		h("div", { className: "saker-wb-bandhead" }, h("h2", null, editor.version ? "编辑个人流程" : "新建个人流程"),
+			h("small", null, "个人库不需要会话；保存不会启动任务或改变当前选用")),
+		h("div", { className: "saker-wb-cardbody" },
+			h("label", { className: "saker-field" }, h("span", null, "名称"),
+				h("input", { value: editor.title || "", onChange: function (event) { patchEditor({ title: event.target.value }); } })),
+			h("label", { className: "saker-field" }, h("span", null, "说明"),
+				h("textarea", { rows: 2, value: editor.description || "", onChange: function (event) { patchEditor({ description: event.target.value }); } })),
+			(editor.nodes || []).map(function (node, index) {
+				return h("div", { key: node.id || index, className: "saker-wb-with-gap", style: { marginTop: "8px" } },
+					h("label", { className: "saker-field" }, h("span", null, "步骤 " + (index + 1) + " 名称"),
+						h("input", { value: node.title || "", onChange: function (event) { patchNode(index, { title: event.target.value }); } })),
+					h("label", { className: "saker-field" }, h("span", null, "这一步做什么"),
+						h("textarea", { rows: 2, value: node.instruction || "", onChange: function (event) { patchNode(index, { instruction: event.target.value }); } })));
+			}),
+			error ? h("p", { role: "alert" }, error) : null,
+			h("div", { className: "saker-wb-actions", style: { marginTop: "12px" } },
+				h("button", { type: "button", className: "saker-wb-btn primary", onClick: saveEditor }, "保存个人流程"),
+				h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setEditor(null); setError(""); } }, "取消")))) : null;
 	return h("div", { className: "saker-combos" },
 		h(SakerListToolbar, { text: text, onText: function (value) { setText(value); setCursor(""); setStack([]); }, placeholder: "搜索我的测试流程",
+			filters: h("button", { type: "button", className: "saker-wb-btn", "data-saker-action": "new-workflow",
+				onClick: beginNew }, "新建流程"),
 			loadedLabel: query.loading ? "读取中…" : "显示 " + rows.length + " 个流程" }),
 		h(SakerQueryError, { state: query, label: "我的测试流程", scope: props.rootId ? "当前测试任务" : "个人与内置", onRetry: function () { setCursor(""); setStack([]); } }),
-		!query.loading && !rows.length ? h("div", { className: "saker-wb-empty" }, "还没有保存的测试流程。进入任务后，在流程编辑器里另存为个人流程即可。") : null,
+		editorPanel,
+		notice ? h("p", { role: "status" }, notice) : null,
+		!query.loading && !rows.length && !editor ? h("div", { className: "saker-wb-empty" }, "还没有保存的测试流程；可以在这里直接新建个人流程。") : null,
 		h("div", { className: "saker-wb-cards" }, rows.map(function (row) {
 			return h("div", { key: row.methodId + "@" + row.version, className: "saker-wb-card" },
 				h("div", { className: "saker-wb-row" }, h("b", { style: { flex: 1 } }, row.title),
 					h("span", { className: "saker-wb-chip" + (row.selected ? " ok" : "") }, row.selected ? "当前" : (row.scope === "personal" ? "个人" : row.scope === "session" ? "本任务" : "内置"))),
 				h("div", { className: "saker-wb-sub" }, row.description || "无说明"),
 				h("div", { className: "saker-wb-sub", style: { marginTop: "4px" } }, row.nodeCount + " 个动作 · v" + row.version),
-				h("div", { style: { marginTop: "8px" } }, h("button", { className: "saker-wb-btn", disabled: !props.rootId || !props.run,
-					onClick: function () { props.run("method.select", { methodRef: { id: row.methodId } }); } }, "用于下一次测试")));
+				h("div", { className: "saker-wb-row", style: { marginTop: "8px" } },
+					h("button", { className: "saker-wb-btn", onClick: function () { loadForEdit(row, false); } }, row.scope === "personal" ? "编辑" : "复制"),
+					row.scope !== "builtin" ? h("button", { className: "saker-wb-btn", onClick: function () { loadForEdit(row, true); } }, "复制") : null,
+					h("button", { className: "saker-wb-btn", disabled: !props.rootId || !props.run,
+						onClick: function () { props.run("method.select", { methodRef: { id: row.methodId, version: row.version, digest: row.contentHash } }); } }, "用于下一次测试")));
 		})),
 		h(SakerPager, { page: query.meta && query.meta.page, loaded: rows.length, hasPrev: stack.length > 0,
 			onPrev: function () { if (!stack.length) return; setStack(stack.slice(0, -1)); setCursor(stack[stack.length - 1] || ""); },
@@ -9031,7 +13311,8 @@ function SakerRolesPage(props) {
 		if (!selected) { setDetail(null); return; }
 		var seq = ++detailSeq.current;
 		setDetailError("");
-		api("workbench.query", { kind: "roles.detail", context: { rootId: props.rootId || "", roleId: selected.roleId, version: version || selected.version } })
+		api("workbench.query", { kind: "roles.detail", context: { rootId: props.rootId || "", roleId: selected.roleId,
+			version: version || selected.version, ownerSession: selected.ownerSession || "" } })
 			.then(function (response) {
 				if (seq !== detailSeq.current) return;
 				if (!response || response.ok === false) throw Error((response && response.error) || "读取角色失败");
@@ -9056,6 +13337,7 @@ function SakerRolesPage(props) {
 		setDraft(source ? {
 			roleId: source.roleId, title: (source.title || "") + "（新版本）", objective: source.objective || "",
 			responsibilities: source.responsibilities || "", deliverable: source.deliverable || "",
+			expectedVersion: Number(source.version) || 0,
 		} : { title: "", objective: "", responsibilities: "", deliverable: "", roleId: "" });
 	}
 	var visible = rows.filter(function (row) {
@@ -9100,12 +13382,16 @@ function SakerRolesPage(props) {
 						return h("div", { key: instance.childId, className: "saker-wb-row" },
 							h("span", { className: "saker-wb-chip " + (instance.settlement ? "warn" : "") }, wbNodeStateLabel(instance.state)),
 							h("span", { className: "saker-wb-cell-main" }, instance.workId || instance.childId),
-							h("span", { className: "saker-wb-sub" }, instance.settlement ? instance.settlement.label : instance.updatedAt ? wbTime(instance.updatedAt) : ""));
+							h("span", { className: "saker-wb-sub" }, instance.settlement ? instance.settlement.label : instance.updatedAt ? wbTime(instance.updatedAt) : ""),
+							props.onOpenConversation ? h("button", { type: "button", className: "saker-wb-btn",
+								onClick: function () { props.onOpenConversation(instance.childId); } }, "回原件") : null);
 					}) : h("p", { className: "saker-wb-sub" }, "这个版本还没有派过实例。定义不等于启动实例。"),
 					h("div", { className: "saker-wb-row", style: { marginTop: "8px", flexWrap: "wrap" } },
 						h("button", { className: "saker-wb-btn", onClick: function () { beginCreate(detail); } }, "复制为新版本"),
 						h("button", { className: "saker-wb-btn", onClick: function () {
-							props.run("role.save", { roleRef: { id: detail.roleId, version: detail.version }, alias: detail.title }, null,
+							props.run("role.save", { roleRef: { id: detail.roleId, version: detail.version,
+								ownerSession: detail.ownerSession || (detail.scope === "global" ? "global" : props.rootId || ""),
+								digest: detail.digest || "" }, alias: detail.title }, null,
 								{ rootId: props.rootId || "" });
 						} }, "保存到个人角色库")),
 					props.rootId && workRows.length ? h("div", { className: "saker-wb-card", style: { marginTop: "8px" } },
@@ -9155,11 +13441,16 @@ function SakerCapabilitiesTable(props) {
 }
 function SakerAttentionList(props) {
 	var rows = props.rows || [];
-	if (!rows.length) return h("div", { className: "saker-wb-empty" }, "没有待办事项。");
+	if (!rows.length) return h("div", { className: "saker-wb-empty" }, props.emptyText || "没有待办事项。");
 	return h("div", { style: { display: "grid", gap: "8px" } }, rows.map(function (row) {
+		var open = function () {
+			if (props.onOpenRow) props.onOpenRow(row);
+			else if (row.rootId && props.onOpen) props.onOpen(row.rootId);
+		};
 		return h("div", { className: "saker-wb-card", key: row.id, role: "button", tabIndex: 0,
-			onClick: function () { row.rootId && props.onOpen && props.onOpen(row.rootId); },
-			onKeyDown: function (event) { if ((event.key === "Enter" || event.key === " ") && row.rootId) { event.preventDefault(); props.onOpen && props.onOpen(row.rootId); } } },
+			"data-saker-row": "attention:" + row.id,
+			onClick: open,
+			onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } } },
 			h("div", { className: "saker-wb-row" }, h("span", { className: "saker-wb-chip warn" }, wbAttentionKindLabel(row.kind)), h("b", null, row.title || row.kind)),
 			h("div", null, row.reason), row.evidence ? h("div", { className: "saker-wb-sub" }, "依据：" + row.evidence) : null,
 			h("div", { className: "saker-wb-sub" }, "下一步：" + row.next));
@@ -9167,11 +13458,13 @@ function SakerAttentionList(props) {
 }
 function SakerLogsList(props) {
 	var rows = props.rows || [];
-	if (!rows.length) return h("div", { className: "saker-wb-empty" }, "当前范围没有执行日志；先选择一个测试任务查看。");
-	return h("div", { style: { display: "grid", gap: "4px" } }, rows.map(function (row, index) {
-		return h("div", { key: index, className: "saker-wb-card", style: { padding: "8px" } },
-			h("div", { className: "saker-wb-row" }, h("span", { className: "saker-wb-chip" }, row.kind), h("span", { className: "saker-wb-sub" }, wbTime(row.at))),
-			h("div", { className: "saker-wb-cell-sub" }, String(row.record || "").slice(0, 300)));
+	if (!rows.length) return h("div", { className: "saker-wb-empty" },
+		props.rootSelected ? "当前轮没有已保存的执行或错误日志。" : "先选择一个测试任务查看执行日志。");
+	return h("div", { className: "saker-wb-logtable" }, rows.map(function (row, index) {
+		return h("div", { key: index, className: "saker-wb-logrow" },
+			h("span", { className: "saker-wb-logtime" }, wbTime(row.at)),
+			h("span", { className: "saker-wb-logkind" }, row.kind || "事件"),
+			h("span", { className: "saker-wb-logtext" }, String(row.record || "").slice(0, 300)));
 	}));
 }
 function SakerGraph(props) {
@@ -9186,7 +13479,6 @@ function SakerGraph(props) {
 	var selectedState = useState(null), selected = selectedState[0], setSelected = selectedState[1];
 	var neighborhoodState = useState(false), neighborhood = neighborhoodState[0], setNeighborhood = neighborhoodState[1];
 	var focusState = useState(""), focusId = focusState[0], setFocusId = focusState[1];
-	var sizeState = useState({ width: 0, height: 560 }), canvasSize = sizeState[0], setCanvasSize = sizeState[1];
 	var canvasRef = useRef(null);
 	var composingSearch = useRef(false);
 	var useGraphEffect = typeof useEffect === "function" ? useEffect : function () {};
@@ -9203,11 +13495,11 @@ function SakerGraph(props) {
 	var visibleIds = {};
 	nodes.forEach(function (node) { visibleIds[node.id] = true; });
 	var edges = allEdges.filter(function (edge) { return visibleIds[edge.from] && visibleIds[edge.to]; });
-	var kindOrder = ["root", "work", "workflow", "step", "attempt", "asset", "endpoint", "check", "receipt", "finding", "material"];
+	var kindOrder = ["project", "root", "work", "workflow", "step", "attempt", "asset", "service", "endpoint", "check", "receipt", "finding", "material"];
 	var groups = {};
 	kindOrder.forEach(function (kind) { groups[kind] = []; });
 	nodes.forEach(function (node) { if (!groups[node.kind]) groups[node.kind] = []; groups[node.kind].push(node); });
-	var nodeWidth = 220, nodeHeight = 58, columnWidth = 250, rowHeight = 76;
+	var nodeWidth = 216, nodeHeight = 66, columnWidth = 260, rowHeight = 84;
 	var pos = {}, column = 0, tallest = 0;
 	var rowsPerColumn = Math.max(8, Math.min(20, Math.ceil(Math.sqrt(Math.max(1, nodes.length)))));
 	Object.keys(groups).forEach(function (kind) {
@@ -9222,14 +13514,27 @@ function SakerGraph(props) {
 	});
 	var width = Math.max(460, column * columnWidth + 24);
 	var height = Math.max(220, tallest + 16);
+	if (props.assetView && groups.asset.length === 1 && groups.endpoint.length > 1) {
+		pos[groups.asset[0].id].y = Math.round((height - nodeHeight) / 2);
+	}
 	var needle = search.trim().toLowerCase();
 	var matches = needle ? allNodes.filter(function (node) { return [node.title, node.kind, node.state, node.id].some(function (value) { return String(value || "").toLowerCase().includes(needle); }); }) : [];
+	var matchIds = new Set(matches.map(function (node) { return node.id; }));
 	var edgeKinds = [];
 	edges.forEach(function (edge) { if (edgeKinds.indexOf(edge.kind) < 0) edgeKinds.push(edge.kind || "related"); });
-	var kindColors = { root: "#4176e6", work: "#7a5af8", workflow: "#0f8b8d", step: "#2f8a58", attempt: "#a05a2c",
-		asset: "#276fbf", endpoint: "#6a6f7a", check: "#b58a00", receipt: "#2f7d8a", finding: "#c62828", material: "#7b5ea7" };
+	var kindColors = { project: "#5b5bd6", service: "#d58a32", root: "#4176e6", work: "#7a5af8", workflow: "#0f8b8d",
+		step: "#2f8a58", attempt: "#a05a2c", asset: "#276fbf", endpoint: "#6a6f7a", check: "#b58a00", receipt: "#2f7d8a",
+		finding: "#c62828", material: "#7b5ea7" };
+	var checkColors = { "not-hit": "var(--saker-ok)", blocked: "var(--saker-warn)", "not-tested": "var(--saker-muted)" };
+	function nodeColor(node) {
+		return (node.kind === "check" && checkColors[node.state]) || kindColors[node.kind] || "#6a6f7a";
+	}
+	var edgeLabels = { exposes: "提供接口", "recorded-endpoint": "记录到的接口", "tested-by": "关联检查",
+		"supported-by": "依据", references: "引用", "has-receipt": "回执", related: "关联",
+		contains: "包含", attempted: "尝试", produced: "产物", runs: "采用" };
 	function viewport() {
-		return { width: Number(canvasSize.width) || 900, height: Number(canvasSize.height) || 560 };
+		var canvas = canvasRef.current;
+		return { width: canvas?.clientWidth || 900, height: canvas?.clientHeight || 560 };
 	}
 	function clampPan(x, y, nextScale) {
 		var box = viewport();
@@ -9246,12 +13551,21 @@ function SakerGraph(props) {
 		setPan(clampPan(box.width / 2 - (point.x + nodeWidth / 2) * appliedScale,
 			box.height / 2 - (point.y + nodeHeight / 2) * appliedScale, appliedScale));
 	}
-	function fitGraph() {
+	function fitGraph(maxScale) {
 		var box = viewport();
-		var fitted = Math.min((box.width - 32) / Math.max(1, width), (box.height - 32) / Math.max(1, height), 1.25);
+		var fitted = Math.min((box.width - 32) / width, (box.height - 32) / height, maxScale);
 		fitted = Math.max(0.12, Number(fitted.toFixed(3)));
+		canvasRef.current?.scrollTo(0, 0);
 		setScale(fitted);
 		setPan(clampPan((box.width - width * fitted) / 2, (box.height - height * fitted) / 2, fitted));
+	}
+	function locateOnMap(event) {
+		if (event.detail === 0) { fitGraph(1); return; }
+		var rect = event.currentTarget.getBoundingClientRect(), box = viewport();
+		var x = (event.clientX - rect.left) / rect.width * width;
+		var y = (event.clientY - rect.top) / rect.height * height;
+		canvasRef.current?.scrollTo(0, 0);
+		setPan(clampPan(box.width / 2 - x * scale, box.height / 2 - y * scale, scale));
 	}
 	function locateMatch(node) {
 		if (!node) return;
@@ -9263,16 +13577,25 @@ function SakerGraph(props) {
 		setFocusId(node.id);
 	}
 	useGraphEffect(function () {
-		var element = canvasRef.current;
-		if (!element || typeof ResizeObserver === "undefined") return;
-		var observer = new ResizeObserver(function (entries) {
-			var rect = entries && entries[0] ? entries[0].contentRect : null;
-			if (!rect) return;
-			setCanvasSize({ width: Math.max(1, rect.width), height: Math.max(240, Math.min(560, rect.height)) });
-		});
-		observer.observe(element);
-		return function () { try { observer.disconnect(); } catch (_error) {} };
-	}, []);
+		var box = viewport();
+		if (props.assetView && canvasRef.current && (box.width < width + 32 || box.height < height + 32)) fitGraph(1);
+	}, [props.assetView, allNodes.length > 0]);
+	useGraphEffect(function () {
+		if (!props.taskGraph || !canvasRef.current) return;
+		var canvas = canvasRef.current;
+		var scroll = canvas.closest(".saker-wb-scroll");
+		if (!scroll) return;
+		function updateHeight() {
+			var bottom = scroll.getBoundingClientRect().bottom;
+			var top = canvas.getBoundingClientRect().top + scroll.scrollTop;
+			var visibleHeight = Math.max(220, Math.min(560, Math.floor(bottom - top - 16)));
+			canvas.style.setProperty("--saker-graph-height", visibleHeight + "px");
+		}
+		updateHeight();
+		var observer = new ResizeObserver(updateHeight);
+		observer.observe(scroll);
+		return function () { observer.disconnect(); };
+	}, [props.taskGraph, allNodes.length > 0]);
 	useGraphEffect(function () {
 		if (!focusId) return;
 		var target = allNodes.find(function (node) { return node.id === focusId; });
@@ -9283,31 +13606,23 @@ function SakerGraph(props) {
 		setFocusId("");
 	}, [focusId, limit, neighborhood, scale]);
 	if (!allNodes.length) return h("div", { className: "saker-wb-empty" }, props.emptyText || "还没有可绘制的真实引用。路径图不会替代测试流程或任务结构。");
-	function applySearch(next) {
-		var needleValue = String(next || "").trim().toLowerCase();
-		setSearch(next);
-		if (needleValue) {
-			var match = allNodes.find(function (node) {
-				return [node.title, node.kind, node.state, node.id].some(function (value) {
-					return String(value || "").toLowerCase().includes(needleValue);
-				});
-			});
-			locateMatch(match);
-		}
-	}
-	return h("div", { className: "saker-graph" },
+	return h("div", { className: "saker-graph" + (props.assetView ? " saker-graph-asset-view" : "") + (props.taskGraph ? " saker-graph-task-view" : "") },
 		h("div", { className: "saker-graph-toolbar" },
 			h("input", { className: "saker-wb-search", type: "search", value: search, placeholder: "在图里搜索节点",
 				"aria-label": "搜索图节点",
-				onChange: function (event) {
-					if (composingSearch.current || (event.nativeEvent && event.nativeEvent.isComposing)) { setSearch(event.target.value); return; }
-					applySearch(event.target.value);
+				onChange: function (event) { setSearch(event.target.value); },
+				onKeyDown: function (event) {
+					if (event.key !== "Enter" || composingSearch.current || (event.nativeEvent && event.nativeEvent.isComposing)) return;
+					locateMatch(matches[0]);
 				},
 				onCompositionStart: function () { composingSearch.current = true; },
-				onCompositionEnd: function (event) { composingSearch.current = false; applySearch(event.target.value); } }),
+				onCompositionEnd: function () { composingSearch.current = false; } }),
 			h("button", { className: "saker-wb-btn", onClick: function () { setScale(function (value) { return Math.min(2.2, Number((value + 0.15).toFixed(2))); }); } }, "放大"),
 			h("button", { className: "saker-wb-btn", onClick: function () { setScale(function (value) { return Math.max(0.45, Number((value - 0.15).toFixed(2))); }); } }, "缩小"),
-			h("button", { className: "saker-wb-btn", onClick: fitGraph }, "适合视图"),
+			h("button", { className: "saker-wb-btn", onClick: function () {
+				fitGraph(1.25);
+				if (props.assetView || props.taskGraph) canvasRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+			} }, "适合视图"),
 			selected ? h("button", { className: "saker-wb-btn", onClick: function () { setNeighborhood(!neighborhood); } }, neighborhood ? "显示全图" : "仅看选中邻域") : null,
 			matches.length ? h("button", { className: "saker-wb-btn", onClick: function () { locateMatch(matches[0]); } }, "定位首个命中") : null,
 			h("span", { className: "saker-wb-sub" }, "缩放 " + Math.round(scale * 100) + "% · 拖动平移" + (needle ? " · 命中 " + matches.length : ""))),
@@ -9316,47 +13631,62 @@ function SakerGraph(props) {
 				return h("span", { key: kind, className: "saker-graph-legend-item" },
 					h("i", { style: { background: kindColors[kind] || "#6a6f7a" } }), wbGraphKindLabel(kind) + " " + groups[kind].length);
 			}),
-			edgeKinds.length ? h("span", { className: "saker-graph-legend-item" }, "关系：" + edgeKinds.join(" / ")) : null),
-		h("div", { className: "saker-graph-canvas", tabIndex: 0, ref: canvasRef,
+			edgeKinds.length ? h("span", { className: "saker-graph-legend-item" },
+				edgeKinds.map(function (kind) { return edgeLabels[kind] || kind; }).join(" / ")) : null),
+		h("div", { className: "saker-graph-stage" }, h("div", { className: "saker-graph-canvas", tabIndex: 0, ref: canvasRef,
 			onMouseDown: function (event) { if (event.button === 0 && !event.target.closest("g")) setDrag({ x: event.clientX, y: event.clientY, px: pan.x, py: pan.y }); },
 			onMouseMove: function (event) { if (!drag) return; setPan({ x: drag.px + event.clientX - drag.x, y: drag.py + event.clientY - drag.y }); },
 			onMouseUp: function () { setDrag(null); }, onMouseLeave: function () { setDrag(null); } },
-			h("svg", { viewBox: "0 0 " + width + " " + height, width: width, height: height, role: "img", "aria-label": "关系图",
+			h("svg", { viewBox: "0 0 " + width + " " + height, width: width, height: height, role: "group", "aria-label": "关系图",
 				style: { minWidth: width, minHeight: height, transform: "translate(" + pan.x + "px," + pan.y + "px) scale(" + scale + ")", transformOrigin: "0 0" } },
 				h("defs", null, h("marker", { id: "saker-graph-arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: "auto-start-reverse" },
-					h("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "var(--dsh-border,rgba(127,127,127,.75))" }))),
+					h("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: "var(--saker-graph-edge, #8592a8)" }))),
 				edges.map(function (edge, index) {
 					var a = pos[edge.from], b = pos[edge.to];
 					if (!a || !b) return null;
 					var x1 = a.x + nodeWidth, y1 = a.y + nodeHeight / 2, x2 = b.x, y2 = b.y + nodeHeight / 2;
+					var middle = (x1 + x2) / 2;
+					var relation = edgeLabels[edge.kind] || edge.kind || "关联";
 					return h("g", { key: "e" + index },
-						h("line", { x1: x1, y1: y1, x2: x2, y2: y2, "marker-end": "url(#saker-graph-arrow)" },
-							h("title", null, edge.kind || "related")),
-						edges.length <= 4 && scale >= 1.1 ? h("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 4, className: "saker-graph-edge-label" }, edge.kind || "related") : null);
+						h("path", { d: "M" + x1 + "," + y1 + " C" + middle + "," + y1 + " " + middle + "," + y2 + " " + x2 + "," + y2,
+							className: "saker-graph-edge", "marker-end": "url(#saker-graph-arrow)" }, h("title", null, relation)),
+						edges.length <= 4 && scale >= 1.1 ? h("text", { x: middle, y: (y1 + y2) / 2 - 4, className: "saker-graph-edge-label" }, relation) : null);
 				}),
 				nodes.map(function (node) {
 					var p = pos[node.id];
-					var hit = needle && matches.some(function (item) { return item.id === node.id; });
+					var hit = matchIds.has(node.id);
+					var title = String(node.title || node.id);
+					var subtitle = String(node.subtitle || [wbGraphKindLabel(node.kind), wbNodeStateLabel(node.state)].filter(Boolean).join(" · "));
+					if (props.assetView) subtitle = node.kind === "asset" ? wbScopeStateLabel(node.state)
+						: wbNodeStateLabel(node.state) + (node.sourceCount ? " · " + node.sourceCount + " 条来源" : "");
 					return h("g", { key: node.id, transform: "translate(" + p.x + "," + p.y + ")", role: "button", tabIndex: 0,
+						"data-saker-graph-node": node.id,
+						"aria-label": title + (subtitle ? "，" + subtitle : ""),
 						className: "saker-graph-node" + (hit ? " is-hit" : "") + (selected && selected.id === node.id ? " is-selected" : ""),
 						onClick: function () { setSelected(node); props.onSelect && props.onSelect(node); },
 						onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(node); props.onSelect && props.onSelect(node); } } },
-						h("rect", { width: nodeWidth, height: nodeHeight, rx: 6, fill: "var(--dsh-bg-primary,Canvas)", stroke: kindColors[node.kind] || "var(--dsh-border,rgba(127,127,127,.45))", strokeWidth: hit || (selected && selected.id === node.id) ? 2 : 1 }),
-						h("rect", { width: 4, height: nodeHeight, rx: 2, fill: kindColors[node.kind] || "#6a6f7a" }),
-						h("foreignObject", { x: 9, y: 4, width: nodeWidth - 18, height: 20 },
-							h("div", { xmlns: "http://www.w3.org/1999/xhtml", className: "saker-graph-node-title", title: String(node.title || node.id) },
-								String(node.title || node.id))),
-						h("text", { x: 10, y: nodeHeight - 12, className: "saker-graph-node-sub" },
-							String(node.subtitle || [wbGraphKindLabel(node.kind), wbNodeStateLabel(node.state)].filter(Boolean).join(" · ")).slice(0, 44)));
+						h("rect", { className: "saker-graph-node-frame", width: nodeWidth, height: nodeHeight, rx: 9 }),
+						h("foreignObject", { x: 12, y: 0, width: nodeWidth - 24, height: nodeHeight },
+							h("div", { xmlns: "http://www.w3.org/1999/xhtml", className: "saker-graph-node-labels" },
+								h("div", { className: "saker-graph-node-title", title: title },
+								h("i", { className: "saker-graph-node-dot", style: { background: nodeColor(node) } }), title),
+								h("div", { className: "saker-graph-node-sub", title: subtitle }, subtitle))));
 				})),
 			!nodes.length ? h("div", { className: "saker-wb-empty" }, "当前过滤没有节点。") : null),
+			nodes.length >= 12 ? h("button", { type: "button", className: "saker-graph-minimap",
+				"aria-label": "图缩略图，点击定位，键盘打开全图", title: "点击定位", onClick: locateOnMap },
+				h("svg", { viewBox: "0 0 " + width + " " + height, preserveAspectRatio: "none", "aria-hidden": true },
+					nodes.map(function (node) {
+						var point = pos[node.id];
+						return h("rect", { key: node.id, x: point.x, y: point.y, width: nodeWidth, height: nodeHeight,
+							fill: nodeColor(node), opacity: selected?.id === node.id ? 1 : .7 });
+					}))) : null),
 		allNodes.length > limit ? h("div", { className: "saker-wb-notice" },
-			h("span", null, "共 " + allNodes.length + " 个节点，当前显示前 " + limit + " 个；没有静默丢弃。"),
+			h("span", null, "显示 " + nodes.length + " / " + allNodes.length + " 个节点"),
 			h("button", { className: "saker-wb-btn", onClick: function () { setLimit(allNodes.length); } }, "展开全部")) : null,
-		matches.length ? h("div", { className: "saker-wb-notice" },
-			h("span", null, "共命中 " + matches.length + " 个节点。搜索范围包含尚未显示、尚未展开的全部图数据。"),
-			h("button", { className: "saker-wb-btn", onClick: function () { locateMatch(matches[0]); } }, "定位并展开")) : null,
-		selected ? h("div", { className: "saker-graph-detail" },
+		needle && !matches.length ? h("div", { className: "saker-wb-empty" },
+			"没有匹配节点。", h("button", { className: "saker-wb-btn", style: { marginLeft: "8px" }, onClick: function () { setSearch(""); } }, "清除搜索")) : null,
+		!props.hideInlineDetail && selected ? h("div", { className: "saker-graph-detail" },
 			h("div", { className: "saker-wb-row" }, h("b", { style: { flex: 1 } }, selected.title || selected.id),
 				h("span", { className: "saker-wb-chip" }, selected.kind),
 				h("button", { className: "saker-wb-btn", onClick: function () { setSelected(null); } }, "关闭")),
@@ -9397,9 +13727,91 @@ function injectVisibleConversationView(ctx, field, register) {
 	});
 }
 
+var sakerNativeMethodSeed = null;
+function SakerNativeSettings(props) {
+  var ctx=props.ctx, kind=props.kind;
+  if(kind==='knowledge') return h('div',{className:'saker-native-settings','data-saker-native-section':kind},
+    h(SakerKnowledgePage,{settingsMode:true}));
+  var list=ctx.sessions?.list;
+  var sessionsState=useState([]), sessions=sessionsState[0], setSessions=sessionsState[1];
+  var selectedState=useState(null), selected=selectedState[0], setSelected=selectedState[1];
+  var tickState=useState(0), tick=tickState[0], setTick=tickState[1];
+  var status=useState(null), error=useState(''), sessionLoad=useState(null), sessionAttempt=useState(0);
+  var scopeMetaState=useState({}), scopeMeta=scopeMetaState[0], setScopeMeta=scopeMetaState[1];
+  var seed=useState(function(){return kind==='methods'?sakerNativeMethodSeed:null;});
+  useEffect(function(){
+    if(!list||typeof list.getSnapshot!=='function')return;
+    function read(){
+      var state=list.getSnapshot();
+      if(!state||state.phase!=='ready')return;
+      var value=(state.ids||[]).map(function(id){return state.byId?.[id];}).filter(function(item){
+        if(!item||item.origin==='subagent'||item.parentId)return false;
+        var preset=item.agentPreset||item.projectionValues?.agentPreset;
+        return item.id&&(!preset||['pentest','ctf-solver','code-audit'].includes(preset));
+      });
+      setSessions(value);
+    }
+    read();
+    return typeof list.subscribe==='function'?list.subscribe(read):undefined;
+  },[kind,list]);
+  useEffect(function(){
+    if(kind!=='knowledge')return;
+    var live=true;
+    error[1]('');
+    api('knowledge.status',{}).then(function(result){
+      if(!result?.ok)throw Error(result?.error||'读取历史索引状态失败');
+      if(live)status[1](result.legacy||{available:false});
+    }).catch(function(failure){if(live){status[1](null);error[1](failure.message);}});
+    return function(){live=false;};
+  },[kind,tick]);
+  var active=sessions.find(function(item){return (item.retainedBy?.mainView||0)>0;});
+  var sessionId=selected===null?String(active?.id||''):sessions.some(function(item){return item.id===selected;})?selected:'';
+  var selectedSession=sessions.find(function(item){return item.id===sessionId;});
+  var selectedSessionLabel=selectedSession?((selectedSession.displayTitle||selectedSession.title||'会话')+' · '+String(selectedSession.id).slice(-8)):'未选择会话';
+  useEffect(function(){
+    if(!sessionId)return;
+    var live=true, reference;
+    function fail(failure){if(live)sessionLoad[1]({id:sessionId,error:failure.message||String(failure)});}
+    sessionLoad[1](null);
+    try{
+      if(typeof ctx.sessions?.retain!=='function')throw Error('当前 dsh 无法在设置中打开会话。');
+      reference=ctx.sessions.retain(sessionId,{source:'sakerSettings'});
+      reference.ready.then(function(){if(live)sessionLoad[1]({id:sessionId});},fail);
+    }catch(failure){fail(failure);}
+    return function(){live=false;reference?.release();};
+  },[ctx,kind,sessionId,sessionAttempt[0]]);
+  useEffect(function(){
+    if(kind!=='knowledge'||!sessionId){setScopeMeta({});return undefined;}
+    var live=true;
+    setScopeMeta({});
+    scopeContextFor(sessionId).then(function(value){if(live)setScopeMeta(value||{});});
+    return function(){live=false;};
+  },[kind,sessionId]);
+  var load=sessionLoad[0]?.id===sessionId?sessionLoad[0]:null;
+  var loadingSession=sessionId&&!load;
+  function refresh(){setTick(function(previous){return previous+1;});}
+  function run(action,payload,opts){
+    error[1]('');
+    var commandContext=Object.assign({},scopeMeta,{sessionId:sessionId,rootId:sessionId,entrySessionId:sessionId});
+    return wbCommand(ctx,action,commandContext,payload).then(refresh).catch(function(failure){
+      error[1](wbErrorText(failure));
+      if(opts&&opts.rethrow)throw failure;
+    });
+  }
+  return h('div',{className:'saker-native-settings','data-saker-native-section':kind},
+    kind==='methods'?h(SakerMethodsPage,{ctx:ctx,tick:tick,onRefresh:refresh,run:run,settingsMode:true,rootId:sessionId,
+      seedDraft:seed[0],onSeedConsumed:function(){sakerNativeMethodSeed=null;seed[1](null);}}):
+    h(SakerKnowledgePage,{settingsMode:true}));
+}
 function apply(ctx) {
 	ctx.effect(function () { return installStyles(); }, "dsh-redteam-results: styles");
 	ctx.effect(function () { return installWorkbenchStyles(); }, "dsh-redteam-results: workbench styles");
+	[["methods", "Saker 方法库"], ["knowledge", "Saker 知识库"]].forEach(function (item, index) {
+		ctx.slots.inject("settings.section", function () {
+			return ctx.slots.register({ name: "settings.section", id: "saker-" + item[0], order: 145 + index,
+				label: function () { return item[1]; } }, function () { return h(SakerNativeSettings, { ctx: ctx, kind: item[0] }); });
+		});
+	});
 	ctx.slots.inject("main", function () {
 		return ctx.slots.register({ name: "main", key: "saker-workbench", label: function () { return "Saker 安全工作台"; } }, function (props) {
 			return h(SakerWorkbenchPage, Object.assign({}, props, { ctx: ctx }));
@@ -9419,10 +13831,15 @@ function apply(ctx) {
 				label: function () { return "测试结果"; } }, function (props) {
 				var preset = props.useProjection('agentPreset');
 				if (preset === 'ctf-solver') return React.createElement(CompetitionEntry, {
-					key: props.sessionId, sessionId: props.sessionId, open: true, embedded: true, onOpenChange: function () {},
+					key: props.sessionId, sessionId: props.sessionId, open: true, embedded: true, readOnly: true, onOpenChange: function () {},
 				});
+				var layout = typeof ctx.get === 'function' ? ctx.get('layout') : null;
 				return React.createElement(ResultsView, Object.assign({}, props, { key: props.sessionId,
 					sessionsStore: scope.sessions, connection: ctx.connection,
+					onOpenWorkbenchTask: layout && typeof layout.selectPanel === 'function' ? function (root) {
+						workbenchSessionIntent = root;
+						try { layout.selectPanel('saker-workbench'); } catch (error) { workbenchSessionIntent = null; throw error; }
+					} : null,
 					defaultMode: preset === 'code-audit' ? 'code-audit' : 'pentest' }));
 			});
 		});

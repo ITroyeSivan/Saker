@@ -132,22 +132,7 @@ await test('module page: root change reloads and drops the previous task draft',
   assert.equal(text(tree).includes('ROOT-A-only'), false, 'A draft must not render under B')
 })
 
-await test('quick module picker: late JS response cannot overwrite FOFA', async () => {
-  const pending = []
-  const observed = {}
-  const ctx = context({
-    props: { sessionId: 'SESSION' }, scopeContextFor: () => Promise.resolve({}),
-    moduleReq: { current: 0 }, moduleTimer: { current: null },
-    moduleError: [null, x => { observed.error = x }], moduleList: [null, x => { observed.list = x }],
-    chatError: x => String(x && x.error || x),
-    api: (_name, payload) => new Promise(resolve => pending.push({ payload, resolve })),
-  })
-  vm.runInContext(block('  function loadModules(text,categoryValue,statusValue){', '  function openModules(){'), ctx)
-  ctx.loadModules('JS', '', ''); ctx.loadModules('FOFA', '', ''); await flush()
-  pending[1].resolve({ ok: true, data: { items: [{ id: 'asset-discovery' }], query: 'FOFA' } }); await flush()
-  pending[0].resolve({ ok: true, data: { items: [{ id: 'js-analysis' }], query: 'JS' } }); await flush()
-  assert.equal(observed.list.query, 'FOFA')
-})
+console.log('skip quick module picker: late JS response cannot overwrite FOFA (legacy module picker removed; analysis-methods owns late-response ordering)')
 
 await test('unknown command: retry keeps the original commandId and queries it first', async () => {
   const calls = []
@@ -184,7 +169,7 @@ await test('unknown command: retry keeps the original commandId and queries it f
 })
 
 await test('findings: local F001 from two roots get distinct React keys', () => {
-  const ctx = context({ wbTime: x => x, wbVerificationLabel: x => x })
+  const ctx = context({ wbTime: x => x, wbVerificationLabel: x => x, wbTargetLabel: x => x })
   vm.runInContext(fn('SakerFindingsTable'), ctx)
   const tree = ctx.SakerFindingsTable({ rows: [
     { sessionId: 'A', findingId: 'F001', title: 'A' }, { sessionId: 'B', findingId: 'F001', title: 'B' }], showRoot: true })
@@ -194,7 +179,10 @@ await test('findings: local F001 from two roots get distinct React keys', () => 
 })
 
 await test('traffic: rows expose a real detail action', () => {
-  const ctx = context({ wbTime: x => x })
+  const ctx = context({ wbTime: x => x, wbReceiptCheckValue: () => 'unchecked',
+    wbReceiptCheckLabel: () => '未校验', wbReceiptCheckTone: () => '',
+    wbHttpStatusText: () => '200', wbPartialResponse: () => false,
+    wbRequestVersionState: () => 'unchecked' })
   vm.runInContext(fn('SakerTrafficTable'), ctx)
   let opened = null
   const tree = ctx.SakerTrafficTable({ rows: [{ rootId: 'R', id: 'E1', at: 1, method: 'GET', url: 'https://example.invalid', integrityValid: true }],
@@ -204,6 +192,32 @@ await test('traffic: rows expose a real detail action', () => {
   assert.equal(typeof rows[0].props.onClick, 'function')
   rows[0].props.onClick()
   assert.equal(opened.id, 'E1')
+})
+
+await test('traffic: missing byte counts stay unknown and cannot imply a partial response', () => {
+  const ctx = context()
+  vm.runInContext(fn('wbByteLabel'), ctx)
+  vm.runInContext(fn('wbPartialResponse'), ctx)
+  assert.equal(ctx.wbByteLabel(null), '未记录')
+  assert.equal(ctx.wbByteLabel(undefined), '未记录')
+  assert.equal(ctx.wbByteLabel(0), '0 字节')
+  assert.equal(ctx.wbPartialResponse({ capturedBytes: null, responseBytes: 48 }), false)
+  assert.equal(ctx.wbPartialResponse({ capturedBytes: null, responseBytes: null }), false)
+  assert.equal(ctx.wbPartialResponse({ capturedBytes: 0, responseBytes: 48 }), true)
+})
+
+await test('traffic: empty state distinguishes filtered results from an empty scope', () => {
+  const ctx = context()
+  vm.runInContext(fn('SakerTrafficTable'), ctx)
+  const emptyScope = ctx.SakerTrafficTable({ rows: [] })
+  assert.match(text(emptyScope), /还没有可观测回执/)
+  let cleared = false
+  const filtered = ctx.SakerTrafficTable({ rows: [], filtered: true, onClearFilter: () => { cleared = true } })
+  assert.match(text(filtered), /没有匹配记录/)
+  const clear = walk(filtered, node => node.type === 'button' && text(node) === '清除筛选')[0]
+  assert.ok(clear)
+  clear.props.onClick()
+  assert.equal(cleared, true)
 })
 
 await test('graph: 201 nodes are all rendered and zoom/fit controls exist', () => {
@@ -227,6 +241,17 @@ await test('source: no first-root fallback remains in the workbench', () => {
   assert.equal(source.includes('rootRows[0]'), false)
   assert.equal(/setView\(item\.id\); setRootId\(""\)/.test(source), false)
   assert.equal(source.includes('h("SakerGraphInspector"'), false, 'graph inspector must be mounted as a component, not a host tag')
+  assert.match(source, /targetSummaryQuery = useWorkbenchQuery\("directory\.target"/)
+  assert.match(source, /tab: "summary"/)
+  assert.match(source, /tab: targetTab/)
+  assert.match(source, /renderPager\(targetListName, targetQuery/)
+  assert.match(source, /targetGroupKey/)
+  assert.match(source, /onSelect: function \(findingId, ownerId, roundId\)/)
+  assert.match(source, /function runForOwner\(owner, kind, payload\)/)
+  assert.match(source, /function openTaskFromEvidence\(owner, tab, roundId\)/)
+  assert.match(source, /key: "finding-inspector:" \+ selectionKey/)
+  assert.match(source, /directory\.round\.bind/)
+  assert.doesNotMatch(source, /setTaskActionLimits\(store/)
 })
 
 await test('state labels: role instance states render in Chinese', () => {

@@ -10,6 +10,7 @@ import { readInventory } from 'dsh-saker/asset-inventory';
 import { listMaterialReads, listMaterialViews, materialReadKey } from './material-reads.js';
 import { findingsReferencing } from './store.js';
 import { summarizeHar } from './materials-import.js';
+import { attributedObjectRows, roundScope } from './round-attribution.js';
 
 const TYPES = new Set(['all', 'asset', 'request', 'file']);
 const SORTS = new Set(['recent', 'name']);
@@ -22,6 +23,41 @@ const CODE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '
 const HTTP_FORMATS = new Set(['http', 'har', 'curl']);
 const CODE_LINE_LIMIT = 80;
 const EXCERPT_DEFAULT_BYTES = 8192;
+
+function roundObjectView(store, sessionId, roundId, kind, id) {
+  const text = String(roundId || '')
+  const split = text.lastIndexOf(':')
+  if (split <= 0) return null
+  const rootId = text.slice(0, split)
+  const startedAt = Number(text.slice(split + 1))
+  if (rootId !== String(sessionId || '') || !Number.isFinite(startedAt)) return null
+  const archived = store.db.prepare('SELECT record FROM task_rounds WHERE session_id=? AND started_at=?')
+    .get(rootId, startedAt)
+  const current = store.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get(rootId)
+  const currentPolicy = current ? JSON.parse(current.record) : null
+  const policy = archived ? JSON.parse(archived.record) : currentPolicy
+  const scope = roundScope(store, rootId, startedAt, {
+    policy, generation: Number(policy?.generation) || 1,
+    state: archived ? 'archived' : 'current', projectKey: policy?.projectKey || '',
+  })
+  const rows = attributedObjectRows(store, scope, kind)
+    .filter(row => String(row.id) === String(id).split(':')[0])
+    .sort((left, right) => Number(right.updatedAt) - Number(left.updatedAt))
+  if (!rows.length) return { scope, record: null, missing: true }
+  if (kind === 'request') {
+    const revision = String(id).split(':')[1] || ''
+    if (revision) {
+      const exact = rows.find(row => String(row.record?.revision || '') === revision)
+      return exact ? { scope, record: exact.record, missing: false }
+        : { scope, record: null, missing: true, reason: 'request-version-missing' }
+    }
+    // A bare legacy reference is readable only when this round has exactly one
+    // version. Multiple versions require the caller to reopen the exact one.
+    return rows.length === 1 ? { scope, record: rows[0].record, missing: false }
+      : { scope, record: null, missing: true, reason: 'request-version-ambiguous' }
+  }
+  return { scope, record: rows[0].record, missing: false }
+}
 
 function safeUtf8Slice(buffer, offset, budget) {
   const start = Math.max(0, Number(offset) || 0);
@@ -238,6 +274,16 @@ export function readMaterialExcerpt(store, sessionId, { id, offset = 0, limit } 
   }
   const budget = Number.isInteger(limit) ? Math.max(512, Math.min(limit, 16384)) : EXCERPT_DEFAULT_BYTES;
   const extension = path.extname(name).toLowerCase();
+  const isPng = bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  const isJpeg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (isPng || isJpeg) {
+    const previewAvailable = bytes.length <= 8 * 1024 * 1024;
+    const payload = { id: target, name, kind: 'image', mimeType: isPng ? 'image/png' : 'image/jpeg',
+      totalBytes: bytes.length, digest: String(record.digest || ''), bytes: bytes.length,
+      base64: previewAvailable ? bytes.toString('base64') : '', previewAvailable,
+      note: previewAvailable ? '图片按已保存字节预览；点击打开不会访问目标。' : '图片超过 8 MB，只显示元数据，不把整图读入界面。' };
+    return { ...payload, preview: '', text: JSON.stringify({ ...payload, base64: undefined }) };
+  }
   const binary = !CODE_EXTENSIONS.has(extension) && !['.txt', '.md', '.csv', '.log', '.jsonl', '.xml', '.yml', '.yaml'].includes(extension)
     && (bytes.includes(0) || [...bytes.subarray(0, Math.min(bytes.length, 8192))].filter(value => value < 9 || (value > 13 && value < 32)).length > 128);
   if (binary) {
@@ -327,21 +373,26 @@ function utf8ChunkEnd(bytes, start, requestedEnd) {
  * 资料详情：请求给原文（遮蔽密钥）与身份/状态；资产给相关请求与入口；文件给元数据与本地分页片段。
  * 只读本地已保存内容，不访问目标、不调用模型。
  */
-export function materialsDetail(store, sessionId, { kind, id, offset, limit } = {}) {
+export function materialsDetail(store, sessionId, { kind, id, offset, limit, roundId = '' } = {}) {
   const context = readTaskContext(store, sessionId);
   if (kind === 'asset') {
-    const asset = (context?.assets || []).find(row => row.id === id);
+    const roundView = roundId ? roundObjectView(store, sessionId, roundId, 'asset', id) : null;
+    if (roundView?.missing) throw new Error('资产不存在或不属于所选轮次');
+    const asset = roundView?.record || (context?.assets || []).find(row => row.id === id);
     if (!asset) throw new Error('资产不存在或已移除');
     const related = (context?.requests || []).filter(row => { try { return new URL(row.endpoint).origin === new URL(asset.url).origin; } catch { return false; } });
-    return { kind, id, url: asset.url, inScope: asset.inScope === true, reachable: asset.reachable === true,
+    return { kind, id, roundId: roundView?.scope.roundId || roundId, url: asset.url, inScope: asset.inScope === true, reachable: asset.reachable === true,
       product: asset.product || asset.tech || '', source: asset.source || '',
       relatedRequests: related.map(row => ({ id: row.id, revision: row.revision, endpoint: row.endpoint, authContext: row.authContext, valid: row.valid === true })),
       note: '范围外的资产只作线索，不自动访问。' };
   }
   if (kind === 'request') {
     const [requestId, revision] = String(id).split(':');
-    let row = (context?.requests || []).find(item => item.id === requestId && item.revision === revision);
-    let historical = false;
+    const roundView = roundId ? roundObjectView(store, sessionId, roundId, 'request', id) : null;
+    if (roundView?.missing) throw new Error(roundView.reason === 'request-version-ambiguous'
+      ? '同裸 ID 在该轮有多个请求版本，请指定版本' : '请求版本不存在或不属于所选轮次');
+    let row = roundView?.record || (context?.requests || []).find(item => item.id === requestId && item.revision === revision);
+    let historical = !!roundView;
     if (!row) {
       row = readTaskRecord(store, sessionId, 'request', requestId, revision);
       historical = !!row;
@@ -349,7 +400,7 @@ export function materialsDetail(store, sessionId, { kind, id, offset, limit } = 
     if (!row) throw new Error('请求不存在或已移除');
     const relatedChecks = (context?.checks || []).filter(check => check.endpoint === row.endpoint && check.authContext === row.authContext)
       .map(check => ({ entryId: check.entryId, requestValid: check.requestValid === true, methodReviewed: check.methodReviewed === true }));
-    return { kind, id, ownerSessionId: sessionId, historical, endpoint: row.endpoint, authContext: row.authContext,
+    return { kind, id, roundId: roundView?.scope.roundId || roundId, ownerSessionId: sessionId, historical, endpoint: row.endpoint, authContext: row.authContext,
       revision: row.revision, valid: row.valid === true,
       request: maskSecrets(row.request), response: maskSecrets(row.response),
       requestDigest: createHash('sha256').update(JSON.stringify([requestId, revision, String(row.request || ''), String(row.response || '')])).digest('hex'),
@@ -358,15 +409,18 @@ export function materialsDetail(store, sessionId, { kind, id, offset, limit } = 
       note: '原文按保存时的字节返回；密钥已遮蔽。' + (historical ? '这是历史版本，须核对当前身份后使用。' : '回执不等于影响成立。') };
   }
   if (kind === 'file') {
+    const roundView = roundId ? roundObjectView(store, sessionId, roundId, 'material', id) : null;
+    if (roundView?.missing) throw new Error('文件不存在或不属于所选轮次');
     const raw = store.db.prepare('SELECT record FROM business_materials WHERE session_id=? AND id=?').get(sessionId, id);
-    if (!raw) throw new Error('文件不存在或已移除');
+    if (!raw && !roundView?.record) throw new Error('文件不存在或已移除');
     let record;
-    try { record = JSON.parse(raw.record); } catch { throw new Error('文件记录损坏，无法读取'); }
+    try { record = roundView?.record || JSON.parse(raw.record); } catch { throw new Error('文件记录损坏，无法读取'); }
     // 大文件分段（v6 第 9.3 节）：按 offset/limit 读一段并给出 nextOffset，
     // 调用方可以续读。单段上限 16KB，避免一次灌爆上下文。
     const start = Number.isInteger(offset) && offset >= 0 ? offset : 0;
     const size = Number.isInteger(limit) ? Math.max(512, Math.min(limit, 16384)) : EXCERPT_DEFAULT_BYTES;
     let preview = null, truncated = false, missing = false, totalBytes = null, nextOffset = null, bytes = null, actualDigest = '';
+    let imageKind = '', imageBase64 = '', imageMime = '';
     let fileType = '';
     try {
       fileType = fs.statSync(record.file).isFile() ? 'file' : 'other';
@@ -374,10 +428,17 @@ export function materialsDetail(store, sessionId, { kind, id, offset, limit } = 
       bytes = fs.readFileSync(record.file);
       totalBytes = bytes.length;
       actualDigest = createHash('sha256').update(bytes).digest('hex');
-      const end = utf8ChunkEnd(bytes, start, start + size)
-      preview = maskSecretsInByteRange(bytes, start, end);
-      nextOffset = end < bytes.length ? end : null;
-      truncated = nextOffset !== null;
+      const isPng = bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+      const isJpeg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+      if (isPng || isJpeg) {
+        imageKind = 'image'; imageMime = isPng ? 'image/png' : 'image/jpeg';
+        imageBase64 = bytes.length <= 8 * 1024 * 1024 ? bytes.toString('base64') : '';
+      } else {
+        const end = utf8ChunkEnd(bytes, start, start + size)
+        preview = maskSecretsInByteRange(bytes, start, end);
+        nextOffset = end < bytes.length ? end : null;
+        truncated = nextOffset !== null;
+      }
     } catch { missing = true; }
     const registeredDigest = String(record.digest || '');
     const integrityValid = !missing && registeredDigest ? actualDigest === registeredDigest : null;
@@ -403,7 +464,10 @@ export function materialsDetail(store, sessionId, { kind, id, offset, limit } = 
         };
       }
     }
-    return { kind, id, name: String(record.name || '').trim() || path.basename(String(record.file || '')) || record.id, source: record.sourceUrl || '', site: record.site || '',
+    return { kind: imageKind || kind, mimeType: imageMime || '', base64: imageBase64,
+      previewAvailable: imageKind ? !!imageBase64 : undefined,
+      id, roundId: roundView?.scope.roundId || roundId,
+      name: String(record.name || '').trim() || path.basename(String(record.file || '')) || record.id, source: record.sourceUrl || '', site: record.site || '',
       digest: record.digest || '', hints: Array.isArray(record.hints) ? record.hints.length : 0,
       identities: Array.isArray(record.identities) ? record.identities : [],
       // 导入摘要（v6 第 10.5 节 UI05「错误可定位」）：条目数、坏记录数，以及坏的是第几条、为什么。

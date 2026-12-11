@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js';
 import { settingsView, saveTaskSettings } from '../plugins/dsh-redteam-results/lib/task-settings.js';
-import { indexKnowledgeEntry, knowledgeHome, migrateKnowledgeProject, readKnowledgeSource, searchKnowledgeIndex } from '../plugins/dsh-redteam-results/lib/knowledge-index.js';
+import { indexKnowledgeEntry, knowledgeHome, migrateKnowledgeProject, readKnowledgeIndexRef, readKnowledgeSource, searchKnowledgeIndex } from '../plugins/dsh-redteam-results/lib/knowledge-index.js';
 import { boundedJson } from '../plugins/dsh-redteam-results/lib/knowledge-retrieval.js';
 import { searchLegacyKnowledge, readLegacyKnowledgeRef } from '../plugins/dsh-redteam-results/lib/legacy-knowledge.js';
 import { referenceReadForSession, referenceSearchForSession, dispatch } from '../plugins/dsh-redteam-results/lib/index.js';
@@ -56,6 +56,65 @@ function context(store, sessions) {
   assert(firstPage.sectionCount >= 2);
   ok('F02/F06 references and sourceId reads are scoped to the trusted project');
   store.close();
+}
+
+{
+  const store = openStore(path.join(home, 'j05-public-delete', 'results.db'));
+  const cwd = 'C:/fixture/j05-public-delete';
+  const projectKey = 'workspace:' + sha(cwd).slice(0, 32);
+  const sessions = new Map([['j05-project', { id: 'j05-project', header: { agentPreset: 'pentest', cwd } }]]);
+  const ctx = context(store, sessions);
+  const sourceId = 'scope:shared-delete';
+  indexKnowledgeEntry({ projectKey: '__public__', visibility: 'global', sourceId,
+    title: 'J05 公共公告', text: 'J05_PUBLIC_DELETE_MARKER' });
+  indexKnowledgeEntry({ projectKey, visibility: 'project', sourceId,
+    title: 'J05 项目资料', text: 'J05_PROJECT_DELETE_MARKER' });
+  const publicHit = searchKnowledgeIndex('j05-reader', {
+    query: 'J05_PUBLIC_DELETE_MARKER', visibility: 'global',
+  }).rows[0];
+  assert(publicHit);
+
+  const publicBefore = await dispatch(ctx, store, 'knowledge.list', {
+    scope: 'public', visibility: 'global', query: 'J05 公共公告',
+  });
+  const projectBefore = await dispatch(ctx, store, 'knowledge.list', {
+    sessionId: 'j05-project', scope: 'project', visibility: 'project',
+  });
+  assert.equal(publicBefore.rows.length, 1);
+  assert.equal(projectBefore.rows.length, 1);
+
+  const publicRemoved = await dispatch(ctx, store, 'knowledge.delete', { scope: 'public', sourceId });
+  assert.equal(publicRemoved.scope, 'public');
+  assert.equal(publicRemoved.hidden, true);
+  const publicAfter = await dispatch(ctx, store, 'knowledge.list', {
+    scope: 'public', visibility: 'global', query: 'J05 公共公告',
+  });
+  const projectAfterPublicDelete = await dispatch(ctx, store, 'knowledge.list', {
+    sessionId: 'j05-project', scope: 'project', visibility: 'project',
+  });
+  assert.equal(publicAfter.rows.length, 0);
+  assert.equal(projectAfterPublicDelete.rows.length, 1);
+  const oldReference = readKnowledgeIndexRef(publicHit.ref, {}, { projectKey: 'j05-reader' });
+  assert.match(oldReference.text, /J05_PUBLIC_DELETE_MARKER/);
+  assert.equal(oldReference.historical, true);
+
+  indexKnowledgeEntry({ projectKey: '__public__', visibility: 'global', sourceId,
+    title: 'J05 公共公告', text: 'J05_PUBLIC_DELETE_RESTORED' });
+  const projectRemoved = await dispatch(ctx, store, 'knowledge.delete', {
+    sessionId: 'j05-project', scope: 'project', sourceId,
+  });
+  assert.equal(projectRemoved.scope, 'project');
+  const publicStill = await dispatch(ctx, store, 'knowledge.list', {
+    scope: 'public', visibility: 'global', query: 'J05 公共公告',
+  });
+  const projectAfter = await dispatch(ctx, store, 'knowledge.list', {
+    sessionId: 'j05-project', scope: 'project', visibility: 'project',
+  });
+  assert.equal(publicStill.rows.length, 1);
+  assert.equal(projectAfter.rows.length, 0);
+  await assert.rejects(dispatch(ctx, store, 'knowledge.delete', { scope: 'project', sourceId }), /会话/);
+  store.close();
+  ok('J05 public and project deletes use independent visibility and an anonymous caller cannot delete project data');
 }
 
 {

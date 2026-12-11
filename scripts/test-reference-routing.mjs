@@ -35,15 +35,15 @@ function webResult(rows = []) {
   const store = openStore(':memory:');
   const ctx = {
     web: {
-      search() { throw new Error('web must not be called while knowledge is off'); },
-      fetch() { throw new Error('web must not be called while knowledge is off'); },
+      search() { throw new Error('knowledge-only must not call web search'); },
+      fetch() { throw new Error('knowledge-only must not call web fetch'); },
     },
   };
-  const value = await referenceSearchForSession(ctx, store, 'disabled-project', { query: 'JWT algorithm confusion' });
-  assert.equal(value.code, 'knowledge_disabled');
-  assert.equal(fs.existsSync(path.join(home, 'redteam-results', 'knowledge', 'index-v1.db')), false,
-    'disabled lookup creates or opens no index');
-  ok('A19/A20 knowledge defaults off and returns before opening any index, cache or source');
+  enable(store, 'default-project', 'knowledge-only');
+  const value = await referenceSearchForSession(ctx, store, 'default-project', { query: 'JWT algorithm confusion' });
+  assert.notEqual(value.code, 'knowledge_disabled');
+  assert.equal(value.status, 'no_match');
+  ok('A19/A20 knowledge is model-visible by default; the retired session switch no longer blocks retrieval');
   store.close();
 }
 

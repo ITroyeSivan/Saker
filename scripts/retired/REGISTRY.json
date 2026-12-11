@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "note": "Retired product suites remain archived under legacy/ and are never counted as product passes.",
+  "tests": [
+    {
+      "suite": "progress-files-ui",
+      "archived": "legacy/test-progress-files-ui.mjs",
+      "replacement": "project-files-query",
+      "reason": "The retired dsh-stage-gate Web channel no longer exists; the shipped replacement is project.files / 更多 → 文件."
+    },
+    {
+      "suite": "knowledge-incremental",
+      "archived": "legacy/test-knowledge-incremental.mjs",
+      "replacement": "knowledge-curation + knowledge-packages",
+      "reason": "The removed dsh-knowledge-hub index engine is not shipped; current knowledge-library indexing and package adoption have active gates."
+    },
+    {
+      "suite": "knowledge-performance",
+      "archived": "legacy/test-knowledge-performance.mjs",
+      "replacement": "knowledge-curation",
+      "reason": "The retired standalone knowledge indexer is not a product component; current knowledge reads are covered by product-level query gates."
+    },
+    {
+      "suite": "source-update-ui",
+      "archived": "legacy/test-source-update-ui.mjs",
+      "replacement": "source-maintenance + public-content",
+      "reason": "The retired Hunter collection UI is not shipped; current public research and source-maintenance paths have active gates."
+    },
+    {
+      "suite": "revcheck-knowledge-incremental",
+      "archived": "legacy/revcheck-knowledge-incremental.mjs",
+      "replacement": "none",
+      "reason": "This was a reverse-check for the retired knowledge indexer and has no product target to mutate."
+    }
+  ]
+}

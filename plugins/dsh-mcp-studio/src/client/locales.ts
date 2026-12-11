@@ -78,6 +78,7 @@ export type StudioLocaleKey =
   | 'stateUnreachable'
   | 'stateError'
   | 'stateDisabled'
+  | 'stateDraft'
   | 'toolsUnit'
   | 'toolsPreviewHint'
   | 'fillTemplate'
@@ -189,6 +190,7 @@ export const en: Record<StudioLocaleKey, string> = {
   stateUnreachable: 'not connected',
   stateError: 'failed',
   stateDisabled: 'disabled',
+  stateDraft: 'draft',
   toolsUnit: 'tools',
   toolsPreviewHint: 'View tools',
   fillTemplate: 'Template',
@@ -301,6 +303,7 @@ export const zh: Record<StudioLocaleKey, string> = {
   stateUnreachable: '未连接',
   stateError: '连接失败',
   stateDisabled: '已禁用',
+  stateDraft: '未保存',
   toolsUnit: '个工具',
   toolsPreviewHint: '查看工具',
   fillTemplate: '填入模板',

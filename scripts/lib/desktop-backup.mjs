@@ -9,7 +9,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export const BACKUP_SCHEMA = 'saker.desktop-backup/2';
 /** 档案里体积小、且决定"下次启动长什么样"的文件。cordis.patch.yml 含 MCP 与日常配置。 */
-export const CONFIG_FILES = Object.freeze(['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.yml', 'cordis.patch.yml']);
+export const CONFIG_FILES = Object.freeze(['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.yml', 'cordis.patch.yml',
+  'compatibility.json', '.npmrc']);
 /** 默认要盘点/可复制备份的数据目录（相对 DSH_HOME）。 */
 const COMMON_DATA_PATHS = ['sessions', 'attachments', 'redteam-results', 'storages', 'nday-hunter', 'hunter', 'refs',
   'product-subagents', 'saker-egress', 'saker-metrics', '.credentials.yaml', '.anonymous-user-id'];

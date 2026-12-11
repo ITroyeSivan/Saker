@@ -603,8 +603,8 @@ await test('U08 10, 100 and 1000-entry policies keep a bounded resident snapshot
 
 await test('U09 settings are an exclusive, full-width, scroll-safe drawer with a sticky footer', () => {
   const source = fs.readFileSync(path.join(root, 'plugins/dsh-redteam-results/lib/client.js'), 'utf8')
-  assert.match(source, /more\[1\]\(false\);inlineAssetView\[1\]\(false\);/)
-  assert(source.includes('useEffect(function(){if(more[0]&&inlineAssetView[0])inlineAssetView[1](false);},[more[0],inlineAssetView[0]]);'))
+  assert.match(source, /function setPanelOnly\(name, next\)\{ panel\[1\]/)
+  assert(source.includes("panel[1](props.embeddedSettings?'settings':null);"))
   assert.match(source, /\.dsh-chat-target input,\.dsh-chat-target textarea\{display:block;width:100%/)
   assert.match(source, /\.dsh-chat-settings-body\{[^}]*overflow:auto/)
   assert.match(source, /\.dsh-chat-settings-actions\{[^}]*position:relative/)

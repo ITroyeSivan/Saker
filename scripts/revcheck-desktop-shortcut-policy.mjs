@@ -15,18 +15,19 @@ const before = { policy: hash(policy), installer: hash(installer), suite: hash(s
 
 // Wiring lock: the installer must consult the policy instead of refreshing unconditionally.
 const installerSource = readFileSync(installer, 'utf8');
-assert.match(installerSource, /shouldRefreshDailyShortcut\(\{ home, override: refreshRequested \}\)/);
+assert.match(installerSource, /shouldRefreshDailyShortcut\(\{ home \}\)/);
+assert.doesNotMatch(installerSource, /override:\s*refreshRequested/);
 assert.match(installerSource, /Daily shortcut left unchanged/);
 assert.doesNotMatch(installerSource, /^const shortcut = refreshDesktopShortcut/m, 'the refresh must not stay unconditional');
 console.log('ok wiring desktop shortcut policy');
 
 const variants = [
-  { id: 'always-refresh', from: 'refresh: sameHome || override === true,', to: 'refresh: true,',
+  { id: 'always-refresh', from: 'refresh: sameHome,', to: 'refresh: true,',
     failure: /FAIL installing into an isolated home must not repoint the daily shortcut/ },
-  { id: 'never-refresh', from: 'refresh: sameHome || override === true,', to: 'refresh: false,',
+  { id: 'never-refresh', from: 'refresh: sameHome,', to: 'refresh: false,',
     failure: /FAIL installing into the daily home refreshes the daily shortcut/ },
-  { id: 'string-override', from: 'refresh: sameHome || override === true,', to: 'refresh: sameHome || Boolean(override),',
-    failure: /FAIL only an explicit override may repoint the daily shortcut/ },
+  { id: 'allow-explicit-isolation', from: 'refresh: sameHome,', to: 'refresh: sameHome || override === true,',
+    failure: /FAIL an explicit flag cannot repoint the physical desktop at an isolated home/ },
 ];
 
 try {

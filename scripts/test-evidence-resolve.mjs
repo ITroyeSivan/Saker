@@ -243,6 +243,41 @@ try {
     assert.equal(graph.meta.unresolvedEvidence.some(item => item.reasonCode === 'REVISION_REQUIRED'), true)
   })
 
+  await test('F04 list classifies saved request, material and missing originals without choosing the first row', () => {
+    registerFinding(store, 'root-a', 'pentest', {
+      title: 'F04 material only', severity: 'medium', target: endpoint,
+      evidenceRefs: [{ kind: 'file', id: 'material-good' }],
+    })
+    registerFinding(store, 'root-a', 'pentest', {
+      title: 'F04 missing file', severity: 'low', target: endpoint,
+      evidenceRefs: [{ kind: 'file', id: 'material-missing' }],
+    })
+    registerFinding(store, 'root-a', 'pentest', {
+      title: 'F04 no reference', severity: 'low', target: endpoint, evidenceRefs: [],
+    })
+    const rows = workbenchQuery({}, store, { kind: 'findings.list', context: { rootId: 'root-a' }, page: { limit: 20 } }).data
+    const request = rows.find(row => row.title === 'F2 定向回归')
+    const material = rows.find(row => row.title === 'F04 material only')
+    const missing = rows.find(row => row.title === 'F04 missing file')
+    const none = rows.find(row => row.title === 'F04 no reference')
+    assert.equal(request.evidenceState, 'available')
+    assert.equal(request.evidenceHint, '查看依据')
+    assert.equal(material.evidenceState, 'available')
+    assert.equal(missing.evidenceHint, '查看依据')
+    assert.equal(none.evidenceState, 'none')
+    assert.equal(none.evidenceHint, '原件未保存')
+    const detail = workbenchQuery({}, store, { kind: 'findings.detail', context: { rootId: 'root-a',
+      findingId: store.db.prepare("SELECT id FROM findings WHERE session_id='root-a' AND title='F04 material only'").get().id } }).data
+    assert.equal(detail.evidenceReferences[0].openRef.type, 'material')
+    const broken = workbenchQuery({}, store, { kind: 'findings.detail', context: { rootId: 'root-a',
+      findingId: store.db.prepare("SELECT id FROM findings WHERE session_id='root-a' AND title='F04 missing file'").get().id } }).data
+    assert.equal(broken.evidenceReferences[0].reasonCode, 'RECORD_NOT_FOUND')
+    const dashboard = workbenchQuery({}, store, { kind: 'dashboard.summary' }).data
+    for (const row of [...dashboard.recentFindings, ...dashboard.priorityFindings.rows]) {
+      assert.equal(row.evidenceHint, row.evidenceCount ? '查看依据' : '原件未保存')
+    }
+  })
+
   await test('F2-02 报告索引追加引用质量，质量变化使旧快照拒绝下载', async () => {
     const { dispatch } = await import('../plugins/dsh-redteam-results/lib/index.js')
     const preview = await dispatch({}, store, 'delivery.bundle', { sessionId: 'root-a', preview: true })

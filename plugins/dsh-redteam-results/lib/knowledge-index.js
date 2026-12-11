@@ -55,6 +55,50 @@ CREATE TABLE IF NOT EXISTS knowledge_sections (
  bytes INTEGER NOT NULL,
  PRIMARY KEY(doc_id,section_id)
 );
+CREATE TABLE IF NOT EXISTS knowledge_document_versions (
+  scope TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  doc_id TEXT NOT NULL,
+  project_key TEXT NOT NULL,
+  visibility TEXT NOT NULL,
+  title TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  source_kind TEXT NOT NULL,
+  source_label TEXT NOT NULL,
+  source_url TEXT NOT NULL DEFAULT '',
+  product TEXT NOT NULL DEFAULT '',
+  version TEXT NOT NULL DEFAULT '',
+  applicability TEXT NOT NULL DEFAULT 'unknown',
+  source_date TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ready',
+  metadata TEXT NOT NULL DEFAULT '{}',
+  content_path TEXT NOT NULL,
+  withdrawn INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(scope,source_id,revision)
+);
+CREATE TABLE IF NOT EXISTS knowledge_section_versions (
+  scope TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  section_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  heading TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  bytes INTEGER NOT NULL,
+  PRIMARY KEY(scope,source_id,revision,section_id)
+);
+CREATE TABLE IF NOT EXISTS knowledge_package_imports (
+  package_digest TEXT PRIMARY KEY,
+  publisher TEXT NOT NULL DEFAULT '',
+  package_version TEXT NOT NULL DEFAULT '',
+  generated_at TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT 'public',
+  status TEXT NOT NULL,
+  counts TEXT NOT NULL DEFAULT '{}',
+  imported_at TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
  doc_id UNINDEXED,
  section_id UNINDEXED,
@@ -247,9 +291,13 @@ export function indexKnowledgeEntry(input, options = {}) {
   if (!sourceId) throw new Error('knowledge sourceId required');
   const title = String(input.title || sourceId).trim().slice(0, 240);
   const text = String(input.text ?? '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '');
-  if (!text.trim()) throw new Error('knowledge content is empty');
+  if (!text.trim() && input.status !== 'empty') throw new Error('knowledge content is empty');
   const digest = sha(Buffer.from(text, 'utf8'));
   const visibility = input.visibility === 'global' ? 'global' : 'project';
+  const scope = String(input.scope || (visibility === 'global' ? 'public' : projectKey));
+  const metadata = input.metadata && typeof input.metadata === 'object' ? input.metadata : {};
+  const metadataJson = JSON.stringify(metadata);
+  const withdrawn = metadata.withdrawn === true ? 1 : 0;
   const docId = documentId(projectKey, visibility, sourceId);
   const handle = open(options);
   try {
@@ -260,7 +308,8 @@ export function indexKnowledgeEntry(input, options = {}) {
       if (bySource && bySource.doc_id !== docId) existing = bySource;
     }
     const needsRekey = !!existing && existing.doc_id !== docId;
-    if (existing && existing.digest === digest && existing.hidden === 0 && !needsRekey) {
+    if (existing && existing.digest === digest && existing.hidden === 0 && !needsRekey
+      && String(existing.metadata || '') === metadataJson) {
       return { ...documentView(existing), reused: true, indexRevision: Number(readMeta(handle.db, 'index_revision', '0')) };
     }
     const revision = (Number(existing?.revision) || 0) + 1;
@@ -297,7 +346,7 @@ export function indexKnowledgeEntry(input, options = {}) {
           String(input.location || contentFile), digest, String(input.product || ''), String(input.version || ''),
           String(input.applicability || 'unknown'), String(input.sourceDate || ''), existing?.imported_at || at, at,
           String(input.status || 'ready'), revision,
-          JSON.stringify(input.metadata && typeof input.metadata === 'object' ? input.metadata : {}));
+          metadataJson);
       handle.db.prepare('DELETE FROM knowledge_fts WHERE doc_id=?').run(docId);
       handle.db.prepare('DELETE FROM knowledge_sections WHERE doc_id=?').run(docId);
       for (let index = 0; index < sections.length; index += 1) {
@@ -309,6 +358,28 @@ export function indexKnowledgeEntry(input, options = {}) {
             searchTokens([title, section.heading, section.text].join('\n')), section.text);
       }
       const indexRevision = bumpRevision(handle.db);
+      handle.db.prepare(`INSERT INTO knowledge_document_versions
+        (scope,source_id,revision,doc_id,project_key,visibility,title,digest,source_kind,source_label,source_url,
+         product,version,applicability,source_date,status,metadata,content_path,withdrawn,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(scope,source_id,revision) DO UPDATE SET doc_id=excluded.doc_id,project_key=excluded.project_key,
+        visibility=excluded.visibility,title=excluded.title,digest=excluded.digest,source_kind=excluded.source_kind,
+        source_label=excluded.source_label,source_url=excluded.source_url,product=excluded.product,version=excluded.version,
+        applicability=excluded.applicability,source_date=excluded.source_date,status=excluded.status,metadata=excluded.metadata,
+        content_path=excluded.content_path,withdrawn=excluded.withdrawn,created_at=excluded.created_at`)
+        .run(scope, sourceId, revision, docId, projectKey, visibility, title, digest,
+          String(input.sourceKind || 'local'), String(input.sourceLabel || '内部资料').slice(0, 160),
+          String(input.sourceUrl || ''), String(input.product || ''), String(input.version || ''),
+          String(input.applicability || 'unknown'), String(input.sourceDate || ''), String(input.status || 'ready'),
+          JSON.stringify(metadata), contentFile, withdrawn, at);
+      handle.db.prepare('DELETE FROM knowledge_section_versions WHERE scope=? AND source_id=? AND revision=?')
+        .run(scope, sourceId, revision);
+      for (let index = 0; index < sections.length; index += 1) {
+        const section = sections[index];
+        handle.db.prepare(`INSERT INTO knowledge_section_versions(scope,source_id,revision,section_id,position,heading,text,bytes)
+          VALUES(?,?,?,?,?,?,?,?)`).run(scope, sourceId, revision, section.sectionId, index,
+          section.heading, section.text, Buffer.byteLength(section.text, 'utf8'));
+      }
       handle.db.exec('COMMIT');
       const row = handle.db.prepare('SELECT * FROM knowledge_documents WHERE doc_id=?').get(docId);
       if (staleContent && staleContent !== contentFile) {
@@ -339,10 +410,18 @@ function documentView(row) {
     docId: row.doc_id, projectKey: row.project_key, visibility: row.visibility,
     sourceId: row.source_id, sourceKind: row.source_kind, sourceLabel: row.source_label,
     sourceUrl: row.source_url, title: row.title, location: row.location, digest: row.digest,
+    excerpt: String(row.excerpt || ''),
     product: row.product || null, version: row.version || null,
     applicability: row.applicability || 'unknown', sourceDate: row.source_date || null,
     importedAt: row.imported_at, updatedAt: row.updated_at, status: row.status,
     revision: Number(row.revision) || 0, hidden: row.hidden === 1,
+    scope: row.scope || (row.visibility === 'global' ? 'public' : row.project_key),
+    withdrawn: metadata.withdrawn === true || metadata.withdrawn === 'true',
+    announcement: metadata.announcement && typeof metadata.announcement === 'object' ? metadata.announcement : null,
+    identifier: String(metadata.announcement?.identifier || row.source_id || ''),
+    affectedScope: String(metadata.announcement?.affectedScope || ''),
+    fixedVersion: String(metadata.announcement?.fixedVersion || ''),
+    conditions: String(metadata.announcement?.conditions || metadata.conditions || ''),
     review: {
       verification: String(metadata.verification || ''),
       conditions: redactText(String(metadata.conditions || '')).slice(0, 2000),
@@ -359,24 +438,54 @@ export function listKnowledgeEntries(projectKey, options = {}) {
     const offset = Math.max(0, Number(options.offset) || 0);
     const limit = Math.max(1, Math.min(100, Number(options.limit) || 30));
     const query = String(options.query || '').trim().toLowerCase();
-    const rows = handle.db.prepare(`SELECT * FROM knowledge_documents
-      WHERE hidden=0 AND (project_key=? OR visibility='global')
-      ${query ? "AND (lower(title) LIKE ? OR lower(location) LIKE ? OR lower(source_label) LIKE ?)" : ''}
-      ORDER BY updated_at DESC, doc_id LIMIT ? OFFSET ?`)
-      .all(...(query ? [projectKey, '%' + query + '%', '%' + query + '%', '%' + query + '%'] : [projectKey]),
-        limit + 1, offset);
+    const visibility = ['global', 'project'].includes(options.visibility) ? options.visibility : '';
+    const sourceKind = String(options.sourceKind || '');
+    const clauses = ['hidden=0'];
+    const values = [];
+    if (visibility === 'global') clauses.push("visibility='global'");
+    else if (visibility === 'project') { clauses.push('project_key=?'); values.push(projectKey); }
+    else { clauses.push("(project_key=? OR visibility='global')"); values.push(projectKey); }
+    if (sourceKind) { clauses.push('source_kind=?'); values.push(sourceKind); }
+    const identifier = "lower(CAST(CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.announcement.identifier') ELSE '' END AS TEXT))";
+    const affectedScope = "lower(CAST(CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.announcement.affectedScope') ELSE '' END AS TEXT))";
+    if (query) {
+      clauses.push(`(lower(title) LIKE ? OR lower(location) LIKE ? OR lower(source_label) LIKE ?
+        OR lower(source_id) LIKE ? OR ${identifier} LIKE ? OR ${affectedScope} LIKE ?
+        OR lower(product) LIKE ? OR lower(version) LIKE ?
+        OR EXISTS (SELECT 1 FROM knowledge_sections ks WHERE ks.doc_id=knowledge_documents.doc_id AND lower(ks.text) LIKE ?))`);
+      const like = '%' + query + '%';
+      values.push(like, like, like, like, like, like, like, like, like);
+    }
+    const orderValues = [];
+    let order = 'ORDER BY updated_at DESC, doc_id';
+    if (query) {
+      order = `ORDER BY (${identifier}=?) DESC, updated_at DESC, doc_id`;
+      orderValues.push(query);
+    }
+    const rows = handle.db.prepare(`SELECT knowledge_documents.*,
+      (SELECT substr(trim(replace(ks.text, char(10), ' ')), 1, 220)
+       FROM knowledge_sections ks
+       WHERE ks.doc_id=knowledge_documents.doc_id
+       ORDER BY ks.position LIMIT 1) AS excerpt
+      FROM knowledge_documents
+      WHERE ${clauses.join(' AND ')}
+      ${order} LIMIT ? OFFSET ?`).all(...values, ...orderValues, limit + 1, offset);
     const more = rows.length > limit;
     return { offset, nextOffset: more ? offset + limit : null,
       rows: rows.slice(0, limit).map(documentView),
       indexRevision: 'local:' + readMeta(handle.db, 'index_revision', '0'),
-      note: '只列出当前项目可见条目；正文只在模型或用户明确读取时返回。' };
+      note: visibility === 'global' ? '只列出全局知识；正文只在打开时读取。'
+        : visibility === 'project' ? '只列出当前项目资料；不混入公共公告。'
+          : '只列出当前项目可见条目；正文只在模型或用户明确读取时返回。' };
   } finally { close(handle); }
 }
 export function deleteKnowledgeEntry(projectKey, sourceId, options = {}) {
   const handle = open(options);
   try {
-    const row = handle.db.prepare('SELECT doc_id FROM knowledge_documents WHERE project_key=? AND source_id=? AND hidden=0')
-      .get(projectKey, String(sourceId || ''));
+    const visibility = options.visibility === 'global' || options.visibility === 'project' ? options.visibility : '';
+    const row = handle.db.prepare(`SELECT doc_id FROM knowledge_documents
+      WHERE project_key=? AND source_id=? AND hidden=0${visibility ? ' AND visibility=?' : ''}`)
+      .get(projectKey, String(sourceId || ''), ...(visibility ? [visibility] : []));
     if (!row) throw new Error('knowledge source not found in current project');
     handle.db.exec('BEGIN IMMEDIATE');
     try {
@@ -390,8 +499,10 @@ export function deleteKnowledgeEntry(projectKey, sourceId, options = {}) {
 export function knowledgeEntryIdentity(projectKey, sourceId, options = {}) {
   const handle = open(options);
   try {
+    const visibility = options.visibility === 'global' || options.visibility === 'project' ? options.visibility : '';
     const row = handle.db.prepare(`SELECT * FROM knowledge_documents
-      WHERE project_key=? AND source_id=? AND hidden=0 LIMIT 1`).get(projectKey, String(sourceId || ''));
+      WHERE project_key=? AND source_id=? AND hidden=0${visibility ? ' AND visibility=?' : ''} LIMIT 1`)
+      .get(projectKey, String(sourceId || ''), ...(visibility ? [visibility] : []));
     if (!row) return null;
     let metadata = {};
     try {
@@ -401,21 +512,27 @@ export function knowledgeEntryIdentity(projectKey, sourceId, options = {}) {
     return { ...documentView(row), metadata };
   } finally { close(handle); }
 }
-function candidateRows(handle, projectKey, concepts) {
+function candidateRows(handle, projectKey, concepts, filters = {}) {
   const expression = ftsExpression(concepts);
+  const visibility = ['global', 'project'].includes(filters.visibility) ? filters.visibility : '';
+  const visibilitySql = visibility === 'global' ? "d.visibility='global'"
+    : visibility === 'project' ? 'd.project_key=?' : "(d.project_key=? OR d.visibility='global')";
+  const visibilityValues = visibility === 'global' ? [] : [projectKey];
+  const sourceKindSql = filters.sourceKind ? ' AND d.source_kind=?' : '';
+  const sourceKindValues = filters.sourceKind ? [String(filters.sourceKind)] : [];
   if (expression) {
     try {
       return handle.db.prepare(`SELECT d.*,s.section_id,s.position,s.heading,s.text,s.bytes,bm25(knowledge_fts) AS rank
         FROM knowledge_fts JOIN knowledge_documents d ON d.doc_id=knowledge_fts.doc_id
         JOIN knowledge_sections s ON s.doc_id=knowledge_fts.doc_id AND s.section_id=knowledge_fts.section_id
-        WHERE knowledge_fts MATCH ? AND d.hidden=0 AND d.status='ready' AND (d.project_key=? OR d.visibility='global')
-        ORDER BY rank LIMIT ?`).all(expression, projectKey, MAX_CANDIDATES);
+        WHERE knowledge_fts MATCH ? AND d.hidden=0 AND d.status='ready' AND ${visibilitySql}${sourceKindSql}
+        ORDER BY rank LIMIT ?`).all(expression, ...visibilityValues, ...sourceKindValues, MAX_CANDIDATES);
     } catch { /* malformed FTS input falls back to a bounded local scan */ }
   }
   return handle.db.prepare(`SELECT d.*,s.section_id,s.position,s.heading,s.text,s.bytes,0 AS rank
     FROM knowledge_documents d JOIN knowledge_sections s ON s.doc_id=d.doc_id
-    WHERE d.hidden=0 AND d.status='ready' AND (d.project_key=? OR d.visibility='global')
-    ORDER BY d.updated_at DESC LIMIT 500`).all(projectKey);
+    WHERE d.hidden=0 AND d.status='ready' AND ${visibilitySql}${sourceKindSql}
+    ORDER BY d.updated_at DESC LIMIT 500`).all(...visibilityValues, ...sourceKindValues);
 }
 export function searchKnowledgeIndex(projectKey, input = {}, options = {}) {
   const query = String(input.query || '').trim();
@@ -430,7 +547,9 @@ export function searchKnowledgeIndex(projectKey, input = {}, options = {}) {
   try {
     const currentRevision = Number(readMeta(handle.db, 'index_revision', '0'));
     if (cursor && cursor.indexRevision !== currentRevision) throw new Error('knowledge index changed; search again');
-    const rows = candidateRows(handle, projectKey, concepts.conceptual);
+    const rows = candidateRows(handle, projectKey, concepts.conceptual, {
+      visibility: input.visibility, sourceKind: input.sourceKind,
+    });
     const scored = [];
     const seen = new Set();
     for (const row of rows) {
@@ -460,8 +579,10 @@ export function searchKnowledgeIndex(projectKey, input = {}, options = {}) {
     const nextCursor = offset + page.length < merged.length
       ? encode({ queryHash, offset: offset + page.length, indexRevision: currentRevision }) : null;
     const sources = page.map(item => {
-      const ref = encode({ kind: 'local', projectKey, docId: item.row.doc_id, sectionId: item.row.section_id,
-        digest: item.row.digest, indexRevision: currentRevision, queryHash: sha(query).slice(0, 16) });
+      const ref = encode({ kind: 'local', projectKey, scope: item.row.visibility === 'global' ? 'public' : item.row.project_key,
+        sourceId: item.row.source_id, revision: Number(item.row.revision) || 0, docId: item.row.doc_id,
+        sectionId: item.row.section_id, digest: item.row.digest, indexRevision: currentRevision,
+        queryHash: sha(query).slice(0, 16) });
       return {
         ref, title: item.row.title, section: item.row.heading || '正文',
         excerpt: buildExcerpt(item.row.text, concepts.conceptual),
@@ -485,13 +606,41 @@ export function knowledgeIndexStatus(projectKey, options = {}) {
   const handle = open(options);
   try {
     const row = handle.db.prepare(`SELECT COUNT(*) AS documents FROM knowledge_documents
-      WHERE hidden=0 AND status='ready' AND (project_key=? OR visibility='global')`).get(projectKey);
+      WHERE hidden=0 AND status IN ('ready','empty') AND (project_key=? OR visibility='global')`).get(projectKey);
     return { status: 'ready', documents: Number(row?.documents) || 0,
       indexRevision: 'local:' + readMeta(handle.db, 'index_revision', '0'),
       path: handle.file, note: '打开状态只做常数规模配置查询，不检索正文。' };
   } catch (error) {
     return { status: /no such|not a database|malformed/i.test(String(error.message)) ? 'index_corrupt' : 'index_unavailable',
       documents: 0, error: String(error.message) };
+  } finally { close(handle); }
+}
+export function listKnowledgePackageImports(options = {}) {
+  const handle = open(options);
+  try {
+    return handle.db.prepare(`SELECT * FROM knowledge_package_imports
+      ORDER BY imported_at DESC LIMIT ?`).all(Math.max(1, Math.min(20, Number(options.limit) || 5)))
+      .map(row => ({
+        packageDigest: row.package_digest, publisher: row.publisher, packageVersion: row.package_version,
+        generatedAt: row.generated_at, scope: row.scope, status: row.status,
+        counts: (() => { try { return JSON.parse(row.counts || '{}'); } catch { return {}; } })(),
+        importedAt: row.imported_at,
+      }));
+  } finally { close(handle); }
+}
+export function recordKnowledgePackageImport(input = {}, options = {}) {
+  const handle = open(options);
+  try {
+    const at = nowIso();
+    handle.db.prepare(`INSERT INTO knowledge_package_imports
+      (package_digest,publisher,package_version,generated_at,scope,status,counts,imported_at)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(package_digest) DO UPDATE SET publisher=excluded.publisher,
+      package_version=excluded.package_version,generated_at=excluded.generated_at,scope=excluded.scope,
+      status=excluded.status,counts=excluded.counts,imported_at=excluded.imported_at`)
+      .run(String(input.packageDigest || ''), String(input.publisher || ''), String(input.packageVersion || ''),
+        String(input.generatedAt || ''), String(input.scope || 'public'), String(input.status || 'imported'),
+        JSON.stringify(input.counts || {}), at);
+    return { ...input, importedAt: at };
   } finally { close(handle); }
 }
 export function findKnowledgeDuplicate(projectKey, { title = '', text = '', product = '', version = '' } = {}, options = {}) {
@@ -520,17 +669,42 @@ export function readKnowledgeIndexRef(ref, input = {}, options = {}) {
   const decoded = typeof ref === 'string' ? decode(ref) : ref;
   if (!decoded || decoded.kind !== 'local') throw Object.assign(new Error('knowledge ref invalid'), { code: 'ref_invalid' });
   const expectedProject = String(options.projectKey || input.projectKey || decoded.projectKey || '');
-  if (expectedProject && decoded.projectKey !== expectedProject)
-    throw Object.assign(new Error('knowledge ref belongs to another project'), { code: 'ref_forbidden' });
   const handle = open(options);
   try {
     const currentRevision = Number(readMeta(handle.db, 'index_revision', '0'));
-    if (decoded.indexRevision !== currentRevision) throw Object.assign(new Error('knowledge index changed; search again'), { code: 'ref_expired' });
-    const row = handle.db.prepare(`SELECT d.*,s.section_id,s.position,s.heading,s.text,s.bytes
+    const current = handle.db.prepare(`SELECT d.*,s.section_id,s.position,s.heading,s.text,s.bytes
       FROM knowledge_documents d JOIN knowledge_sections s ON s.doc_id=d.doc_id
-      WHERE d.doc_id=? AND s.section_id=? AND d.hidden=0 AND (d.project_key=? OR d.visibility='global')`)
-      .get(decoded.docId, decoded.sectionId, expectedProject || decoded.projectKey);
-    if (!row || row.digest !== decoded.digest) throw Object.assign(new Error('knowledge source changed or removed'), { code: 'ref_expired' });
+      WHERE d.doc_id=? AND s.section_id=? AND d.hidden=0`).get(decoded.docId, decoded.sectionId);
+    const scope = String(decoded.scope || (current?.visibility === 'global' ? 'public' : current?.project_key || decoded.projectKey || ''));
+    if (scope !== 'public' && expectedProject && scope !== expectedProject)
+      throw Object.assign(new Error('knowledge ref belongs to another project'), { code: 'ref_forbidden' });
+    let row = current && current.digest === decoded.digest
+      && (!decoded.indexRevision || decoded.indexRevision === currentRevision) ? current : null;
+    let historical = false;
+    if (!row && decoded.sourceId && Number.isInteger(Number(decoded.revision))) {
+      const version = handle.db.prepare(`SELECT * FROM knowledge_document_versions
+        WHERE scope=? AND source_id=? AND revision=? AND digest=?`).get(scope, String(decoded.sourceId),
+        Number(decoded.revision), String(decoded.digest || ''));
+      if (version) {
+        const section = handle.db.prepare(`SELECT * FROM knowledge_section_versions
+          WHERE scope=? AND source_id=? AND revision=? AND section_id=?`).get(scope, String(decoded.sourceId),
+          Number(decoded.revision), String(decoded.sectionId || ''));
+        if (section) {
+          row = {
+            ...version, doc_id: version.doc_id, source_id: version.source_id,
+            section_id: section.section_id, position: section.position,
+            heading: section.heading, text: section.text, bytes: section.bytes,
+            hidden: 0, location: version.content_path,
+          };
+          historical = true;
+        }
+      }
+    }
+    if (!row) {
+      if (decoded.indexRevision !== currentRevision)
+        throw Object.assign(new Error('引用版本缺失；保留已保存的来源与摘要'), { code: 'ref_expired' });
+      throw Object.assign(new Error('knowledge source changed or removed'), { code: 'ref_expired' });
+    }
     const cursor = input.cursor ? decode(input.cursor) : null;
     if (input.cursor && !cursor) throw new Error('knowledge read cursor invalid');
     if (cursor && (cursor.docId !== decoded.docId || cursor.sectionId !== decoded.sectionId || cursor.digest !== decoded.digest))
@@ -550,6 +724,17 @@ export function readKnowledgeIndexRef(ref, input = {}, options = {}) {
       sourceKind: 'local', sourceLabel: row.source_label, revision: row.digest,
       product: row.product || null, version: row.version || null,
       applicability: row.applicability || 'unknown', sourceDate: row.source_date || null,
+      sourceId: row.source_id || decoded.sourceId || '', documentRevision: Number(row.revision) || Number(decoded.revision) || 0,
+      withdrawn: Number(row.withdrawn) === 1 || (() => {
+        try { return JSON.parse(row.metadata || '{}').withdrawn === true; } catch { return false; }
+      })(),
+      announcement: (() => {
+        try {
+          const metadata = JSON.parse(row.metadata || '{}');
+          return metadata.announcement && typeof metadata.announcement === 'object' ? metadata.announcement : null;
+        } catch { return null; }
+      })(),
+      historical, currentAvailable: !!current && current.digest !== row.digest,
       offset, nextCursor, complete: end >= bytes.length, sectionBytes: bytes.length,
       bytes: page.length,
     };
@@ -560,8 +745,8 @@ export function readKnowledgeSource(projectKey, sourceId, input = {}, options = 
   const handle = open(options);
   try {
     const source = String(sourceId || '');
-    const doc = handle.db.prepare(`SELECT doc_id,digest,title,source_label FROM knowledge_documents d
-      WHERE d.source_id=? AND d.hidden=0 AND d.status='ready' AND (d.project_key=? OR d.visibility='global')
+    const doc = handle.db.prepare(`SELECT doc_id,digest,title,source_label,metadata,source_id,product,version,applicability,source_date,revision FROM knowledge_documents d
+      WHERE d.source_id=? AND d.hidden=0 AND d.status IN ('ready','empty') AND (d.project_key=? OR d.visibility='global')
       ORDER BY CASE WHEN d.project_key=? THEN 0 ELSE 1 END LIMIT 1`).get(source, projectKey, projectKey);
     if (!doc) throw Object.assign(new Error('knowledge source not found'), { code: 'source_not_found' });
     const sections = handle.db.prepare(`SELECT section_id,position,heading,text,bytes FROM knowledge_sections
@@ -590,6 +775,14 @@ export function readKnowledgeSource(projectKey, sourceId, input = {}, options = 
     return {
       ok: true, status: 'read', title: doc.title, section: section.heading || '正文', text: page.toString('utf8'),
       sourceKind: 'local', sourceLabel: doc.source_label, revision: doc.digest,
+      sourceId: doc.source_id, documentRevision: Number(doc.revision) || 0,
+      withdrawn: (() => { try { return JSON.parse(doc.metadata || '{}').withdrawn === true; } catch { return false; } })(),
+      announcement: (() => { try {
+        const metadata = JSON.parse(doc.metadata || '{}');
+        return metadata.announcement && typeof metadata.announcement === 'object' ? metadata.announcement : null;
+      } catch { return null; } })(),
+      product: doc.product || null, version: doc.version || null,
+      applicability: doc.applicability || 'unknown', sourceDate: doc.source_date || null,
       offset, bytes: page.length, complete: !nextCursor, sectionBytes: bytes.length,
       sectionIndex, sectionCount: sections.length, nextCursor,
     };

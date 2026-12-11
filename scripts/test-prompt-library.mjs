@@ -6,7 +6,8 @@ import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js';
 import { builtinTemplates, promptFields, validateTemplate, searchTemplates, renderTemplate, missingRequired, importTemplates } from '../plugins/dsh-redteam-results/lib/prompt-templates.js';
-import { listUserTemplates, upsertUserTemplate, deleteUserTemplate, saveAsTemplate, readDraft, listDrafts, saveDraft } from '../plugins/dsh-redteam-results/lib/prompt-store.js';
+import { listUserTemplates, readUserTemplate, upsertUserTemplate, archiveUserTemplate, deleteUserTemplate,
+  saveAsTemplate, readDraft, listDrafts, saveDraft } from '../plugins/dsh-redteam-results/lib/prompt-store.js';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'saker-prompt-library-'));
 process.env.DSH_HOME = home;
@@ -91,6 +92,16 @@ try {
     assert(copy.id && copy.id !== 'mine-1');
     assert.equal(deleteUserTemplate(store, 'mine-1', 2).deleted, true);
     assert.equal(listUserTemplates(store, {}).total, 1);
+  });
+  test('archiving a user template hides it from the library while old references remain readable', () => {
+    const created = upsertUserTemplate(store, { id: 'archived-1', title: '归档模板', text: '检查 {{target}}。', required: ['target'], optional: [] });
+    assert.equal(created.revision, 1);
+    const archived = archiveUserTemplate(store, created.id, 1);
+    assert.equal(archived.archived, true);
+    assert.equal(listUserTemplates(store, {}).templates.some(row => row.id === created.id), false);
+    assert.equal(readUserTemplate(store, created.id).title, '归档模板');
+    assert.equal(readUserTemplate(store, created.id).archived, true);
+    assert.throws(() => archiveUserTemplate(store, created.id, 1), /其他窗口/);
   });
   test('session drafts keep one slot per template and preserve both versions on a revision conflict', () => {
     const first = saveDraft(store, 'sess', { templateId: 'S01', mode: 'regular', editMode: 'fields', fields: { target: 'https://a.test' }, text: 'A' });

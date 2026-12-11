@@ -9,7 +9,7 @@ import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context
 import { createCompetitionChallenge } from '../plugins/dsh-redteam-results/lib/competition-store.js'
 import { challengeRoot, runCompetitionExecution, readCompetitionExecution } from '../plugins/dsh-redteam-results/lib/competition-execution.js'
 import {
-  listModuleDefinitions, detailModuleDefinition, defineModuleDraft, reviseModuleDraft,
+  listModuleDefinitions, detailModuleDefinition, defineModuleDraft, reviseModuleDraft, archiveModuleDefinition,
   saveModulePersonal, beginModuleInvocation, finishModuleInvocation, cancelModuleInvocation,
   listModuleInvocations, readModulePreference, writeModulePreference,
 } from '../plugins/dsh-redteam-results/lib/test-module-registry.js'
@@ -77,8 +77,39 @@ await test('内置目录：54 个种子、7 类、分页与搜索可用', () => 
   assert.equal(second.items.length, 20)
   const fofa = listModuleDefinitions(store, { rootId: rootA, filter: { text: 'FOFA' }, page: { limit: 50 } })
   assert.ok(fofa.items.some(item => item.id === 'asset-discovery'))
+  assert.equal(fofa.facetCounts.total, 54)
+  assert.ok(fofa.page.total < fofa.facetCounts.total)
   const none = listModuleDefinitions(store, { rootId: rootA, filter: { text: 'no-such-module-xyz' } })
   assert.equal(none.page.total, 0)
+  assert.equal(none.facetCounts.total, 54)
+})
+
+await test('高频模块带测试矩阵、误报排除、能力要求和固定来源', () => {
+  const ids = ['surface-discovery', 'js-analysis', 'api-schema-analysis', 'identity-compare',
+    'api-contract-test', 'injection-test', 'evidence-review', 'nday-match', 'component-applicability']
+  const listed = listModuleDefinitions(store, { rootId: rootA, page: { limit: 100 } })
+  for (const id of ids) {
+    const row = listed.items.find(item => item.id === id)
+    assert.ok(row, id + ' missing')
+    assert.equal(row.maturity, 'reviewed')
+    assert.ok(row.decisionQuestion.length > 8)
+    assert.ok(row.minimumInput.length > 8)
+    assert.ok(row.sourceRefs.length > 0)
+    const detail = detailModuleDefinition(store, { rootId: rootA, ref: row.moduleRef })
+    assert.ok(detail.testMatrix.length >= 2)
+    assert.ok(detail.falsePositives.length >= 2)
+    assert.ok(Array.isArray(detail.inputs) && detail.inputs.length >= 3)
+    assert.ok(detail.inputs.some(input => input.required === true))
+    assert.ok(detail.normalControl.length > 10)
+    assert.ok(detail.handoff.length > 10)
+    assert.ok(detail.safetyBoundary.length > 10)
+    assert.ok(row.matrixCount >= 2)
+    assert.ok(Array.isArray(detail.requiredCapabilities) && detail.requiredCapabilities.length)
+  }
+  const injection = listModuleDefinitions(store, {
+    rootId: rootA, filter: { text: 'WAF 时间差异' }, page: { limit: 50 },
+  })
+  assert.ok(injection.items.some(item => item.id === 'injection-test'))
 })
 
 await test('详情：完整 instructions 只按需返回', () => {
@@ -114,6 +145,10 @@ await test('定义：本任务草稿可见，超长拒绝，同版本不同内�
   })
   assert.equal(revised.version, 2)
   assert.equal(detailModuleDefinition(store, { rootId: rootA, ref: { id: other.id, version: 1, ownerKey: 'session:' + rootA } }).purpose, '第一版')
+  archiveModuleDefinition(store, { ownerKey: 'session:' + rootA, moduleId: other.id, reason: '完成本轮专项核对' })
+  const visible = listModuleDefinitions(store, { rootId: rootA, filter: { text: 'same-version' } })
+  assert.equal(visible.page.total, 0)
+  assert.equal(detailModuleDefinition(store, { rootId: rootA, ref: { id: other.id, version: 1, ownerKey: 'session:' + rootA } }).purpose, '第一版')
 })
 
 await test('归属：本任务草稿不串到另一个 root', () => {
@@ -129,6 +164,19 @@ await test('另存个人库：新 owner 可跨 root 读取，源版本不变', (
   const readBack = detailModuleDefinition(store, { rootId: rootB, ref: { id: 'personal-check', ownerKey: 'personal' } })
   assert.equal(readBack.title, source.title)
   assert.equal(source.version, 1)
+})
+
+await test('one-click personal save gets a visible personal ID instead of shadowing builtin', () => {
+  const source = detailModuleDefinition(store, { rootId: rootA, ref: { id: 'service-discovery', version: 1, ownerKey: 'builtin' } })
+  const saved = saveModulePersonal(store, {
+    moduleSnapshotRef: { id: source.id, version: source.version, digest: source.digest, ownerKey: 'builtin' },
+    rootId: rootA,
+  })
+  assert.match(saved.id, /^service-discovery-personal-/)
+  const personal = listModuleDefinitions(store, { rootId: rootB, filter: { source: 'personal', text: 'service-discovery' } })
+  assert.equal(personal.page.total, 1)
+  assert.equal(personal.items[0].id, saved.id)
+  assert.equal(personal.items[0].source, 'personal')
 })
 
 await test('调用：begin 固定版本/任务包，缺少 artifact 合同拒绝，完成后 cancel 拒绝', () => {

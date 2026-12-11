@@ -5,6 +5,7 @@ import { allFindings } from './store.js';
 import { findingDeliveryState } from './delivery.js';
 import { readTaskContext } from './task-context.js';
 import { parseRowRecord } from './row-record.js';
+import { ensureRoundScope } from './round-attribution.js';
 import { readChecks } from './checked.js';
 import { normalizeTaskFlow, advanceTaskFlow, taskFlowPrompt } from './task-flow.js';
 import { normalizeInteraction, interactionPrompt, reportingFor, requiresCheckpoint, MAX_SITE_WORKERS } from './interaction.js';
@@ -54,15 +55,24 @@ const URL_ARGUMENT_KEYS = new Set(['url', 'uri', 'endpoint', 'target', 'base-url
   'targetUrl', 'target_url', 'requestUrl', 'request_url', 'host', 'hostname']);
 const SHELL_NETWORK_COMMAND = /(?:^|[;&|\r\n]\s*)(?:(?:pwsh|powershell|cmd|bash|sh)(?:\.exe)?(?:\s+(?:-[A-Za-z-]+|\/[A-Za-z]+))*\s*["']?\s*)?(?:curl(?:\.exe)?|wget(?:\.exe)?|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|http(?:\.exe)?|https(?:\.exe)?|nuclei|httpx|ffuf|nmap)\b[^\r\n;&|]*/gim;
 const offlineMcpTools = new Set(['base64_encode', 'base64_decode', 'url_encode', 'url_decode', 'auto_decode']);
+function jsonObject(value) {
+  if (typeof value !== 'string') return value;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 function offlineToolCall(name, args) {
   if (name !== 'mcp_call') return false;
   try {
-    const doc = typeof args === 'string' ? JSON.parse(args) : args;
+    const doc = jsonObject(args);
     const server = String(doc?.server || '').toLowerCase();
     if (['burp', 'yakit'].includes(server) && offlineMcpTools.has(doc?.tool)) return true;
     // Yakit's live schema uses encode/decode, not Burp's base64_encode names.
     // Do not grant exec_codec: it also supports scripts and custom plugins.
-    const payload = doc?.args;
+    const payload = jsonObject(doc?.args);
     return server === 'yakit' && ['encode', 'decode'].includes(doc?.tool)
       && payload && typeof payload.text === 'string' && typeof payload.type === 'string'
       && Object.keys(payload).every(key => ['text', 'type'].includes(key))
@@ -507,8 +517,12 @@ export function archiveTaskRound(store, sessionId, source, now = Date.now()) {
   if (source === 'desktop-user' && ((!status.stopped && !status.idle) || current.blocker))
     throw new Error('先结束当前任务；访问阻碍必须先处理，不能通过新一轮绕过');
   if (hasUnreleasedWorker(store, sessionId)) throw new Error('先确认全部子代理已释放');
-  store.db.exec('BEGIN IMMEDIATE');
-  try {
+  return taskTransaction(store, () => {
+    const generation = Number(store.db.prepare('SELECT COUNT(*) AS n FROM task_rounds WHERE session_id=?').get(sessionId)?.n || 0) + 1
+    ensureRoundScope(store, sessionId, {
+      policy: current, startedAt: Number(current.startedAt), generation, state: 'archived', source,
+      label: current.primaryTarget || current.target,
+    })
     store.db.prepare('INSERT INTO task_rounds(session_id,started_at,record) VALUES(?,?,?)').run(sessionId, current.startedAt, JSON.stringify({ ...current, endedAt: now, source }));
     for (const row of store.db.prepare('SELECT id,record FROM research_hypotheses WHERE session_id=?').all(sessionId)) {
       const record = parseRowRecord(row, { table: 'research_hypotheses', id: sessionId });
@@ -524,9 +538,8 @@ export function archiveTaskRound(store, sessionId, source, now = Date.now()) {
       VALUES(?,?,0,1,0,0,'web-first',1,?)
       ON CONFLICT(session_id) DO UPDATE SET round_sequence=round_sequence+1,updated_at=excluded.updated_at`)
       .run(sessionId, sessionId, new Date(now).toISOString());
-    store.db.exec('COMMIT');
-  } catch (error) { store.db.exec('ROLLBACK'); throw error; }
-  return { archived: true, previousStartedAt: current.startedAt };
+    return { archived: true, previousStartedAt: current.startedAt };
+  });
 }
 function write(store, sessionId, record) {
   return writeTaskPolicy(store, sessionId, record);
@@ -657,6 +670,10 @@ export function startTaskPolicy(store, sessionId, input, now = Date.now()) {
   return write(store, sessionId, { scenario, mode, flow, startMode, interaction, reporting, explain: explain === true, stop, question,
     requestText: input.userRequest ?? input.requestText ?? question, target, primaryTarget: scopeData.primaryTarget,
     scope: scopeData.scope, scopeTerms: scopeData.terms, entrypoints: scopeData.entrypoints, workerLimit,
+    ...(input.projectKey ? { projectKey: boundedText(input.projectKey, 'projectKey') } : {}),
+    ...(input.targetId ? { targetId: boundedText(input.targetId, 'targetId') } : {}),
+    ...(input.environmentId ? { environmentId: boundedText(input.environmentId, 'environmentId') } : {}),
+    ...(input.hostSessionId ? { hostSessionId: boundedText(input.hostSessionId, 'hostSessionId') } : {}),
     workerModel: choice?.workerModel ?? null, reviewModel: choice?.reviewModel ?? null, reportModel: choice?.reportModel ?? null,
     allowTargetNetwork, readOnly, excludedPaths, requestRatePerMinute, requestConcurrency,
     allowedOrigins: explicitAllowedOrigins,
@@ -672,8 +689,7 @@ export function startTaskPolicy(store, sessionId, input, now = Date.now()) {
   });
 }
 export function updateTaskProgress(store, sessionId, input) {
-  store.db.exec('BEGIN IMMEDIATE');
-  try {
+  return taskTransaction(store, () => {
   const current = readTaskPolicy(store, sessionId);
   if (!current) throw new Error('task policy missing');
   if (current.scenario === 'project' && (input.planComplete === true || input.queueComplete === true))
@@ -699,8 +715,8 @@ export function updateTaskProgress(store, sessionId, input) {
     next.awaitingConfirmation = { at: now, note: input.note || '本阶段已完成，请确认下一阶段', phase: next.flow.phase };
   const saved = write(store, sessionId, { ...next,
     ...(!current.finishedAt && (next.cancelled || next.planComplete || next.queueComplete) ? { finishedAt: now } : {}) });
-  store.db.exec('COMMIT'); return saved;
-  } catch (error) { store.db.exec('ROLLBACK'); throw error; }
+  return saved;
+  });
 }
 export function checkpointTask(store, sessionId, note) {
   const state = taskPolicyStatus(store, sessionId);
@@ -816,7 +832,7 @@ export function setTaskMode(store, sessionId, mode, source) {
   if (!modes.has(mode)) throw new Error('invalid task mode')
   const policy = readTaskPolicy(store, sessionId)
   if (!policy || policy.parentSession) throw new Error('only a main task can change focus')
-  if (policy.scenario === 'project') throw new Error('案例测试不使用研究重点模式')
+  if (policy.scenario === 'project') throw new Error('按清单检查不使用研究重点模式')
   if (policy.mode === mode) return policy
   // A focus-only change must not silently discard a scope/time proposal the
   // user still has to approve.
@@ -1009,7 +1025,7 @@ export function updateTaskFromChat(store, sessionId, input, source = 'model-chat
   }
   if (input.mode !== undefined) {
     if (!modes.has(input.mode)) throw new Error('invalid task mode');
-    if (policy.scenario === 'project') throw new Error('案例测试不使用研究重点模式');
+    if (policy.scenario === 'project') throw new Error('按清单检查不使用研究重点模式');
     if (desktop) { next.mode = input.mode; next.flow = normalizeTaskFlow('single', input.mode); mark('mode'); }
     else propose('mode', input.mode, '测试重点');
   }

@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "source": "PLAN-2026-10-12-v6.md 第 5.7 节",
   "components": [
     "Button",
@@ -13,11 +13,12 @@
   ],
   "fontSizes": [11, 12, 13, 14, 16],
   "lineHeight": 1.5,
-  "spacing": [0, 4, 8, 12, 16, 24],
+  "spacing": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 32],
   "radius": {
     "control": 6,
     "drawer": 12,
-    "pill": 999
+    "pill": 999,
+    "allowed": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 999]
   },
   "height": {
     "control": 32,

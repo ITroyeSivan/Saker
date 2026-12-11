@@ -177,10 +177,24 @@ export function createRoleSpec(store, rootSession, input = {}) {
   }
   const hash = digest(execution)
   const requestedVersion = Number(input.version)
+  const expectedRaw = input.expectedVersion
+  const expectedVersion = expectedRaw === undefined || expectedRaw === null || expectedRaw === ''
+    ? null : Number(expectedRaw)
+  if (expectedVersion !== null && (!Number.isInteger(expectedVersion) || expectedVersion < 0))
+    throw Object.assign(new Error('expectedVersion 需要非负整数'), { code: 'invalid-definition' })
   store.db.exec('BEGIN IMMEDIATE')
   try {
     const current = store.db.prepare('SELECT MAX(version) AS version FROM role_specs WHERE owner_session=? AND role_id=?').get(owner, roleId)
     const latestVersion = Number(current?.version || 0)
+    if (expectedVersion !== null && expectedVersion !== latestVersion) {
+      const currentRecord = latestVersion
+        ? store.db.prepare('SELECT digest,record FROM role_specs WHERE owner_session=? AND role_id=? AND version=?').get(owner, roleId, latestVersion)
+        : null
+      throw Object.assign(new Error(`角色已更新到 v${latestVersion}，请保留当前稿并查看差异`), {
+        code: 'version-conflict', currentVersion: latestVersion,
+        details: { currentVersion: latestVersion, current: currentRecord ? { ...parseRecord(currentRecord), digest: currentRecord.digest } : null },
+      })
+    }
     const latest = latestVersion
       ? store.db.prepare('SELECT digest,record FROM role_specs WHERE owner_session=? AND role_id=? AND version=?').get(owner, roleId, latestVersion)
       : null
@@ -224,16 +238,18 @@ export function createRoleSpec(store, rootSession, input = {}) {
   }
 }
 
-export function readRoleSpec(store, rootSession, roleId, version) {
+export function readRoleSpec(store, rootSession, roleId, version, options = {}) {
   const id = optionalText(roleId, 160)
   if (!id) throw new Error('roleId is required')
   const exact = Number(version)
-  const scopes = [rootSession, 'global']
+  const scopes = options.ownerSession ? [String(options.ownerSession)] : [rootSession, 'global']
   for (const owner of scopes) {
     const row = Number.isInteger(exact) && exact > 0
-      ? store.db.prepare('SELECT record FROM role_specs WHERE owner_session=? AND role_id=? AND version=?').get(owner, id, exact)
-      : store.db.prepare('SELECT record FROM role_specs WHERE owner_session=? AND role_id=? ORDER BY version DESC LIMIT 1').get(owner, id)
-    if (row) return parseRecord(row)
+      ? store.db.prepare('SELECT record,digest FROM role_specs WHERE owner_session=? AND role_id=? AND version=?').get(owner, id, exact)
+      : store.db.prepare('SELECT record,digest FROM role_specs WHERE owner_session=? AND role_id=? ORDER BY version DESC LIMIT 1').get(owner, id)
+    if (!row) continue
+    if (options.digest && String(options.digest) !== String(row.digest)) return null
+    return { ...parseRecord(row), digest: row.digest, ownerSession: owner }
   }
   return null
 }
@@ -245,8 +261,9 @@ export function listRoleSpecs(store, rootSession) {
   for (const row of rows) {
     const role = parseRecord(row)
     if (!role) continue
-    const current = selected.get(role.roleId)
-    if (!current || (current.scope !== 'root' && row.owner_session === rootSession)) selected.set(role.roleId, role)
+    const key = String(row.owner_session || '') + '\0' + role.roleId
+    const current = selected.get(key)
+    if (!current || (current.scope !== 'root' && row.owner_session === rootSession)) selected.set(key, role)
   }
   return [...selected.values()].sort((a, b) => a.title.localeCompare(b.title))
 }
@@ -562,17 +579,21 @@ function settleRoleRecord(store, rootSession, childId, workerState, reportState 
     const workState = ['completed', 'stopped', 'released'].includes(work.state)
       ? work.state
       : next === 'completed' ? 'completed' : next === 'cleanup-failed' ? 'cleanup-failed' : 'stopped'
-    updateWorkItem(store, rootSession, instance.workId, {
-      expectedRevision: work.revision,
-      state: workState,
-      executionState: workerState === 'released' ? 'released'
-        : workerState === 'cleanup-failed' ? 'cleanup-failed' : 'stopping',
-      releaseState: workerState === 'released' ? 'released'
-        : workerState === 'cleanup-failed' ? 'cleanup-failed' : 'stopping',
-      ...(workerState === 'released' ? { releaseConfirmedAt: now(), releaseError: '' } : {}),
-      ...(workerState === 'cleanup-failed' ? { releaseError: instance.releaseError || '释放未确认' } : {}),
-      ...(reportState ? { reportState } : {}),
-    }, 'worker-' + next)
+    try {
+      updateWorkItem(store, rootSession, instance.workId, {
+        expectedRevision: work.revision,
+        state: workState,
+        executionState: workerState === 'released' ? 'released'
+          : workerState === 'cleanup-failed' ? 'cleanup-failed' : 'stopping',
+        releaseState: workerState === 'released' ? 'released'
+          : workerState === 'cleanup-failed' ? 'cleanup-failed' : 'stopping',
+        ...(workerState === 'released' ? { releaseConfirmedAt: now(), releaseError: '' } : {}),
+        ...(workerState === 'cleanup-failed' ? { releaseError: instance.releaseError || '释放未确认' } : {}),
+        ...(reportState ? { reportState } : {}),
+      }, 'worker-' + next)
+    } catch (error) {
+      if (!/cannot be reopened/.test(String(error?.message || error))) throw error
+    }
   }
   for (const attempt of listAttempts(store, rootSession, 200)) {
     if (attempt.childId === childId
@@ -868,10 +889,12 @@ export function createRoleOrchestrator({ ctx, getStore, siteWorkers, taskStatus,
     const target = optionalText(input.instanceId || input.childId, 200)
     const logicalParent = optionalText(input.logicalParent, 200)
     const all = input.all === true
-    const selected = instances.filter(item => all
+    const generation = Number(input.generation) || 0
+    const generationMatches = item => !generation || Number(item.generation) === generation
+    const selected = instances.filter(item => generationMatches(item) && (all
       || (target && item.childId === target)
-      || (logicalParent && (item.logicalParent === logicalParent || item.childId === logicalParent)))
-    const selectedQueue = listRoleQueue(store(), rootId).filter(item => item.state === 'queued' && (all
+      || (logicalParent && (item.logicalParent === logicalParent || item.childId === logicalParent))))
+    const selectedQueue = listRoleQueue(store(), rootId).filter(item => generationMatches(item) && item.state === 'queued' && (all
       || (target && item.queueId === target)
       || (logicalParent && (item.logicalParent === logicalParent || item.queueId === logicalParent))))
     const stopped = []
@@ -898,10 +921,16 @@ export function createRoleOrchestrator({ ctx, getStore, siteWorkers, taskStatus,
         state: stoppingState, releaseState: 'stopping', releaseAttempt: attempt,
         releaseRequestedAt: now(), stopIntentId, releaseError: '',
       })
-      if (work) updateWorkItem(store(), rootId, instance.workId, {
-        state: businessCompleted ? 'completed' : work.state,
-        executionState: 'stopping', stopIntentId, releaseAttempt: attempt, releaseRequestedAt: now(),
-      }, 'stop-requested')
+      if (work) {
+        try {
+          updateWorkItem(store(), rootId, instance.workId, {
+            state: businessCompleted ? 'completed' : work.state,
+            executionState: 'stopping', stopIntentId, releaseAttempt: attempt, releaseRequestedAt: now(),
+          }, 'stop-requested')
+        } catch (error) {
+          if (!/cannot be reopened/.test(String(error?.message || error))) throw error
+        }
+      }
       let release = null
       if (hostReleased) {
         release = { workers: [{ childId: instance.childId, state: 'released' }] }
@@ -923,11 +952,17 @@ export function createRoleOrchestrator({ ctx, getStore, siteWorkers, taskStatus,
           state: 'stopped', releaseState: 'released', releaseAttempt: attempt,
           releaseConfirmedAt: now(), stoppedAt: now(), releaseError: '',
         })
-        if (work) updateWorkItem(store(), rootId, instance.workId, {
-          state: businessCompleted ? 'completed' : 'stopped',
-          executionState: 'stopped', releaseState: 'released', releaseAttempt: attempt,
-          releaseConfirmedAt: now(), stoppedAt: now(), stopIntentId,
-        }, 'stopped')
+        if (work) {
+          try {
+            updateWorkItem(store(), rootId, instance.workId, {
+              state: businessCompleted ? 'completed' : 'stopped',
+              executionState: 'stopped', releaseState: 'released', releaseAttempt: attempt,
+              releaseConfirmedAt: now(), stoppedAt: now(), stopIntentId,
+            }, 'stopped')
+          } catch (error) {
+            if (!/cannot be reopened/.test(String(error?.message || error))) throw error
+          }
+        }
         stopped.push({ ...next, workState: businessCompleted ? 'completed' : 'stopped' })
       } else {
         const next = updateRoleInstance(store(), rootId, instance.childId, {

@@ -11,7 +11,7 @@ const STYLE_ID = 'dsh-mcp-studio-styles'
 
 const CSS_TEXT = String.raw`
 .dsh-mcs,.dsh-mcs *{box-sizing:border-box}
-.dsh-mcs{display:flex;min-height:100%;flex-direction:column;gap:16px;padding:20px clamp(16px,3vw,40px) 44px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,system-ui);font-size:var(--dsh-content-font-size,14px)}
+.dsh-mcs{display:flex;min-height:100%;flex-direction:column;gap:16px;padding:20px clamp(16px,3vw,40px) 44px;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family,system-ui);font-size:var(--dsh-content-font-size,14px);container-type:inline-size}
 
 /* ---- header ---- */
 .dsh-mcs-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
@@ -52,6 +52,10 @@ const CSS_TEXT = String.raw`
 .dsh-mcs-dot--busy{background:var(--dsw-alias-state-warn-primary,#b8860b)}
 .dsh-mcs-dot--err{background:var(--dsw-alias-state-error-primary)}
 @keyframes dsh-mcs-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--dsw-alias-state-success-primary) 45%,transparent)}70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}
+.dsh-mcs-identity{display:flex;min-width:0;align-items:center;gap:8px}
+.dsh-mcs-badges{display:flex;flex:none;align-items:center;gap:6px}
+.dsh-mcs-signal{display:flex;flex:none;align-items:center;gap:8px}
+.dsh-mcs-actions{display:flex;flex:none;align-items:center;gap:8px;margin-left:2px}
 .dsh-mcs-name{font-size:inherit;font-weight:700;line-height:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 .dsh-mcs-chip{flex:none;display:inline-block;padding:1px 6px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;color:var(--dsw-alias-label-tertiary);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:700;line-height:15px;text-transform:uppercase;letter-spacing:.08em}
 .dsh-mcs-chip--http{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 35%,var(--dsw-alias-border-l2))}
@@ -187,6 +191,22 @@ const CSS_TEXT = String.raw`
 .dsh-mcs-tool{transition:background .12s}
 .dsh-mcs-tool:hover{background:var(--dsh-alias-interactive-bg-hover)}
 .dsh-mcs-name,.dsh-mcs-cmd code{cursor:default}
+
+@container (max-width:680px){
+  .dsh-mcs-card-head{
+    display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+    grid-template-areas:"dot identity actions" "dot cmd cmd" "dot signal signal";
+    align-items:start;row-gap:6px;column-gap:8px
+  }
+  .dsh-mcs-dot{grid-area:dot;margin-top:6px}
+  .dsh-mcs-identity{grid-area:identity;flex-wrap:wrap;align-items:flex-start;min-width:0}
+  .dsh-mcs-name{max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+  .dsh-mcs-badges{flex-wrap:wrap}
+  .dsh-mcs-cmd{grid-area:cmd;min-width:0;width:100%}
+  .dsh-mcs-cmd code{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;word-break:break-word}
+  .dsh-mcs-signal{grid-area:signal;flex-wrap:wrap;margin-top:2px}
+  .dsh-mcs-actions{grid-area:actions;justify-self:end;margin-left:0}
+}
 
 `
 

@@ -17,8 +17,10 @@ const variants = [
     failure: /FAIL the launcher refuses a second instance and says why/ },
   { id: 'ownership-by-name', from: 'Where-Object { $_.ExecutablePath -eq $executable }', to: 'Where-Object { $_.Name -eq \'DeepSeek Harness.exe\' }',
     failure: /FAIL the launcher refuses a second instance and says why/ },
-  { id: 'no-focus', from: "try { $activated = (New-Object -ComObject WScript.Shell).AppActivate([int]$target) } catch { $activated = $false }", to: '$activated = $false',
+  { id: 'no-focus', from: "$focusedWindow = [SakerDailyWindowFocus]::Focus([uint32[]]$idList)", to: '$focusedWindow = 0',
     failure: /FAIL the launcher focuses the existing window instead of doing nothing/ },
+  { id: 'prefix-user-data-match', from: "[regex]::IsMatch([string]$_.CommandLine, $dailyUserDataPattern)", to: "[string]$_.CommandLine -like ('*' + $dailyUserData + '*')",
+    failure: /FAIL the launcher never focuses a verification instance as the daily window/ },
   // 反向变体：把"外来实例"也当成日常窗口聚焦 —— 用户会看到那个空会话列表的验收窗口。
   { id: 'foreign-instance-focused',
     from: "if ($foreign.Count -gt 0) {\n  # The port is held by a test/isolated instance.",

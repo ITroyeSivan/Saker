@@ -22,7 +22,7 @@ export function registerWorkflowTools(ctx, {
   }
   ctx.tools.register(defineTool({
     name: 'saker_workflow',
-    description: '启动、查看或推进默认安全测试工作流。新目标先 start；返回稳定 stepId 与 revision，完成后用同一 stepId advance。',
+    description: '按用户显式选用的安全测试流程启动、查看或推进。返回稳定 stepId 与 revision；普通问答不需要创建流程。',
     parameters: {
       action: { type: 'string', required: true, enum: ['list', 'start', 'status', 'advance', 'stop'] },
       workflowId: { type: 'string', description: 'start：默认 web-default；可选 nday-default/code-default' },
@@ -73,15 +73,21 @@ export function registerWorkflowTools(ctx, {
         const tools = typeof liveTools === 'function' ? liveTools() : liveTools
         if (args.action === 'list') {
           const current = latestWorkflowRun(db, session.id)
-          const selected = selectedWorkflow(db, session.id, session.mode)
+          const selected = selectedWorkflow(db, session.id, session.mode, { fallback: false })
           const workflows = listWorkflowDefinitions(db, session.id)
           const listing = workflows.map(item => `- ${item.id}：${item.title}（${item.nodes} 步，${item.source === 'builtin' ? '内置' : '自定义'}）— ${item.description}`).join('\n')
           return Promise.resolve({ ok: true, workflows, selected, run: current,
-            prompt: `当前选择：${selected.title}（${selected.id}）\n\n可用方法：\n${listing}${current ? `\n\n当前运行：${current.run_id}（${current.state}，第 ${current.current_index + 1}/${current.data.nodes.length} 步）` : '\n\n当前没有运行中的工作流。'}` })
+            prompt: `当前选择：${selected ? `${selected.title}（${selected.id}，v${selected.version}）` : '未选择'}\n\n可用方法：\n${listing}${current ? `\n\n当前运行：${current.run_id}（${current.state}，第 ${current.current_index + 1}/${current.data.nodes.length} 步）` : '\n\n当前没有运行中的工作流。'}` })
         }
         if (args.action === 'start') {
-          const workflow = readWorkflowDefinition(db, args.workflowId || selectedWorkflow(db, session.id, session.mode).id, session.id)
-          if (!workflow) throw new Error('unknown workflow')
+          const selected = selectedWorkflow(db, session.id, session.mode, { fallback: false })
+          const workflowId = String(args.workflowId || '').trim()
+          if (!workflowId && (!selected || selected.snapshotMissing))
+            throw Object.assign(new Error('请先在方法中选择一个已有流程版本'), { code: 'workflow_selection_required' })
+          const workflow = readWorkflowDefinition(db, workflowId || selected.id, session.id, workflowId ? '' : selected.version)
+          if (!workflow) throw new Error('工作流版本不存在或已删除')
+          if (!workflowId && selected.contentHash && workflow.contentHash !== selected.contentHash)
+            throw Object.assign(new Error('已选流程版本已变化，请重新选择'), { code: 'workflow_version_conflict' })
           const target = String(args.target || '').trim()
           let scopeStarted = ''
           let scopeWarning = ''

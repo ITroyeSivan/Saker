@@ -51,7 +51,14 @@ await test('a legacy database missing a column is upgraded and the column become
   const file = path.join(home, 'redteam-results', 'results.db');
   try {
     const created = openStore(file);
-    try { created.db.exec('ALTER TABLE findings DROP COLUMN impact'); }
+    try {
+      // A real pre-trigger build has no attribution triggers to block the legacy
+      // column drop; remove them before simulating that old table shape.
+      created.db.exec(`DROP TRIGGER IF EXISTS saker_round_finding_insert;
+        DROP TRIGGER IF EXISTS saker_round_finding_update;`);
+      created.db.exec('ALTER TABLE findings DROP COLUMN impact');
+      created.db.exec('PRAGMA user_version = 10');
+    }
     finally { created?.close?.(); }
     let upgraded;
     try {

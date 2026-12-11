@@ -6,7 +6,7 @@ import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sanitizeBody, outboundHeaders, redactBody, redactText, resolveUpstreamUrl, startModelProxy, checkUpstreamEgress } from '../lib/model-proxy.js'
-import { modelBaseUrl, scheduleSync, trimUrl, normalizeEndpoints, planEndpointUse, suggestEndpoints, matchEndpoint, endpointPool, unsetFailureHint, shouldCaptureBaseline, egressEndpoint, recoverStaleSettingsLock, mutateSettingsWithLockRecovery } from '../lib/index.js'
+import { modelBaseUrl, scheduleSync, syncMcpServers, trimUrl, normalizeEndpoints, planEndpointUse, suggestEndpoints, matchEndpoint, endpointPool, unsetFailureHint, shouldCaptureBaseline, egressEndpoint, recoverStaleSettingsLock, mutateSettingsWithLockRecovery } from '../lib/index.js'
 
 let pass = 0
 let fail = 0
@@ -17,6 +17,54 @@ const ok = (label, cond) => {
   } else {
     fail++
     console.log(`FAIL ${label}`)
+  }
+}
+
+function mcpSettingsStub(initial, options = {}) {
+  let value = initial
+  let revision = 0
+  let describeCalls = 0
+  let mutateCalls = 0
+  const applyOps = (ops) => {
+    const next = { ...value }
+    for (const op of ops || []) {
+      if (op?.op === 'set' && Array.isArray(op.path) && op.path.length === 1) next[op.path[0]] = op.value
+    }
+    value = next
+  }
+  return {
+    settings: {
+      describe() {
+        describeCalls += 1
+        if (options.describeError) throw options.describeError
+        if (describeCalls <= (options.missingReads || 0)) return []
+        return [{ ns: 'mcp-studio', value, revision }]
+      },
+      get() {
+        if (options.getError) throw options.getError
+        return value
+      },
+      async mutate(ns, ops, expectedRevision) {
+        mutateCalls += 1
+        if (ns !== 'mcp-studio') throw new Error(`unexpected namespace ${ns}`)
+        if (options.beforeMutate) options.beforeMutate({
+          get value() { return value },
+          set value(next) { value = next },
+          get revision() { return revision },
+          set revision(next) { revision = next },
+        })
+        if (expectedRevision !== undefined && expectedRevision !== revision) {
+          throw new Error('settings revision conflict')
+        }
+        applyOps(ops)
+        revision += 1
+        return value
+      },
+    },
+    get value() { return value },
+    get revision() { return revision },
+    get describeCalls() { return describeCalls },
+    get mutateCalls() { return mutateCalls },
   }
 }
 
@@ -318,28 +366,125 @@ const ok = (label, cond) => {
 // 且只留一行 console.error。这里让 update 连抛 12 次再成功：旧实现必然停在 8 次，
 // 新实现必须一直等到命名空间出现。timing 调小只为让测试不真等几十秒。
 {
-  let updates = 0
-  const settings = {
-    get: () => ({ servers: [] }),
-    update: async (ns) => {
-      if (ns !== 'mcp-studio') throw new Error(`unexpected namespace ${ns}`)
-      updates += 1
-      if (updates <= 12) throw new Error('settings namespace "mcp-studio" is not registered')
-    },
-  }
-  scheduleSync(settings, { burpUrl: 'http://127.0.0.1:9876' }, null, {
+  const stub = mcpSettingsStub({ servers: [] }, { missingReads: 12 })
+  scheduleSync(stub.settings, { burpUrl: 'http://127.0.0.1:9876' }, null, {
     firstDelayMs: 1, maxDelayMs: 2, factor: 1.5, summarizeAt: 8,
   })
   // 这段重试间隔只有 1–2ms，用**固定 200ms 墙钟**去等 13 次是脆的：
   // 机器负载高时 13 次 tick 可能还没跑完 → 断言假红（2026-09-25 在 release-gate 里实测到过一次）。
   // 改成有上限的轮询：等够 13 次为止（最多 2s），再多等 50ms 确认「成功后不再重试」。
   const retryDeadline = Date.now() + 2000
-  while (updates < 13 && Date.now() < retryDeadline) {
+  while (stub.describeCalls < 13 && Date.now() < retryDeadline) {
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
   await new Promise((resolve) => setTimeout(resolve, 50))
-  ok('命名空间迟到时不会永久放弃（旧实现在第 8 次就停了）', updates > 8)
-  ok('一直重试到第 13 次成功为止（成功后不再重试）', updates === 13)
+  ok('命名空间迟到时不会永久放弃（旧实现在第 8 次就停了）', stub.describeCalls > 8)
+  ok('一直重试到第 13 次成功为止（成功后不再重试）', stub.describeCalls === 13)
+}
+
+// 4a. A failed settings read must not be interpreted as an empty MCP list.
+{
+  const stub = mcpSettingsStub({ servers: [{ id: 'manual-only', name: 'manual', enabled: true }] }, {
+    describeError: new Error('settings read failed'),
+  })
+  let rejected = false
+  try {
+    await syncMcpServers(stub.settings, { burpUrl: 'http://127.0.0.1:9876', yakitUrl: '' })
+  } catch {
+    rejected = true
+  }
+  ok('describe failure rejects before writing an empty server list', rejected && stub.mutateCalls === 0 &&
+    stub.value.servers[0].id === 'manual-only')
+
+  let getMutates = 0
+  let getRejected = false
+  try {
+    await syncMcpServers({
+      get() { throw new Error('get failed') },
+      mutate() { getMutates += 1 },
+    }, { burpUrl: 'http://127.0.0.1:9876' })
+  } catch {
+    getRejected = true
+  }
+  ok('get failure rejects before writing an empty server list', getRejected && getMutates === 0)
+
+  const missing = mcpSettingsStub({ servers: [{ id: 'manual-missing', name: 'manual' }] }, { missingReads: 99 })
+  let missingRejected = false
+  try {
+    await syncMcpServers(missing.settings, { burpUrl: 'http://127.0.0.1:9876' })
+  } catch {
+    missingRejected = true
+  }
+  ok('missing namespace rejects before writing an empty server list', missingRejected &&
+    missing.mutateCalls === 0 && missing.value.servers[0].id === 'manual-missing')
+}
+
+// 4b. MCP bridge ownership: only fixed bridge ids are managed. A manual
+// same-name row keeps its enabled state, headers, timeout and promoted tools.
+{
+  const stub = mcpSettingsStub({ servers: [{
+    id: 'manual-burp', enabled: false, name: 'burp', transport: 'stdio',
+    command: 'manual-command', argsLine: 'manual-args', env: { A: 'B' }, cwd: 'manual-cwd',
+    url: '', headers: { 'X-Manual': '1' }, toolCallTimeoutMs: 125000,
+    failOnStartupError: true, exposure: 'proxy', directTools: ['promote-me'],
+  }] })
+  const result = await syncMcpServers(stub.settings, { burpUrl: 'http://127.0.0.1:9876', yakitUrl: '' })
+  const saved = stub.value
+  const manual = saved.servers.find(server => server.id === 'manual-burp')
+  ok('manual same-name server is not replaced', manual && manual.name === 'burp')
+  ok('manual enabled=false is preserved', manual && manual.enabled === false)
+  ok('manual headers are preserved', manual && manual.headers && manual.headers['X-Manual'] === '1')
+  ok('manual timeout is preserved', manual && manual.toolCallTimeoutMs === 125000)
+  ok('manual promoted tools are preserved', manual && manual.directTools && manual.directTools[0] === 'promote-me')
+  ok('no duplicate managed burp row is added', saved.servers.filter(server => server.name === 'burp').length === 1)
+  ok('manual same-name conflict is reported', result.conflicts.some(item => item.name === 'burp' && item.existingId === 'manual-burp'))
+}
+
+{
+  const stub = mcpSettingsStub({ servers: [{
+    id: 'srv-sec-burp', enabled: false, name: 'burp', transport: 'stdio',
+    command: 'old-command', argsLine: 'old-args', env: { KEEP: '1' }, cwd: 'keep-cwd',
+    url: '', headers: { Authorization: 'Bearer keep' }, toolCallTimeoutMs: 125000,
+    failOnStartupError: true, exposure: 'hybrid', directTools: ['tool-a'],
+  }] })
+  await syncMcpServers(stub.settings, { burpUrl: 'http://127.0.0.1:9876', yakitUrl: '' })
+  const saved = stub.value
+  const managed = saved.servers.find(server => server.id === 'srv-sec-burp')
+  ok('bridge-owned row keeps its fixed id', managed && managed.id === 'srv-sec-burp')
+  ok('bridge-owned row keeps enabled=false', managed && managed.enabled === false)
+  ok('bridge-owned row keeps custom headers', managed && managed.headers && managed.headers.Authorization === 'Bearer keep')
+  ok('bridge-owned row keeps timeout', managed && managed.toolCallTimeoutMs === 125000)
+  ok('bridge-owned row keeps exposure and promoted tools', managed && managed.exposure === 'hybrid' && managed.directTools[0] === 'tool-a')
+  ok('bridge updates only managed command fields', managed && managed.command !== 'old-command' && managed.argsLine.includes('127.0.0.1:9876'))
+}
+
+{
+  const stub = mcpSettingsStub({ servers: [
+    { id: 'srv-sec-burp', enabled: true, name: 'burp', transport: 'stdio', command: 'x', argsLine: '', env: {}, cwd: '', url: '', headers: {}, toolCallTimeoutMs: 60000, failOnStartupError: false },
+    { id: 'manual-yakit', enabled: false, name: 'yakit', transport: 'streamable-http', command: '', argsLine: '', env: {}, cwd: '', url: 'http://manual.example/mcp', headers: { A: '1' }, toolCallTimeoutMs: 125000, failOnStartupError: false },
+  ] })
+  await syncMcpServers(stub.settings, { burpUrl: '', yakitUrl: '' })
+  const saved = stub.value
+  ok('clearing a service removes only the bridge-owned row', !saved.servers.some(server => server.id === 'srv-sec-burp'))
+  const manual = saved.servers.find(server => server.id === 'manual-yakit')
+  ok('clearing a service never removes a manual same-name row', manual && manual.url === 'http://manual.example/mcp' && manual.enabled === false)
+}
+
+{
+  const first = { servers: [] }
+  const second = { servers: [{ id: 'manual-burp', enabled: false, name: 'burp', transport: 'stdio', command: 'manual', argsLine: '', env: {}, cwd: '', url: '', headers: {}, toolCallTimeoutMs: 125000, failOnStartupError: false }] }
+  let injected = false
+  const stub = mcpSettingsStub(first, {
+    beforeMutate(box) {
+      if (injected) return
+      injected = true
+      box.value = second
+      box.revision = 1
+    },
+  })
+  const result = await syncMcpServers(stub.settings, { burpUrl: 'http://127.0.0.1:9876', yakitUrl: '' })
+  ok('a manual row saved between read and write is not overwritten', stub.value.servers.length === 1 && stub.value.servers[0].id === 'manual-burp')
+  ok('the late manual row is reported as a conflict', result.conflicts.some(item => item.name === 'burp'))
 }
 
 // 5. 工具区消息配色 —— msgStyle(ok) 本就支持错误色，渲染处必须读显式标记。
@@ -347,6 +492,7 @@ const ok = (label, cond) => {
 //    「工具名只允许字母/数字/下划线」全部显示成成功绿（#1a7f37），会误导用户。
 {
   const src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  ok('Desktop security config has no legacy password form', !src.includes('PasswordForm') && !src.includes('/auth/change-password') && !src.includes('/login.html'))
   ok('消息渲染读显式成功标记，不再硬编码 true', src.includes('msgStyle(S.msgOk === true)') && !src.includes('style: msgStyle(true) }'))
   ok('成功后仍走成功色：恰好 6 处 msgOk 标记', (src.match(/msgOk/g) || []).length === 6)
 }

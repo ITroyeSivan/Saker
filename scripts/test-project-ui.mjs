@@ -156,7 +156,7 @@ try {
     for (const label of ['暂停', '继续', '停止', '导出结果']) assert(labels.includes(label), '缺少按钮：' + label + '，实际：' + labels.join(','));
   });
 
-  await test('聊天上方项目状态行直接显示进度、当前检查和查看表入口', async () => {
+  await test('旧项目状态组件仍可读取检查表，但不再占用聊天输入区', async () => {
     const status = await results.dispatch(ctx, store, 'chat.settings', { sessionId: 'ui-project' });
     const ui = mountChatStatus('ui-project', status);
     await new Promise(setImmediate);
@@ -184,9 +184,10 @@ try {
     assert(closeModal, '弹窗必须有明确关闭按钮');
     closeModal.props.onClick();
     assert(!nodes(ui.render()).some(node => node.props && node.props.className === 'dsh-project-modal'), '关闭后弹窗必须消失');
-    assert(source.includes("React.createElement(ProjectChatStatus,{sessionId:props.sessionId,status:current})"), '项目状态行必须真正挂到聊天设置上方');
-    assert(source.includes("activeScenario==='cases'&&taskDetailsOpen[0]?React.createElement(ProjectChatStatus"),
-      '项目历史入口必须放在按需任务详情中');
+    assert(!source.includes("React.createElement(ProjectChatStatus,{sessionId:props.sessionId,status:current})"),
+      '新版聊天输入区不得恢复旧项目状态行');
+    assert(!source.includes("activeScenario==='cases'&&taskDetailsOpen[0]?React.createElement(ProjectChatStatus"),
+      '旧项目场景不得重新挂到任务详情');
     assert(source.includes('onClick:startNewRound'), '案例任务结束后必须保留新建测试入口');
     assert(source.includes('taskScopeDisplay(overview.scope,policy.target)'), '设置区不能继续复制完整检查表');
     assert(source.includes('用量口径：会话事件调用'), '调用统计必须解释会话事件与准入记账的差异');
@@ -430,7 +431,7 @@ try {
     const ui = mount('ui-pentest');
     await new Promise(setImmediate);
     const text = textOf(ui.render());
-    assert(text.includes('还没有开始案例测试') || text.includes('案例测试'), text.slice(0, 200));
+    assert(text.includes('还没有开始按清单检查') || text.includes('按清单检查'), text.slice(0, 200));
   });
 
   await test('A20 项目表格在窄窗下可横向滚动且文本换行', () => {
@@ -443,13 +444,15 @@ try {
     assert(source.includes('.dsh-project-detail-body{'), '详情必须使用有高度限制的原文区');
   });
 
-  await test('聊天入口提供案例测试并接入项目来源导入', () => {
-    assert(modeSource.includes('label: "按清单检查"'), '场景选择器必须提供按清单检查');
-    assert(!source.includes("projectMode?'案例测试':'自由测试'"), '聊天工具条不得重复渲染场景选择器');
+  await test('聊天入口不再创建案例或比赛场景，旧记录仍保留原数据入口', () => {
+    assert(!modeSource.includes('label: "案例测试"'), '新会话不得再提供案例测试');
+    assert(!modeSource.includes('label: "比赛模式"'), '新会话不得再提供比赛模式');
+    assert(modeSource.includes('label: "Web 安全测试"'), '新会话应只保留 Web 安全测试入口');
+    assert(!source.includes("projectMode?'按清单检查':'自由会话'"), '聊天工具条不得重复渲染场景选择器');
  assert(source.includes("['research', '正在验证'], ['execution', '执行记录'], ['findings', '发现'], ['materials', '附件']"), '结果页必须有单一内部的问题、执行、发现和附件分类');
     assert(source.includes("api('project.import'"), '项目文档必须走真实导入接口');
     assert(source.includes("scenario:activeScenario"), '资料入口必须知道当前是项目场景');
-    assert(source.includes("projectMode?'开始案例测试':'开始测试'"), '项目开始按钮必须有明确动作');
+    assert(source.includes('if(props.embeddedSettings)return null;'), 'Saker 会话设置已退役，沿用 dsh 原生设置');
   });
 } finally {
   store.close();

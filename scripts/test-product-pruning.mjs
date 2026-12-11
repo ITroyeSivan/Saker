@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, copyFileSync, readdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, copyFileSync, readdirSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join, resolve, sep } from 'node:path'
@@ -48,6 +48,20 @@ assert.doesNotMatch(readFileSync(join(root, 'plugins/dsh-hunter/lib/client.js'),
 for (const file of ['preset/code-audit/opening.md','preset/ctf-solver/opening.md','preset/code-audit/skills/audit-playbook/SKILL.md','preset/ctf-solver/skills/ctf-playbook/SKILL.md','plugins/dsh-route-boost/lib/index.js']) {
   assert.doesNotMatch(readFileSync(join(root, file), 'utf8'), /campaign_idea_|campaign-memory|redteam_coverage_|redteam_atlas_target/)
 }
+const retiredHarness = /subagent_(?:codex|claude_code)|provider:\s*(?:codex|claude-code)/
+const agentContexts = []
+for (const preset of readdirSync(join(root, 'preset'), { withFileTypes: true })) {
+  if (!preset.isDirectory()) continue
+  for (const name of ['agent.cordis.yml', 'agent.patch.yml', 'opening.md']) {
+    const file = join(root, 'preset', preset.name, name)
+    if (existsSync(file)) agentContexts.push(file)
+  }
+}
+agentContexts.push(join(root, 'shared/refs/finding-fields.md'))
+for (const file of agentContexts) {
+  assert.doesNotMatch(readFileSync(file, 'utf8'), retiredHarness, `${file} must not expose retired external subagent providers`)
+}
+console.log('ok   preset openings and agent compositions expose only DSH native subagents')
 // v6 第 13 节：公开文案里不得再宣传已退出的「方法编排」页与「测试模块」选择器
 // （产品里只剩模型可读的方法库；设置页与聊天工具栏都没有这两个入口）。
 for (const file of ['README.md', 'docs/getting-started.md', 'docs/features.md', 'plugins/dsh-method-stack/README.md']) {
@@ -68,10 +82,13 @@ for (const file of ['README.md', 'docs/getting-started.md']) {
 }
 const gettingStarted = readFileSync(join(root, 'docs/getting-started.md'), 'utf8')
 const features = readFileSync(join(root, 'docs/features.md'), 'utf8')
-assert.match(gettingStarted, /方法与状态 \/ 提示词 \/ 附件（比赛为题目）\/ 更多/, 'getting-started 必须描述当前单条操作栏入口')
-assert.match(gettingStarted, /更多 → 设置 → 节奏/, 'getting-started 必须指向实际的设置路径')
-assert.match(features, /\| 方法与状态 \|/, 'features 必须描述实际的方法与状态入口')
-assert.match(features, /\| 更多 \|/, 'features 必须说明协作和设置位于更多菜单')
+assert.match(gettingStarted, /工作方式 \/ 状态 \/ 提示词模板/, 'getting-started 必须描述当前单条操作栏入口')
+assert.match(gettingStarted, /附件直接使用输入框左下角的添加按钮/, '附件入口必须回到宿主原生添加按钮')
+assert.doesNotMatch(gettingStarted, /更多 → 设置|Saker 会话设置/, 'getting-started 不得恢复已删除的会话设置或更多菜单路径')
+assert.match(features, /\| \*\*Web 安全测试\*\* \|/, 'features 必须描述 Web 安全测试入口')
+assert.match(features, /\| \*\*通用对话\*\* \|/, 'features 必须描述通用对话入口')
+assert.match(features, /使用 dsh 原生设置/, 'features 必须说明会话默认值来自 dsh 原生设置')
+assert.doesNotMatch(features, /Saker 会话设置/, 'features 不得重新宣传第二套会话设置')
 assert.doesNotMatch(gettingStarted, /提示词模板 \/ 添加测试资料 \/ 测试设置/, '不得恢复旧工具栏名称')
 console.log('ok   published version and entry names match the shipped product')
 const docFixture = mkdtempSync(join(resolve(root, '../_ref/tmp'), 'product-doc-check-'))

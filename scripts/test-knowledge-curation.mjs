@@ -14,7 +14,8 @@ import {
   updateKnowledgeCuration,
 } from '../plugins/dsh-redteam-results/lib/knowledge-curation.js';
 import { registerModelAdmission } from '../plugins/dsh-redteam-results/lib/model-budget.js';
-import { listKnowledgeEntries } from '../plugins/dsh-redteam-results/lib/knowledge-index.js';
+import { knowledgeIndexStatus, listKnowledgeEntries, readKnowledgeSource } from '../plugins/dsh-redteam-results/lib/knowledge-index.js';
+import { importKnowledgeBuffer, readKnowledge } from '../plugins/dsh-redteam-results/lib/competition-knowledge.js';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'saker-curation-'));
 process.env.DSH_HOME = home;
@@ -27,6 +28,46 @@ const valid = JSON.stringify({
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let checks = 0;
 function ok(label) { checks += 1; console.log('ok ' + label); }
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function zip(entries) {
+  const locals = [], centrals = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const nameBuffer = Buffer.from(name);
+    const data = Buffer.from(content);
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8); local.writeUInt16LE(0, 10); local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuffer.length, 26); local.writeUInt16LE(0, 28);
+    locals.push(local, nameBuffer, data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8); central.writeUInt16LE(0, 10); central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14); central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24); central.writeUInt16LE(nameBuffer.length, 28);
+    central.writeUInt16LE(0, 30); central.writeUInt16LE(0, 32); central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36); central.writeUInt32LE(0, 38); central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuffer);
+    offset += local.length + nameBuffer.length + data.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
 
 {
   const store = openStore(':memory:');
@@ -303,6 +344,46 @@ function ok(label) { checks += 1; console.log('ok ' + label); }
   }
   ok('A31/G0 curation wire adapter permits one fetch, removes all tools and rejects hidden provider retries');
   store.close();
+}
+
+{
+  const store = openStore(':memory:');
+  const emptyDocx = zip([['word/document.xml', `<?xml version="1.0"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body><w:p><w:r><w:t xml:space="preserve">   </w:t></w:r></w:p><w:sectPr/></w:body>
+</w:document>`]]);
+  const source = await importKnowledgeBuffer(store, 'empty-docx-session', {
+    buffer: emptyDocx, path: 'empty.docx', title: 'empty.docx', projectKey: 'empty-docx-project',
+  });
+  assert.equal(source.parseState, 'empty');
+  assert.equal(source.sectionCount, 0);
+  assert.equal(source.indexState, 'empty');
+  assert.match(source.parseError, /没有可提取的正文/);
+  const listed = listKnowledgeEntries('empty-docx-project').rows;
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].status, 'empty');
+  assert.equal(knowledgeIndexStatus('empty-docx-project').documents, 1);
+  const indexedRead = readKnowledgeSource('empty-docx-project', source.sourceId);
+  assert.equal(indexedRead.text, '');
+  assert.equal(indexedRead.complete, true);
+  const read = readKnowledge(store, 'empty-docx-session', {
+    sourceId: source.sourceId, revision: source.revision,
+  });
+  assert.equal(read.text, '');
+  assert.equal(read.complete, true);
+  ok('V12 valid empty DOCX is retained as an empty readable source, never replayed as ZIP bytes');
+  store.close();
+}
+
+{
+  const client = fs.readFileSync(path.join(import.meta.dirname, '..', 'src', 'client', 'index.js'), 'utf8');
+  assert.match(client, /function openOrBegin\(\)\{[\s\S]*if\(curation\[0\]&&curation\[0\]\.state!=='discarded'\)\{ open\[1\]\(true\); return Promise\.resolve\(\); \}/,
+    'clicking the trigger with an existing draft must only reopen it');
+  assert.match(client, /onClick:openOrBegin/, 'the curation trigger must use model-free reopen first');
+  assert.match(client, /state==='discarded'\?'重新整理'/, 'a discarded draft must offer a fresh curation instead of a dead end');
+  assert.ok(client.includes("onClick:function(){return begin(false);}},'重新生成'"),
+    'explicit retry must be a separate action');
+  ok('V12/G09 Desktop trigger reopens an existing draft without a model call; retry is explicit');
 }
 
 console.log(`\n${checks} curation checks passed`);

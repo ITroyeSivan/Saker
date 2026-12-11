@@ -28,28 +28,33 @@ function parseTransportInput(text: string): 'stdio' | 'streamable-http' | undefi
   return undefined
 }
 
-const stateLabel: Record<ServerLive['state'], 'stateConnected' | 'stateMounting' | 'stateUnreachable' | 'stateError' | 'stateDisabled'> = {
+type ServerCardState = ServerLive['state'] | 'draft'
+
+const stateLabel: Record<ServerCardState, 'stateConnected' | 'stateMounting' | 'stateUnreachable' | 'stateError' | 'stateDisabled' | 'stateDraft'> = {
   connected: 'stateConnected',
   mounting: 'stateMounting',
   unreachable: 'stateUnreachable',
   error: 'stateError',
   disabled: 'stateDisabled',
+  draft: 'stateDraft',
 }
 
-const stateClass: Record<ServerLive['state'], string> = {
+const stateClass: Record<ServerCardState, string> = {
   connected: 'dsh-mcs-dot--ok',
   mounting: 'dsh-mcs-dot--busy',
   unreachable: '',
   error: 'dsh-mcs-dot--err',
   disabled: '',
+  draft: '',
 }
 
-const stateTextClass: Record<ServerLive['state'], string> = {
+const stateTextClass: Record<ServerCardState, string> = {
   connected: 'dsh-mcs-state--ok',
   mounting: 'dsh-mcs-state--busy',
   unreachable: 'dsh-mcs-state--off',
   error: 'dsh-mcs-state--err',
   disabled: 'dsh-mcs-state--off',
+  draft: 'dsh-mcs-state--off',
 }
 
 function ToolPopover(props: { live: ServerLive; t: Translate; pos: { top: number; left: number; width: number; maxHeight: number }; onClose(): void }): ReactElement {
@@ -99,6 +104,7 @@ function ToolPopover(props: { live: ServerLive; t: Translate; pos: { top: number
 export function ServerCard(props: {
   server: ServerDraft
   live: ServerLive | undefined
+  draft?: boolean
   open: boolean
   onToggle(): void
   t: Translate
@@ -188,7 +194,7 @@ export function ServerCard(props: {
     }
   }, [toolsOpen, reposition])
   const transportInvalid = parseTransportInput(transportText) === undefined && transportText.trim() !== ''
-  const state = live === undefined ? (server.enabled ? 'mounting' : 'disabled') : live.state
+  const state: ServerCardState = props.draft === true ? 'draft' : live === undefined ? (server.enabled ? 'mounting' : 'disabled') : live.state
   const summary = server.transport === 'stdio'
     ? `${server.command}${server.argsLine.trim() === '' ? '' : ` ${server.argsLine.trim()}`}`
     : server.url
@@ -213,50 +219,58 @@ export function ServerCard(props: {
         }}
       >
         <span className={`dsh-mcs-dot ${stateClass[state]}`} />
-        <span className="dsh-mcs-name">{server.name === '' ? t('unnamedServer') : server.name}</span>
-        <span className={server.transport === 'stdio' ? 'dsh-mcs-chip' : 'dsh-mcs-chip dsh-mcs-chip--http'}>
-          {server.transport === 'stdio' ? 'stdio' : 'http'}
+        <span className="dsh-mcs-identity">
+          <span className="dsh-mcs-name">{server.name === '' ? t('unnamedServer') : server.name}</span>
+          <span className="dsh-mcs-badges">
+            <span className={server.transport === 'stdio' ? 'dsh-mcs-chip' : 'dsh-mcs-chip dsh-mcs-chip--http'}>
+              {server.transport === 'stdio' ? 'stdio' : 'http'}
+            </span>
+            {live?.exposure === 'proxy' && (
+              <span className="dsh-mcs-chip" title={t('exposureProxyBadgeHint')}>proxy</span>
+            )}
+          </span>
         </span>
-        {live?.exposure === 'proxy' && (
-          <span className="dsh-mcs-chip" title={t('exposureProxyBadgeHint')}>proxy</span>
-        )}
         {/* 命令行会被省略号截断；给 title 兜底，悬停能看到完整命令（与安全配置里的路径写法一致）。 */}
         <span className="dsh-mcs-cmd" title={summary}><code>{summary}</code></span>
-        <span className={`dsh-mcs-state ${stateTextClass[state]}`}>{t(stateLabel[state])}</span>
-        {state === 'connected' && (
+        <span className="dsh-mcs-signal">
+          <span className={`dsh-mcs-state ${stateTextClass[state]}`}>{t(stateLabel[state])}</span>
+          {state === 'connected' && (
+            <button
+              ref={node => {
+                badgeRef.current = node
+              }}
+              type="button"
+              className="dsh-mcs-toolscount dsh-mcs-toolscount--btn"
+              title={t('toolsPreviewHint')}
+              onClick={event => {
+                event.stopPropagation()
+                setToolsOpen(open => !open)
+              }}
+            >
+              {toolCount} {t('toolsUnit')}
+            </button>
+          )}
+        </span>
+        <span className="dsh-mcs-actions">
+          <ToggleSwitch checked={server.enabled} label={t('serverEnabled')} onChange={enabled => set({ enabled })} />
           <button
-            ref={node => {
-              badgeRef.current = node
-            }}
             type="button"
-            className="dsh-mcs-toolscount dsh-mcs-toolscount--btn"
-            title={t('toolsPreviewHint')}
+            className={confirmRemove ? 'dsh-mcs-iconbtn dsh-mcs-iconbtn--danger' : 'dsh-mcs-iconbtn'}
+            title={confirmRemove ? t('confirmRemoveServer') : t('removeServer')}
+            aria-label={confirmRemove ? t('confirmRemoveServer') : t('removeServer')}
             onClick={event => {
               event.stopPropagation()
-              setToolsOpen(open => !open)
+              if (!confirmRemove) {
+                setConfirmRemove(true)
+                window.setTimeout(() => setConfirmRemove(false), 3000)
+                return
+              }
+              setConfirmRemove(false)
+              props.onRemove()
             }}
-          >
-            {toolCount} {t('toolsUnit')}
-          </button>
-        )}
-        <ToggleSwitch checked={server.enabled} label={t('serverEnabled')} onChange={enabled => set({ enabled })} />
-        <button
-          type="button"
-          className={confirmRemove ? 'dsh-mcs-iconbtn dsh-mcs-iconbtn--danger' : 'dsh-mcs-iconbtn'}
-          title={confirmRemove ? t('confirmRemoveServer') : t('removeServer')}
-          aria-label={confirmRemove ? t('confirmRemoveServer') : t('removeServer')}
-          onClick={event => {
-            event.stopPropagation()
-            if (!confirmRemove) {
-              setConfirmRemove(true)
-              window.setTimeout(() => setConfirmRemove(false), 3000)
-              return
-            }
-            setConfirmRemove(false)
-            props.onRemove()
-          }}
-        >×</button>
-        <button type="button" className="dsh-mcs-chevron" aria-hidden tabIndex={-1}>▶</button>
+          >×</button>
+          <button type="button" className="dsh-mcs-chevron" aria-hidden tabIndex={-1}>▶</button>
+        </span>
       </div>
       {state === 'error' && live?.error !== undefined && (
         <div className="dsh-mcs-carderr">{live.error}</div>

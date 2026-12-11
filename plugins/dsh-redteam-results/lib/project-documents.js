@@ -23,7 +23,7 @@ const decodeXml = value => String(value).replace(/&(amp|lt|gt|quot|apos|#\d+|#x[
 const stripTags = value => decodeXml(String(value).replace(/<[^>]*>/g, ''));
 
 /** 读取 ZIP/OOXML 中央目录；首版不支持 ZIP64。 */
-function readZipEntries(buffer) {
+export function readZipEntries(buffer) {
   if (buffer.length > DOCUMENT_LIMITS.maxInputBytes) throw new Error('文档超过 20MiB 输入上限');
   const deadline = Date.now() + DOCUMENT_LIMITS.parseDeadlineMs;
   let eocd = -1;

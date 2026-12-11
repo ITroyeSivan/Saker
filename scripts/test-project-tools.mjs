@@ -904,7 +904,7 @@ try {
       assert(message.id.startsWith('saker-project-continue-'));
       assert.equal(message.role, 'user');
       assert.equal(message.source.kind, 'user');
-      assert.match(message.content[0].text, /继续案例测试/);
+      assert.match(message.content[0].text, /继续按清单检查/);
       assert.deepEqual(JSON.parse(JSON.stringify(message)), message);
     }
     assert.equal(readProjectRun(store, sid, run.runId).state, 'paused');
@@ -1266,7 +1266,7 @@ try {
     const tool = tools.get('project_check');
     const result = await tool.execute({ action: 'next' }, exec('pt-pentest'));
     assert.equal(result.ok, false);
-    assert.match(String(result.error), /案例测试/);
+    assert.match(String(result.error), /按清单检查/);
   });
 
   await test('project_evidence records actual file and command evidence for case results', async () => {

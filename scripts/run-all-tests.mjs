@@ -3,7 +3,7 @@
 // 为什么要自己统计：各插件的汇总行格式不统一（有的 `all N tests passed`，
 // 有的只打最后一段），且 dsh-webshell-mgr 的 ok 行**带前导空格**，
 // 用 `grep -c '^ok '` 会少算前置空格和 Node test 的 ✔ 行。这里统一归并统计。
-import { readdirSync, existsSync, statSync, rmSync } from 'node:fs'
+import { readdirSync, existsSync, readFileSync, statSync, rmSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync as nodeSpawnSync } from 'node:child_process'
@@ -338,6 +338,7 @@ if (existsSync(modePromptRunner)) {
 
 for (const [suiteName, runner] of [
   ['desktop-install-boundary', join(root, 'scripts', 'test-desktop-install-boundary.mjs')],
+  ['desktop-rc5-install', join(root, 'scripts', 'test-desktop-rc5-install.mjs')],
   ['test-home-isolation', join(root, 'scripts', 'test-test-home-isolation.mjs')],
   ['checked-delivery', join(root, 'scripts', 'test-checked-delivery.mjs')],
   ['delivery-bundle', join(root, 'scripts', 'test-delivery-bundle.mjs')],
@@ -345,6 +346,7 @@ for (const [suiteName, runner] of [
   ['finding-evidence-reviews', join(root, 'scripts', 'test-finding-evidence-reviews.mjs')],
   ['review-summary', join(root, 'scripts', 'test-review-summary.mjs')],
   ['usage-round', join(root, 'scripts', 'test-usage-round.mjs')],
+  ['analysis-methods', join(root, 'scripts', 'test-analysis-methods.mjs')],
   ['workbench-review-ui', join(root, 'scripts', 'test-workbench-review-ui.mjs')],
   ['release-audit-ab', join(root, 'scripts', 'test-release-audit-ab.mjs')],
   ['release-integrity', join(root, 'scripts', 'test-release-integrity.mjs')],
@@ -372,6 +374,8 @@ for (const [suiteName, runner] of [
   ['effect-qualification-reverse', join(root, 'scripts', 'revcheck-effect-qualification.mjs')],
   ['effect-home-isolation', join(root, 'scripts', 'test-effect-home-isolation.mjs')],
   ['effect-home-isolation-reverse', join(root, 'scripts', 'revcheck-effect-home-isolation.mjs')],
+  ['desktop-shortcut', join(root, 'scripts', 'test-desktop-shortcut.mjs')],
+  ['desktop-shortcut-reverse', join(root, 'scripts', 'revcheck-desktop-shortcut.mjs')],
   ['desktop-shortcut-policy', join(root, 'scripts', 'test-desktop-shortcut-policy.mjs')],
   ['desktop-shortcut-policy-reverse', join(root, 'scripts', 'revcheck-desktop-shortcut-policy.mjs')],
   ['effect-benchmark-driver', join(root, 'scripts', 'test-effect-benchmark-driver.mjs')],
@@ -385,6 +389,7 @@ for (const [suiteName, runner] of [
   ['effect-matrix-summary', join(root, 'scripts', 'test-effect-matrix-summary.mjs')],
   ['effect-matrix-summary-reverse', join(root, 'scripts', 'revcheck-effect-matrix-summary.mjs')],
   ['store-migration', join(root, 'scripts', 'test-store-migration.mjs')],
+  ['round-attribution-migration', join(root, 'scripts', 'test-round-attribution-migration.mjs')],
   ['store-migration-reverse', join(root, 'scripts', 'revcheck-store-migration.mjs')],
   ['store-down-migration', join(root, 'scripts', 'test-store-down-migration.mjs')],
   ['store-down-migration-reverse', join(root, 'scripts', 'revcheck-store-down-migration.mjs')],
@@ -502,6 +507,7 @@ for (const [suiteName, runner] of [
   ['workflow-editor', join(root, 'scripts', 'test-workflow-editor.mjs')],
   ['request-import', join(root, 'scripts', 'test-request-import.mjs')],
   ['knowledge-curation', join(root, 'scripts', 'test-knowledge-curation.mjs')],
+  ['knowledge-packages', join(root, 'scripts', 'test-knowledge-packages.mjs')],
   ['review-072-regressions', join(root, 'scripts', 'test-review-072-regressions.mjs')],
   ['knowledge-switch', join(root, 'scripts', 'test-knowledge-switch.mjs')],
   ['materials-view', join(root, 'scripts', 'test-materials-view.mjs')],
@@ -529,6 +535,8 @@ for (const [suiteName, runner] of [
   ['workbench', join(root, 'scripts', 'test-workbench.mjs')],
   ['workbench-cross-process', join(root, 'scripts', 'test-workbench-cross-process.mjs')],
   ['workbench-scope', join(root, 'scripts', 'test-workbench-scope.mjs')],
+  ['workspace-admin', join(root, 'scripts', 'test-workspace-admin.mjs')],
+  ['v03-adoption', join(root, 'scripts', 'test-v03-adoption.mjs')],
   ['command-recovery', join(root, 'scripts', 'test-command-recovery.mjs')],
   ['workbench-list-filters', join(root, 'scripts', 'test-workbench-list-filters.mjs')],
   ['native-stop', join(root, 'scripts', 'test-native-stop.mjs')],
@@ -548,15 +556,16 @@ for (const [suiteName, runner] of [
   const lines = `${r.stdout || ''}${r.stderr || ''}`.split('\n')
   const nOk = lines.filter(line => /^\s*ok\s/.test(line)).length
   const nFail = lines.filter(line => /^\s*FAIL\s/.test(line)).length
-  ok += nOk; fail += nFail
-  suites.push({ name: suiteName, nOk, nFail, nSkip: 0, status: r.status })
+  const nSkip = lines.filter(line => /^\s*skip\s/.test(line)).length
+  ok += nOk; fail += nFail; skip += nSkip
+  suites.push({ name: suiteName, nOk, nFail, nSkip, status: r.status })
   if (r.status !== 0 || nFail) {
     failures.push({ name: suiteName, nFail, status: r.status })
     console.log(lines.filter(line => /^\s*FAIL\s/.test(line)).join('\n') || lines.slice(-12).join('\n'))
     // A process failure without a counted assertion is still a failed suite.
     if (r.status !== 0 && !nFail) fail++
   }
-  console.log(`${r.status === 0 ? 'PASS' : 'FAIL'} ${suiteName.padEnd(26)} ok=${nOk} fail=${nFail} skip=0`)
+  console.log(`${r.status === 0 ? 'PASS' : 'FAIL'} ${suiteName.padEnd(26)} ok=${nOk} fail=${nFail} skip=${nSkip}`)
 }
 
 const REQUIRED_SUITES = [
@@ -567,6 +576,7 @@ const REQUIRED_SUITES = [
   'egress-policy', 'egress-consistency', 'memory-effect', 'repo-hygiene',
   'pentest-mode-prompts',
   'desktop-install-boundary',
+  'desktop-rc5-install',
   'test-home-isolation',
   'checked-delivery',
   'delivery-bundle',
@@ -611,6 +621,8 @@ const REQUIRED_SUITES = [
   'effect-qualification-reverse',
   'effect-home-isolation',
   'effect-home-isolation-reverse',
+  'desktop-shortcut',
+  'desktop-shortcut-reverse',
   'desktop-shortcut-policy',
   'desktop-shortcut-policy-reverse',
   'effect-benchmark-driver',
@@ -878,7 +890,23 @@ try {
   }
 } catch { /* 不存在或被占用时忽略 */ }
 
-console.log(`\n总计 ${suites.length} 套 · ${ok} ok / ${fail} fail / ${skip} skip`)
+try {
+  const retired = JSON.parse(readFileSync(join(root, 'scripts', 'retired', 'REGISTRY.json'), 'utf8')).tests || []
+  for (const item of retired) {
+    console.log(`RETIRED ${String(item.suite).padEnd(26)} replacement=${item.replacement || 'none'} · ${item.reason}`)
+  }
+} catch (error) {
+  console.log('RETIRED registry unavailable: ' + String(error && error.message || error))
+}
+console.log(`\n总计 ${suites.length} 套 · ${ok} ok / ${fail} fail / ${skip} skip · ${retiredCount()} retired`)
 if (flakySuites.length) console.log('首轮失败、隔离复跑通过（FLAKY，环境抖动）：' + flakySuites.join(', '))
 if (failures.length) console.log('失败套件：' + failures.map((f) => f.name).join(', '))
 process.exit(fail || failures.length ? 1 : 0)
+
+function retiredCount() {
+  try {
+    return (JSON.parse(readFileSync(join(root, 'scripts', 'retired', 'REGISTRY.json'), 'utf8')).tests || []).length
+  } catch {
+    return 0
+  }
+}

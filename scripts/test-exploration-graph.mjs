@@ -4,7 +4,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
-import { startTaskPolicy } from '../plugins/dsh-redteam-results/lib/task-policy.js'
+import { startTaskPolicy, updateTaskProgress, archiveTaskRound } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js'
 import { createWorkItem, beginAttempt } from '../plugins/dsh-redteam-results/lib/role-orchestration.js'
 import { workbenchQuery } from '../plugins/dsh-redteam-results/lib/workbench.js'
@@ -62,6 +62,21 @@ await test('探索图包含真实 workflow run 与步骤状态', async () => {
     assert.ok(graph.nodes.some(node => node.kind === 'step'), 'step node')
     assert.ok(graph.edges.some(edge => edge.kind === 'runs'))
     assert.ok(graph.edges.some(edge => edge.kind === 'contains' && edge.from.startsWith('workflow:')))
+  } finally { store.db.close() }
+})
+
+await test('历史轮探索图的根节点标记为已归档，不沿用当前运行状态', () => {
+  const store = openStore(':memory:')
+  try {
+    const rootId = 'exploration-archived-root'
+    startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://example.com', budget: { workers: 0 } }, 1_000)
+    updateTaskProgress(store, rootId, { cancelled: true })
+    archiveTaskRound(store, rootId, 'desktop-user', 2_000)
+    const graph = workbenchQuery({}, store, {
+      kind: 'exploration.graph', context: { rootId, roundId: rootId + ':1000' },
+    }).data[0]
+    const root = graph.nodes.find(node => node.kind === 'root')
+    assert.equal(root.state, 'archived')
   } finally { store.db.close() }
 })
 
@@ -164,6 +179,10 @@ await test('大图 fit 按容器计算，全图搜索可定位第 301 个未展�
   search.props.onChange({ target: { value: 'unique-tail-node' } })
   tree = hooks.render(() => context.SakerGraph({ graph }))
   assert.match(text(tree), /命中 1/)
+  assert.equal(walk(tree, node => node.type === 'g' && node.props.role === 'button').length, 300)
+  const locate = walk(tree, node => node.type === 'button' && text(node) === '定位首个命中')[0]
+  locate.props.onClick()
+  tree = hooks.render(() => context.SakerGraph({ graph }))
   assert.match(text(tree), /unique-tail-node/)
   assert.doesNotMatch(text(tree), /命中 0/)
   assert.equal(walk(tree, node => node.type === 'g' && node.props.role === 'button').length, 301)

@@ -252,7 +252,7 @@ export function buildProjectDeliveryFiles(store, sessionId, runId) {
     ].join('\n') + '\n');
   }
   const report = [
-    '# 案例测试结果', '',
+    '# 按清单检查结果', '',
     '- 运行：' + run.runId,
     '- 状态：' + (RUN_LABELS[run.state] || '状态未知'),
     '- 检查项：' + counts.total + '；已检查 ' + counts.checked + '；发现问题 ' + counts.issue + '；需进一步确认 ' + counts.needsCheck + '；缺少条件 ' + counts.blocked + '；部分完成 ' + counts.partial + '；正在检查 ' + counts.inProgress + '；已暂停 ' + counts.paused + '；已中断 ' + counts.interrupted + '；未开始 ' + counts.notStarted,

@@ -43,6 +43,7 @@ const shippedScriptLib = [
   'scripts/lib/product-plugins.mjs',
   'scripts/lib/desktop-artifacts.mjs',
   'scripts/lib/desktop-backup.mjs',
+  'scripts/lib/desktop-rollback.mjs',
   'scripts/lib/desktop-shortcut.mjs',
   'scripts/lib/desktop-shortcut-policy.mjs',
   'scripts/lib/desktop-process.mjs',
@@ -71,9 +72,9 @@ writeFileSync(join(payload, 'build-info.json'), JSON.stringify({
   manifestSha256,
 }, null, 2) + '\n')
 const zip = payload + '.zip'
-const quote = x => "'" + x.replaceAll("'", "''") + "'"
-const script = `$ErrorActionPreference='Stop'; Get-ChildItem -LiteralPath ${quote(payload)} | Compress-Archive -DestinationPath ${quote(zip)} -Force`
-const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true, env: process.env })
+const result = spawnSync('tar', ['-a', '-c', '-f', zip, '-C', output, payload.split(/[\\/]/).at(-1)], {
+  encoding: 'utf8', windowsHide: true, env: process.env,
+})
 if (result.error || result.status !== 0) throw result.error || new Error('Desktop release ZIP creation failed: ' + result.stderr)
 const zipSha256 = createHash('sha256').update(readFileSync(zip)).digest('hex')
 const rootArtifact = manifest[0]

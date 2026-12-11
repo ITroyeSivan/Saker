@@ -6,6 +6,7 @@ import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
 import { startTaskPolicy, readTaskPolicy } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import { workbenchQuery } from '../plugins/dsh-redteam-results/lib/workbench.js'
 import { modelBudgetOverview } from '../plugins/dsh-redteam-results/lib/model-budget.js'
+import { captureTaskCost, taskCostOverview } from '../plugins/dsh-redteam-results/lib/task-cost.js'
 
 let failed = 0
 async function test(name, fn) {
@@ -171,6 +172,33 @@ try {
     assert.equal(missing.unavailable, true)
     assert.equal(missing.usage.knownTokens, null)
     assert.equal(missing.reason.length > 0, true)
+  })
+
+  await test('辅助搜索事件按会话 seq 去重，只保存来源和上界，不持久化端点或查询正文', () => {
+    startTaskPolicy(store, 'search-root', { mode: 'regular', target: 'https://fixture.test', budget: { toolCalls: 2, modelCalls: 4 } })
+    const at = Date.now() + 1
+    const event = {
+      seq: 1, time: at, type: 'web/deepseek-search-llm-request',
+      data: { endpoint: 'https://search.example/messages', apiVersion: '2023-06-01',
+        body: { model: 'search-model', max_tokens: 4096, messages: [{ role: 'user', content: [{ type: 'text', text: 'private query' }] }] } },
+    }
+    captureTaskCost(store, { id: 'search-root' }, event)
+    captureTaskCost(store, { id: 'search-root' }, { ...event, data: { ...event.data, body: { ...event.data.body, messages: [] } } })
+    const rows = store.db.prepare("SELECT seq,record FROM task_cost_events WHERE session_id='search-root' AND kind='web/deepseek-search-llm-request'").all()
+    assert.equal(rows.length, 1)
+    assert.doesNotMatch(rows[0].record, /search\.example|private query|2023-06-01/)
+    assert.match(rows[0].record, /search-model/)
+    const data = workbenchQuery({}, store, { kind: 'usage.round', context: { rootId: 'search-root' }, page: { limit: 20 } }).data
+    assert.equal(data.searchAuxiliary.events, 1)
+    assert.equal(data.usage.unknownUsageCount, 1)
+    assert.equal(data.usage.knownTokens, null)
+    assert.equal(data.rows.find(row => row.purpose === '辅助搜索')?.usageUnknown, true)
+    const cost = taskCostOverview({}, store, 'search-root')
+    assert.equal(cost.searchAuxiliary.events, 1)
+    assert.equal(cost.searchAuxiliary.knownTokens, null)
+    assert.equal(cost.unknownUsageCalls, 1)
+    assert.equal(cost.auxiliaryCalls, 1)
+    assert.equal(modelBudgetOverview(store, 'search-root').chargedCalls, 0, '搜索事件不能伪装成已结算的主模型调用')
   })
 } finally {
   store.close()
