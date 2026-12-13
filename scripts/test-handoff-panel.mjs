@@ -42,6 +42,16 @@ await test('handoff loading, failure, stale, truncation and owner-unknown states
   } }, task })
   assert(truncated.includes('预览只展示前 120,000 字符'))
   assert(truncated.includes('未记录负责人'))
+  const blocked = render({ state: { data: {
+    files: ['delivery/findings.md'], preview: '阻断任务摘要', checkedCount: 2, ordinaryReports: 0,
+    gaps: [{ endpoint: 'https://blocked.invalid/api', missing: ['请求原件'] }],
+  } }, task: { root: { title: 'blocked task', businessState: 'blocked' }, overview: { gaps: [{ endpoint: 'https://blocked.invalid/api', missing: ['请求原件'] }] }, roles: { instances: [] } } })
+  assert(blocked.includes('https://blocked.invalid/api'))
+  assert(blocked.includes('请求原件'))
+  const ended = render({ state: { data: { files: [], preview: '', checkedCount: 0, ordinaryReports: 0, gaps: [] } },
+    task: { root: { title: 'finished task', businessState: 'completed' }, overview: { gaps: [] }, roles: { instances: [] } } })
+  assert(ended.includes('预览完成'))
+  assert(!ended.includes('继续运行'))
 })
 
 console.log(failed ? failed + ' handoff panel checks failed' : 'handoff panel checks passed')

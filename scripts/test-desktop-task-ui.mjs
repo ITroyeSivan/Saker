@@ -2138,6 +2138,20 @@ try {
       && node.props?.['aria-label'] === '下一条消息工作方式');
     assert(JSON.stringify(current.children || []).includes('Web 安全测试'),
       'the later valid selection must win; an older late response must not overwrite it');
+
+    await current.props.onClick();
+    const chatAgain = option('只使用 dsh 原生能力');
+    assert(chatAgain, 'work mode menu must reopen for the failure path');
+    chatAgain.props.onClick();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(pending.length, 3, 'failed selection must reach the command handler');
+    pending[2].resolve({ ok: false, error: '保存失败' });
+    await new Promise(setImmediate);
+    ui.render();
+    const afterFailure = ui.find(node => node.type === 'button'
+      && node.props?.['aria-label'] === '下一条消息工作方式');
+    assert(JSON.stringify(afterFailure.children || []).includes('Web 安全测试'),
+      'a failed save must restore the last confirmed mode instead of leaving the rejected choice visible');
   });
 } finally {
   for (const dispose of disposers.reverse()) await dispose();

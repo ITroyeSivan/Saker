@@ -214,7 +214,7 @@ try {
     assert.equal(summary.incompleteRecords, 2)
   })
 
-  await test('C24 material version change keeps old review history and requires a new current review', () => {
+  await test('C24 material version change keeps old review history and requires a new current review', async () => {
     const store = openStore(':memory:')
     try {
       const sid = 'review-version'
@@ -232,10 +232,18 @@ try {
         expectedHeadSeq: 0,
       })
       const v2 = importPastedMaterial(store, sid, { text: 'version two', name: 'v2.txt' }, { home })
+      const roundId = sid + ':9000'
+      const preview = () => dispatch({}, store, 'delivery.bundle', { sessionId: sid, roundId, preview: true })
+      const beforeVersion = await preview()
       updateFinding(store, sid, 'pentest', finding.id, { evidenceRefs: [{ kind: 'file', id: v2.id }] })
       const stale = readFindingEvidenceReviews(store, sid, getFinding(store, sid, finding.id))
       assert.equal(stale.headState, 'stale')
       assert.equal(stale.reviewTotal, 1)
+      const afterVersion = await preview()
+      assert.notEqual(afterVersion.snapshot, beforeVersion.snapshot)
+      await assert.rejects(dispatch({}, store, 'delivery.bundle', {
+        sessionId: sid, roundId, expectedSnapshot: beforeVersion.snapshot,
+      }), /内容已变化/)
       const current = getFinding(store, sid, finding.id)
       const currentReview = readFindingEvidenceReviews(store, sid, current)
       saveFindingEvidenceReview(store, sid, {
@@ -250,6 +258,11 @@ try {
       assert.equal(history.reviewHistory[0].decision, 'supported')
       assert.equal(history.reviewHistory[0].current, true)
       assert.equal(history.reviewHistory[1].current, false)
+      const afterReview = await preview()
+      assert.notEqual(afterReview.snapshot, afterVersion.snapshot)
+      await assert.rejects(dispatch({}, store, 'delivery.bundle', {
+        sessionId: sid, roundId, expectedSnapshot: afterVersion.snapshot,
+      }), /内容已变化/)
     } finally { store.close() }
   })
 
@@ -412,12 +425,15 @@ try {
         Object.assign(DELIVERY_SNAPSHOT_VERSIONS, old)
       }
       const sample = '中😀'.repeat(30000)
-      const cut = truncateUtf8Preview(sample, 120000)
-      assert.equal(cut.truncated, true)
-      assert(cut.bytes <= 120000)
-      assert(!cut.text.includes('\ufffd'))
-      assert.equal(Buffer.byteLength(cut.text, 'utf8'), cut.bytes)
-      assert.equal(truncateUtf8Preview(sample, 120000).text, cut.text)
+      for (const limit of [119999, 120000, 120001]) {
+        const cut = truncateUtf8Preview(sample, limit)
+        assert.equal(cut.truncated, cut.totalBytes > limit)
+        assert(cut.bytes <= limit)
+        assert(!cut.text.includes('\ufffd'))
+        assert.equal(Buffer.byteLength(cut.text, 'utf8'), cut.bytes)
+        assert.equal(truncateUtf8Preview(sample, limit).text, cut.text)
+        assert.equal(cut.limit, limit)
+      }
     } finally { store.close() }
   })
 
