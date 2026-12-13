@@ -110,6 +110,41 @@ await test('scope: disabling a query invalidates its late response', async () =>
   assert.equal(after.data, null, 'a disabled/unmounted query must not surface a late response')
 })
 
+await test('tool scope: task to empty, slow read and failure stay distinct without cached counts', async () => {
+  const hooks = new Hooks()
+  const pending = []
+  const ctx = context({
+    useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect,
+    scopeContextFor: () => Promise.resolve({}),
+    wbErrorText: error => error?.message || String(error),
+    api: (_name, payload) => new Promise((resolve, reject) => pending.push({ payload, resolve, reject })),
+  })
+  for (const name of ['wbStableJson', 'wbQueryKey', 'wbResponseError', 'useWorkbenchQuery']) vm.runInContext(fn(name), ctx)
+  const render = (rootId, enabled = true) => hooks.render(() =>
+    ctx.useWorkbenchQuery('capabilities.list', rootId ? { rootId } : {}, 0, enabled))
+
+  render('TASK-A')
+  await flush()
+  pending[0].resolve({ data: { items: Array.from({ length: 39 }, (_, i) => ({ id: 'tool-' + i })) } })
+  await flush()
+  assert.equal(render('TASK-A').data.items.length, 39)
+
+  const empty = render('', false)
+  assert.equal(empty.data, null, 'an empty scope must not keep the previous task tool count')
+  assert.equal(empty.loading, false)
+
+  const slow = render('TASK-B')
+  assert.equal(slow.data, null, 'a new slow scope must not inherit the previous tool count')
+  assert.equal(slow.loading, true)
+  await flush()
+  pending[1].reject(new Error('slow read failed'))
+  await flush()
+  const failed = render('TASK-B')
+  assert.equal(failed.data, null, 'a failed read must not turn into a cached zero or a stale count')
+  assert.equal(failed.loading, false)
+  assert.match(String(failed.error || ''), /slow read failed/)
+})
+
 await test('module page: root change reloads and drops the previous task draft', async () => {
   const hooks = new Hooks()
   const calls = []
