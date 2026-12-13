@@ -211,6 +211,37 @@ await test('findings: local F001 from two roots get distinct React keys', () => 
   assert.notEqual(keys[0], keys[1])
 })
 
+await test('findings: 43-row page rows open a detail identity and the return control closes it', () => {
+  const ctx = context({
+    wbTime: x => x, wbVerificationLabel: x => x, wbTargetLabel: x => x,
+  })
+  vm.runInContext(fn('SakerFindingsTable'), ctx)
+  vm.runInContext(fn('SakerDetailFrame'), ctx)
+  const rows = Array.from({ length: 43 }, (_, i) => ({
+    sessionId: 'ROOT', findingId: 'F' + i, roundId: 'R1', title: 'Finding ' + i,
+    severity: i < 9 ? 'high' : i < 24 ? 'medium' : 'low',
+    verificationState: 'verified', referenceState: i === 42 ? 'available' : 'missing',
+    delivery: { ready: false, missing: ['证据不足'] }, userReview: null,
+  }))
+  let opened = null
+  const tree = ctx.SakerFindingsTable({ rows, showRoot: true, onSelect: (...args) => { opened = args } })
+  const bodyRows = walk(tree, node => node.type === 'tr').slice(1)
+  assert.equal(bodyRows.length, 43)
+  const headers = walk(tree, node => node.type === 'th').map(text)
+  for (const label of ['发现', '原判断', '依据', '人工复核', '交付']) assert(headers.includes(label), label)
+  bodyRows[0].props.onClick()
+  assert.deepEqual(opened, ['F0', 'ROOT', 'R1'])
+  let closed = false
+  const frame = ctx.SakerDetailFrame({ title: '发现详情', returnLabel: '返回列表', onClose: () => { closed = true }, children: [] })
+  const back = walk(frame, node => node.type === 'button' && text(node) === '返回列表')[0]
+  assert(back, 'detail frame must expose the list return control')
+  back.props.onClick()
+  assert.equal(closed, true)
+  assert.match(source, /anchor: selectedRef \?/)
+  assert.match(source, /function closeDetail/)
+  assert.match(source, /containerWidth < 880/)
+})
+
 await test('traffic: rows expose a real detail action', () => {
   const ctx = context({ wbTime: x => x, wbReceiptCheckValue: () => 'unchecked',
     wbReceiptCheckLabel: () => '未校验', wbReceiptCheckTone: () => '',
