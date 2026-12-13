@@ -659,6 +659,14 @@ button.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1)
   color:var(--metric-color);background:color-mix(in srgb,var(--metric-color) 12%,var(--saker-surface-raised))}
 .saker-ov-metrictext{display:grid;gap:4px;min-width:0}
 .saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.93);line-height:1.5;font-weight:650;font-variant-numeric:tabular-nums}
+.saker-ov-reviewlinks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px}
+.saker-ov-reviewlink{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;
+  padding:8px 12px;border:1px solid var(--saker-border-subtle);border-radius:10px;
+  background:var(--saker-surface);color:var(--saker-ink);font:inherit;text-align:left;cursor:pointer}
+.saker-ov-reviewlink span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--saker-ink-muted);font-size:calc(var(--dsh-content-font-size,14px) * .86)}
+.saker-ov-reviewlink strong{font-variant-numeric:tabular-nums;font-size:calc(var(--dsh-content-font-size,14px) * 1.14)}
+.saker-ov-reviewlink:hover{background:var(--saker-surface-muted);border-color:color-mix(in srgb,var(--sk-accent,#5b5bd6) 28%,var(--saker-border-subtle))}
 .saker-ov-meta{color:var(--saker-muted);font-size:var(--saker-label-size);line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .saker-ov-charts{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:16px;align-items:stretch}
 .saker-ov-card,.saker-ov-findingscard,.saker-ov-priority{min-width:0;border:1px solid var(--saker-border-subtle);border-radius:12px;
@@ -809,6 +817,7 @@ button.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1)
   .saker-ov-charts{grid-template-columns:minmax(0,1fr)}
   .saker-ov-findings{grid-template-columns:minmax(0,1fr)}
   .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .saker-ov-reviewlinks{grid-template-columns:repeat(2,minmax(0,1fr))}
   .saker-ov-metric{padding:8px 12px;gap:8px;border-left-width:3px}
   .saker-ov-iconwell{width:36px;height:36px;border-radius:8px}
   .saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.71)}
@@ -821,6 +830,7 @@ button.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1)
 }
 @container (max-width:640px){
   .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}
+  .saker-ov-reviewlinks{grid-template-columns:minmax(0,1fr)}
   .saker-ov-donutwrap{grid-template-columns:minmax(0,1fr)}
   .saker-ov-tokenplot{grid-template-columns:32px repeat(7,minmax(0,1fr));column-gap:4px}
   .saker-ov-tokenplot::before{left:36px}

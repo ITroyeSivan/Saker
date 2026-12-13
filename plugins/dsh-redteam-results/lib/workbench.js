@@ -293,6 +293,38 @@ function findingSummary(row) {
   }
 }
 
+function decorateFindingRow(store, owner, row) {
+  const id = row.findingId || row.id
+  let full = null
+  try { full = owner && id ? getFinding(store, owner, id) : null } catch { full = null }
+  const delivery = full?.delivery || null
+  const refs = Array.isArray(row.evidenceRefs) ? row.evidenceRefs : []
+  const gaps = delivery?.gaps || []
+  const missing = gaps.includes('actual-evidence-reference-invalid') || gaps.includes('actual-evidence-missing')
+  const available = delivery?.actualEvidence === true && !missing
+  const evidenceState = refs.length ? 'available' : 'none'
+  const referenceState = available ? 'available' : missing ? 'missing'
+    : refs.length ? 'unresolved' : 'none'
+  let userReview = null
+  try {
+    userReview = owner && id ? store.db.prepare(`SELECT decision,note,created_at FROM finding_evidence_reviews
+      WHERE session_id=? AND finding_id=? ORDER BY review_seq DESC LIMIT 1`).get(owner, id) : null
+  } catch { userReview = null }
+  const method = delivery?.method
+  const deliveryKey = method
+    ? JSON.stringify([String(owner || full?.sessionId || ''), String(method.endpoint || ''), String(method.mechanism || '')])
+    : ''
+  return { ...row, evidenceCount: refs.length, evidenceState,
+    evidenceHint: refs.length ? '查看依据' : '原件未保存',
+    referenceState,
+    delivery: delivery ? { ready: delivery.ready === true, gaps,
+      missing: delivery.missing || [], actualEvidence: delivery.actualEvidence === true,
+      independentReview: delivery.independentReview === true, reviewRecommended: delivery.reviewRecommended === true } : null,
+    deliveryKey,
+    userReview: userReview ? { decision: userReview.decision, note: userReview.note, at: userReview.created_at } : null,
+    originalState: row.verificationState || null }
+}
+
 function findingRoundMeta(store, row) {
   try {
     const mapped = store.db.prepare(`SELECT root_id,started_at,object_version,attribution FROM saker_round_objects
@@ -967,11 +999,8 @@ function queryFindings(store, query, ctx) {
     const owner = String(row.sessionId || rootId || '')
     const policy = owner ? readTaskPolicy(store, owner) : null
     const round = String(row.roundId || (!taskLevel && policy && policy.startedAt ? roundIdOf(owner, policy.startedAt) : ''))
-    const refs = Array.isArray(row.evidenceRefs) ? row.evidenceRefs : []
-    return { ...row, roundId: row.roundId || round, note: readFindingNote(store, owner, round, row.findingId),
-      evidenceState: refs.length ? 'available' : 'none',
-      evidenceHint: refs.length ? '查看依据' : '原件未保存',
-      evidenceCount: refs.length }
+    return decorateFindingRow(store, owner, { ...row, roundId: row.roundId || round,
+      note: readFindingNote(store, owner, round, row.findingId) })
   })
   if (filter.text) {
     const text = String(filter.text).toLowerCase()
@@ -985,6 +1014,11 @@ function queryFindings(store, query, ctx) {
     const wanted = severityKeyOf(filter.severity)
     rows = rows.filter(row => severityKeyOf(row.severity) === wanted)
   }
+  if (filter.evidence === 'missing') rows = rows.filter(row => row.referenceState !== 'available')
+  else if (filter.evidence === 'available') rows = rows.filter(row => row.referenceState === 'available')
+  if (filter.delivery === 'ready') rows = rows.filter(row => row.delivery?.ready === true)
+  else if (filter.delivery === 'incomplete') rows = rows.filter(row => row.delivery && row.delivery.ready !== true)
+  else if (filter.delivery === 'unknown') rows = rows.filter(row => !row.delivery)
   const severityRank = value => ({ critical: 0, high: 1, medium: 2, low: 3, info: 4 }[String(value || '').toLowerCase()] ?? 9)
   const by = String(query.sort?.by || 'updatedAt')
   rows.sort((left, right) => by === 'severity'
@@ -1123,10 +1157,15 @@ function findingDetail(store, findingId, rootId, roundId = '') {
     { id: row.id, updatedAt: row.updated_at }, resolvedEvidenceReferences, { roundId: scope?.roundId || '' })
   const notePolicy = readTaskPolicy(store, row.session_id)
   const noteRound = scope?.roundId || (notePolicy && notePolicy.startedAt ? roundIdOf(row.session_id, notePolicy.startedAt) : '')
+  let delivery = null
+  try { delivery = getFinding(store, row.session_id, row.id)?.delivery || null } catch { delivery = null }
   return { ok: true, data: redactValue({ ...findingSummary(row), sessionId: row.session_id, description: row.description,
     poc: row.poc, impact: row.impact, evidence: row.evidence, requestPacket: row.request_pkt, responsePacket: row.response_pkt,
     verificationBasis: basis, evidenceReferences: resolvedEvidenceReferences, legacyEvidenceReferences: evidenceReferences,
     ...evidenceReview, receipts, receiptTotal, retests,
+    delivery: delivery ? { ready: delivery.ready === true, gaps: delivery.gaps || [], missing: delivery.missing || [],
+      actualEvidence: delivery.actualEvidence === true, independentReview: delivery.independentReview === true } : null,
+    deliveryState: delivery ? (delivery.ready ? 'deliverable' : 'incomplete') : 'unknown',
     note: readFindingNote(store, row.session_id, noteRound, row.id),
     attribution: scope ? { roundId: scope.roundId, version: row.updated_at,
       archived: scope.state === 'archived', source: 'round-object-map' } : null }),
@@ -1278,9 +1317,11 @@ function visibleTrafficRows(store, ctx, scope = 'current') {
 }
 
 function queryTraffic(store, query, ctx) {
+  const requestedScope = String(query.context?.scope || '').toLowerCase()
   let rows = query.context?.rootId
     ? trafficRows(store, query.context.rootId, String(query.context?.roundId || ''))
-    : visibleTrafficRows(store, ctx, scopeModeOf(query))
+    : visibleTrafficRows(store, ctx, requestedScope === 'unattributed' ? 'all' : scopeModeOf(query))
+  if (requestedScope === 'unattributed') rows = rows.filter(row => !row.roundId)
   const filter = query.filter || {}
   if (filter.text) {
     const text = String(filter.text).toLowerCase()
@@ -2793,13 +2834,9 @@ function dashboard(store, ctx = null, query = {}) {
   const scopeMode = scopeModeOf(query)
   const tokenScope = scopeMode
   const roots = rootsData(store, ctx, { history: scopeMode !== 'current', scope: scopeMode })
-  const findings = visibleRoundRows(store, findingRows(store).map(row => {
-    const finding = { ...findingSummary(row), ...findingRoundMeta(store, row) }
-    const evidenceCount = Array.isArray(finding.evidenceRefs) ? finding.evidenceRefs.length : 0
-    return { ...finding, evidenceCount,
-      evidenceState: evidenceCount ? 'available' : 'none',
-      evidenceHint: evidenceCount ? '查看依据' : '原件未保存' }
-  }).map(row => ({ ...row, startedAt: parseRoundId(row.roundId)?.startedAt || 0 })), scopeMode, ctx)
+  const findings = visibleRoundRows(store, findingRows(store).map(row =>
+    decorateFindingRow(store, row.session_id, { ...findingSummary(row), ...findingRoundMeta(store, row) })
+  ).map(row => ({ ...row, startedAt: parseRoundId(row.roundId)?.startedAt || 0 })), scopeMode, ctx)
   const directory = directoryData(store, ctx, query)
   const verifiedFindings = findings.filter(row => row.verificationState === 'verified')
   const verificationCounts = new Map(SEVERITY_ORDER.map(key => [key, 0]))
@@ -2817,6 +2854,9 @@ function dashboard(store, ctx = null, query = {}) {
   const priorityCounts = new Map(SEVERITY_ORDER.map(key => [key, 0]))
   for (const row of priorityRows) priorityCounts.set(severityKeyOf(row.severity),
     (priorityCounts.get(severityKeyOf(row.severity)) || 0) + 1)
+  const missingReferences = verifiedFindings.filter(row => row.referenceState !== 'available').length
+  const deliverable = new Set(findings.filter(row => row.delivery?.ready === true)
+    .map(row => row.deliveryKey).filter(Boolean)).size
   const assetMap = queryAssetMap(store, { context: { scope: scopeMode }, filter: {}, page: { limit: 20 } }, ctx)
   const httpRows = visibleTrafficRows(store, ctx, scopeMode)
   const activityCounts = {
@@ -2840,7 +2880,11 @@ function dashboard(store, ctx = null, query = {}) {
       continuableRoots: roots.filter(row => ['paused', 'stopped', 'turn-ended', 'waiting-user', 'ended', 'ready'].includes(row.businessState)).length,
       targets: directory.targetsTotal, unfiledRounds: directory.unfiled.rounds,
       directory,
-      verified: findings.filter(row => row.verificationState === 'verified').length,
+      verified: verifiedFindings.length,
+      verifiedRecords: verifiedFindings.length,
+      missingReferences,
+      deliverable,
+      deliverableUnit: 'deduped-records',
       pending: findings.filter(row => ['candidate', 'needs-recheck'].includes(row.verificationState)).length,
       attention: queryAttention(store, query, ctx).page.total,
       findingSeverities,

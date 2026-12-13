@@ -112,6 +112,28 @@ try {
     assert.equal(taskStatus.policy.scenario, 'project', 'task.status 必须向项目面板透传 scenario');
   });
 
+  await test('project.export previews scope and rejects a stale confirmation before writing the archive', async () => {
+    const { run, checks } = prepare('pd-preview');
+    const preview = await dispatch(ctx, store, 'project.export', {
+      sessionId: 'pd-preview', runId: run.runId, preview: true,
+    });
+    assert.equal(preview.ok, true);
+    assert.equal(preview.archive, null);
+    assert.match(preview.snapshot, /^[a-f0-9]{64}$/);
+    assert(preview.fileIndex.length > 0);
+    const downloaded = await dispatch(ctx, store, 'project.export', {
+      sessionId: 'pd-preview', runId: run.runId, expectedSnapshot: preview.snapshot,
+    });
+    assert.equal(downloaded.ok, true);
+    assert.equal(Buffer.from(downloaded.archive, 'base64').subarray(0, 4).toString('latin1'), 'PK\u0003\u0004');
+    defineProjectChecks(store, 'pd-preview', run.runId, [
+      { checkId: 'new-after-preview', requirement: 'changed after preview' },
+    ]);
+    await assert.rejects(dispatch(ctx, store, 'project.export', {
+      sessionId: 'pd-preview', runId: run.runId, expectedSnapshot: preview.snapshot,
+    }), /项目导出内容已变化/);
+  });
+
   await test('后续成功动作不再沿用旧原生失败，停止运行不再显示正在执行', async () => {
     const sid = 'pd-view-state';
     startTaskPolicy(store, sid, { scenario: 'project', question: '视图状态', budget: { minutes: 10 } });

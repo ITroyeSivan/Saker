@@ -3312,7 +3312,7 @@ function ChatSetup(props) {
   // 「继续其他检查」只关掉本会话这一条提示，不改变任何任务状态（v6 第 5.2 节）。
   var attentionDismissed=useState(false);
   var readError=useState('');
-  var request=useRef(0), mounted=useRef(true), saving=useRef(false), openButton=useRef(null), statusButton=useRef(null), workflowButton=useRef(null), overlayRoot=useRef(null), retryTimer=useRef(0);
+  var request=useRef(0), mounted=useRef(true), saving=useRef(false), openButton=useRef(null), statusButton=useRef(null), workflowButton=useRef(null), overlayRoot=useRef(null), retryTimer=useRef(0), workModeSeq=useRef(0);
   // v6 第 3.3 节第 8 条：提示词抽屉的插入落点必须在**打开抽屉之前**捕获，否则宿主 caretSpan 已经
   // 因为编辑器失焦而退化成文档末尾，原来的光标/选区就丢了。
   var promptInsertion=useRef(null);
@@ -3474,18 +3474,21 @@ function ChatSetup(props) {
   // 让第一次打开的人知道可以直接贴目标、请求、题目或附件；不替换宿主组件。
   useEffect(function(){
     if(props.embeddedSettings||typeof document==='undefined'||typeof MutationObserver!=='function')return;
-    var text='写下目标、授权范围、已有材料，或直接描述要确认的问题';
+    var rawMode=!!(methodChoice[0]&&(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only'));
+    var text=rawMode?'写下你的问题，或粘贴已有材料':'写下目标、授权范围、已有材料，或直接描述要确认的问题';
+    var previousTexts=['写下目标、授权范围、已有材料，或直接描述要确认的问题','写下你的问题，或粘贴已有材料'];
     var host=['描述你想要构建的内容, / 调用指令, @ 文件或对话','发消息或创建任务, / 调用指令, @ 文件或对话','Describe what you want to build, / commands, @ files or sessions','Message or run a task, / commands, @ files or sessions'];
     function apply(){var inputs=document.querySelectorAll('[data-composer-card] [data-composer-input]');Array.prototype.forEach.call(inputs,function(input){
-      var current=input.getAttribute('data-placeholder')||'';if(host.indexOf(current)<0)return;
+      var current=input.getAttribute('data-placeholder')||'';if(host.indexOf(current)<0&&previousTexts.indexOf(current)<0)return;
       input.setAttribute('data-placeholder',text);if(host.indexOf(input.getAttribute('aria-label')||'')>=0)input.setAttribute('aria-label',text);
     });var holders=document.querySelectorAll('[data-composer-card] [data-composer-placeholder]');Array.prototype.forEach.call(holders,function(holder){
-      if(host.indexOf(String(holder.textContent||'').trim())>=0)holder.textContent=text;
+      var current=String(holder.textContent||'').trim();
+      if(host.indexOf(current)>=0||previousTexts.indexOf(current)>=0)holder.textContent=text;
     });}
     apply();
     var observer=new MutationObserver(apply);observer.observe(document.body,{subtree:true,childList:true,characterData:true});
     return function(){observer.disconnect();};
-  },[competitionMode,projectMode]);
+  },[competitionMode,projectMode,methodChoice[0]&&methodChoice[0].mode]);
   var interaction=settingsEffective.interaction||(policy?policy.interaction:options.interaction)||'auto', workers=Number.isInteger(settingsEffective.workers)?settingsEffective.workers:(policy?policy.workerLimit:options.workers??2), reporting=chatReporting(settingsEffective.interaction?settingsEffective:(policy||options)), cooperation=cooperationValue(interaction);
   var explainValue=settingsEffective.explain===true||(policy?policy.explain===true:options.explain===true);
   var takeoverTerminal=!policy||policy.cancelled||policy.planComplete||['cancelled','plan_complete','queue_complete','first_verified_rce','first_verified_high','time_budget_exhausted','tool_budget_exhausted'].indexOf(current&&current.reason)>=0||String(current&&current.reason||'').startsWith('model_budget:')||(current&&current.stopped&&['turn_ended','paused:needs-user'].indexOf(current.reason)<0);
@@ -3653,6 +3656,7 @@ function ChatSetup(props) {
     if(busy[0]||!methodChoice[0]||!methodCatalog[0])return;
     var webMethod=methodCatalog[0].find(function(method){return method.id==='wish-review'&&method.ref&&method.ref.ownerKey==='builtin';});
     if(value==='web'&&!webMethod){error[1]('Web 安全测试方法不可用。');return;}
+    var selectionSeq=++workModeSeq.current;
     busy[1](true);error[1]('');
     var targetMode=value==='web'?'reference':'raw';
     var methodRef=value==='web'?webMethod.ref:undefined;
@@ -3661,11 +3665,15 @@ function ChatSetup(props) {
       if(methodRef)payload.methodRef=methodRef;
       return wbCommand(null,'analysisMethod.select',Object.assign({sessionId:props.sessionId},scope),payload);
     }).then(function(result){
+      if(selectionSeq!==workModeSeq.current)return;
       var next=result&&result.result?result.result:result;
       methodChoice[1](next&&next.selection||{mode:targetMode,methodRef:methodRef});
       methodRevision[1](Number(next&&next.selectionRevision)||methodRevision[0]+1);
-      notice[1]('工作方式已切换为'+(value==='web'?'Web 安全测试':'通用对话')+'; 下一条消息生效。');
-    }).catch(function(failure){error[1](failure.message||String(failure));}).finally(function(){busy[1](false);});
+      notice[1]('下一条消息将'+(value==='web'?'使用 Web 安全测试方法':'只使用 dsh 原生能力')+'；会话类型未改变。');
+    }).catch(function(failure){
+      if(selectionSeq!==workModeSeq.current)return;
+      error[1](failure.message||String(failure));
+    }).finally(function(){if(selectionSeq===workModeSeq.current)busy[1](false);});
   }
   useEffect(function(){
     if(!workModeMenu[0]||props.embeddedSettings||typeof document==='undefined'||typeof document.addEventListener!=='function')return;
@@ -3693,7 +3701,8 @@ function ChatSetup(props) {
     if(!items.length)return;var first=items[0],last=items[items.length-1];
     if((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last)){event.preventDefault();(event.shiftKey?last:first).focus();}
   }
-  var compactMethodText=methodChoice[0]===undefined?'方法：读取中…':'方法：'+analysisSelectionLabel(methodChoice[0],methodCatalog[0]);
+  var compactMethodText=methodChoice[0]===undefined?'下一条消息：读取中…'
+    :(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only'?'下一条消息：dsh 原生能力':'下一条消息：Web 安全测试');
   var compactStatusText=policy?taskStatusLabel(current,policy):current&&current.agentRunning?'运行中':'';
   // 已取消/暂停接续/超过截止时间的轮次不会再发模型请求；直接继续输入只会得到
   // TASK_MODEL_BUDGET。停止状态本身不占常驻栏，下一步放在任务详情里说明。
@@ -3812,16 +3821,17 @@ function ChatSetup(props) {
         notice[0]?React.createElement('small',{role:'status'},notice[0]):Object.keys(draftChanges()).length?React.createElement('small',{role:'status'},'尚未保存'):null):null));
   return React.createElement('section',{ref:overlayRoot,'aria-label':'聊天任务设置',className:'dsh-chat-setup'},
     React.createElement('div',{className:'dsh-chat-compact-bar',role:'toolbar','aria-label':'Saker 快捷操作'},
-      React.createElement('div',{ref:workflowButton,className:'dsh-chat-method-select'+(workModeMenu[0]?' is-open':''),title:'选择工作方式'},
+      React.createElement('div',{ref:workflowButton,className:'dsh-chat-method-select'+(workModeMenu[0]?' is-open':''),title:'选择下一条消息使用的工作方式'},
         React.createElement(ChatIcon,{name:'flow'}),
-        React.createElement('span',{className:'dsh-chat-method-label'},'工作方式'),
+        React.createElement('span',{className:'dsh-chat-method-label'},'下一条消息'),
         React.createElement('button',{type:'button',className:'dsh-chat-method-trigger',
-          disabled:busy[0]||!methodChoice[0],'aria-label':'工作方式','aria-haspopup':'listbox','aria-expanded':workModeMenu[0],
+          disabled:busy[0]||!methodChoice[0],'aria-label':'下一条消息工作方式','aria-haspopup':'listbox','aria-expanded':workModeMenu[0],
           onClick:function(){if(busy[0]||!methodChoice[0])return;workModeMenu[1](!workModeMenu[0]);}},
-          React.createElement('strong',null,methodChoice[0]&&(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only')?'通用对话':'Web 安全测试'),
+          React.createElement('strong',null,methodChoice[0]&&(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only')?'dsh 原生能力':'Web 安全测试'),
           React.createElement(ChatIcon,{name:'chevronDown'})),
-        workModeMenu[0]?React.createElement('div',{className:'dsh-chat-method-menu',role:'listbox','aria-label':'工作方式选项'},
-          [{value:'web',label:'Web 安全测试',hint:'按证据编排信息收集、模块验证与复核'},{value:'chat',label:'通用对话',hint:'只用 dsh 原生能力，不注入方法或任务'}].map(function(item){
+        workModeMenu[0]?React.createElement('div',{className:'dsh-chat-method-menu',role:'listbox','aria-label':'下一条消息工作方式选项'},
+          React.createElement('div',{className:'saker-panel-hint'},'会话类型由 dsh 预设决定；这里只改变下一条消息是否注入 Saker 方法。'),
+          [{value:'web',label:'注入 Web 安全测试',hint:'按证据编排信息收集、模块验证与复核'},{value:'chat',label:'只使用 dsh 原生能力',hint:'不注入方法或任务，按普通对话处理'}].map(function(item){
             var current=methodChoice[0]&&(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only')?'chat':'web';
             return React.createElement('button',{key:item.value,type:'button',role:'option','aria-selected':current===item.value?'true':'false',
               className:'dsh-chat-method-option'+(current===item.value?' is-selected':''),onClick:function(){workModeMenu[1](false);chooseWorkMode(item.value);}},
@@ -4259,12 +4269,13 @@ function modelWireLabel(wire) {
   return '原生发送 '+wire.protocol+' · '+wire.bytes+' 字节'+(wire.maximumOutput!==null&&wire.maximumOutput!==undefined?' · 输出上限 '+wire.maximumOutput:'');
 }
 function ProjectPanel(props) {
-  var project=useState(null), error=useState(''), busy=useState(false), checkOffset=useState(0), checkDetail=useState(null);
+  var project=useState(null), error=useState(''), busy=useState(false), checkOffset=useState(0), checkDetail=useState(null), exportPreview=useState(null);
   var runLabels={preparing:'正在准备',running:'正在测试',waiting:'等待补充条件',paused:'已暂停',completed:'本次测试已结束',cancelled:'已停止',failed:'运行失败'};
   function load(offset){var nextOffset=offset===undefined?checkOffset[0]:offset;checkOffset[1](nextOffset);return api('project.status',{sessionId:props.sessionId,checkOffset:nextOffset,checkLimit:50}).then(function(value){if(!value.ok)throw Error(value.error||'读取项目状态失败');error[1]('');project[1](value);}).catch(function(e){error[1](e.message);});}
   useEffect(function(){load();},[props.sessionId,props.status]);
   function act(endpoint,payload){busy[1](true);error[1]('');var current=project[0];return api(endpoint,Object.assign({sessionId:props.sessionId,runId:current&&current.run?current.run.runId:undefined,expectedControlRev:current&&current.run?current.run.controlRev:undefined},payload||{})).then(function(value){if(!value.ok)throw Error(value.error||'操作失败');return load();}).catch(function(e){error[1](e.message);}).finally(function(){busy[1](false);});}
-  function exportResult(){error[1]('');var current=project[0];return api('project.export',{sessionId:props.sessionId,runId:current&&current.run?current.run.runId:undefined}).then(function(value){if(!value.ok)throw Error(value.error||'导出失败');downloadArchive(value.filename,value.archive);}).catch(function(e){error[1](e.message);});}
+  function exportResult(){error[1]('');var current=project[0];var runId=current&&current.run?current.run.runId:undefined;return api('project.export',{sessionId:props.sessionId,runId:runId,preview:true}).then(function(value){if(!value.ok)throw Error(value.error||'导出预览失败');exportPreview[1](Object.assign({},value,{runId:runId}));}).catch(function(e){error[1](e.message);});}
+  function confirmExport(){var pending=exportPreview[0];if(!pending||busy[0])return;busy[1](true);error[1]('');return api('project.export',{sessionId:props.sessionId,runId:pending.runId,expectedSnapshot:pending.snapshot}).then(function(value){if(!value.ok)throw Error(value.error||'导出失败');downloadArchive(value.filename,value.archive);exportPreview[1](null);}).catch(function(e){error[1](e.message);}).finally(function(){busy[1](false);});}
   function showCheck(check){return api('project.check-detail',{sessionId:props.sessionId,runId:project[0]&&project[0].run?project[0].run.runId:undefined,checkId:check.checkId}).then(function(value){if(!value.ok)throw Error(value.error||'读取检查详情失败');checkDetail[1](value);}).catch(function(e){error[1](e.message);});}
   var status=project[0], run=status&&status.run;
   if(run&&run.sessionId&&String(run.sessionId)!==String(props.sessionId)){status=null;run=null;}
@@ -4275,6 +4286,13 @@ function ProjectPanel(props) {
   return React.createElement('section',{'aria-label':'按清单检查',className:'dsh-task-panel'},
     React.createElement('div',{className:'dsh-task-heading'},React.createElement('h3',null,'按清单检查'),React.createElement(Btn,{disabled:busy[0],onClick:load},'刷新状态')),
     error[0]?React.createElement('div',{role:'alert'},error[0]):null,
+    exportPreview[0]?React.createElement('div',{role:'dialog','aria-label':'项目导出预览',className:'dsh-task-result'},
+      React.createElement('strong',null,'项目导出预览'),
+      React.createElement('p',null,'范围：项目运行 '+(exportPreview[0].runId||'未记录')+' · 文件 '+(exportPreview[0].files||[]).length+' 个'),
+      React.createElement('p',null,'完成：'+((exportPreview[0].counts&&exportPreview[0].counts.checked)||0)+' · 缺口：'+((exportPreview[0].counts&&exportPreview[0].counts.gaps)||0)+' · 缺失：'+((exportPreview[0].missing||[]).length)),
+      React.createElement('div',{className:'dsh-chat-actions'},
+        React.createElement(Btn,{disabled:busy[0],onClick:confirmExport},'确认下载'),
+        React.createElement(Btn,{disabled:busy[0],onClick:function(){exportPreview[1](null);}},'取消导出'))):null,
     !status?React.createElement('p',{role:'status'},'正在读取项目状态…'):
     !status.configured?React.createElement('p',null,'还没有开始按清单检查。'):
     React.createElement('div',null,
@@ -4314,7 +4332,7 @@ function ProjectChatStatus(props) {
       .replace(/\s+/g,' ').trim();
     return text.length>240?text.slice(0,239)+'…':text;
   }
-  var data=useState(null), error=useState(''), busy=useState(false), open=useState(false), selectedRun=useState('');
+  var data=useState(null), error=useState(''), busy=useState(false), open=useState(false), selectedRun=useState(''), exportPreview=useState(null);
   var loading=useState(false), detail=useState(null);
   var request=useRef(0), mounted=useRef(true), lastLiveRun=useRef('');
   var runLabels={preparing:'正在准备',running:'正在测试',waiting:'等待补充条件',paused:'已暂停',completed:'本次测试已结束',cancelled:'已停止',failed:'运行失败'};
@@ -4341,7 +4359,8 @@ function ProjectChatStatus(props) {
   },[props.sessionId,liveRunId]);
   function retry(){error[1]('');return load(selectedRun[0]||liveRunId);}
   function act(endpoint,payload){busy[1](true);error[1]('');var current=data[0];return api(endpoint,Object.assign({sessionId:props.sessionId,runId:current&&current.run?current.run.runId:undefined,expectedControlRev:current&&current.run?current.run.controlRev:undefined},payload||{})).then(function(value){if(!value.ok)throw Error(value.error||'操作失败');return load((value.run&&value.run.runId)||selectedRun[0]||liveRunId,{background:true});}).catch(function(e){error[1](e.message);}).finally(function(){busy[1](false);});}
-  function exportResult(){var current=data[0];var runId=selectedRun[0]||(current&&current.run?current.run.runId:undefined);return api('project.export',{sessionId:props.sessionId,runId:runId}).then(function(value){if(!value.ok)throw Error(value.error||'导出失败');downloadArchive(value.filename,value.archive);}).catch(function(e){error[1](e.message);});}
+  function exportResult(){var current=data[0];var runId=selectedRun[0]||(current&&current.run?current.run.runId:undefined);error[1]('');return api('project.export',{sessionId:props.sessionId,runId:runId,preview:true}).then(function(value){if(!value.ok)throw Error(value.error||'导出预览失败');exportPreview[1](Object.assign({},value,{runId:runId}));}).catch(function(e){error[1](e.message);});}
+  function confirmExport(){var pending=exportPreview[0];if(!pending||busy[0])return;busy[1](true);error[1]('');return api('project.export',{sessionId:props.sessionId,runId:pending.runId,expectedSnapshot:pending.snapshot}).then(function(value){if(!value.ok)throw Error(value.error||'导出失败');downloadArchive(value.filename,value.archive);exportPreview[1](null);}).catch(function(e){error[1](e.message);}).finally(function(){busy[1](false);});}
   var status=data[0], run=status&&status.run, checks=(status&&status.checks)||[], counts=(status&&status.counts)||{}, runs=(status&&status.runs)||[];
   var activeRunState=run&&run.state;
   useEffect(function(){
@@ -4392,6 +4411,13 @@ function ProjectChatStatus(props) {
         runs.map(function(item){return React.createElement('option',{key:item.runId,value:item.runId},(runLabels[item.state]||item.state)+' · '+new Date(item.updatedAt).toLocaleString());}))):null,
     selectedIsLive?React.createElement(ProjectUnknownActions,{sessionId:props.sessionId,run:run,actions:status.unknownActions||[],onSaved:function(){return load(selectedRun[0]||liveRunId,{background:true});}}):null,
     error[0]?React.createElement('div',{role:'alert'},error[0],React.createElement(Btn,{disabled:busy[0],onClick:retry},'重试')):null,
+    exportPreview[0]?React.createElement('div',{role:'dialog','aria-label':'项目导出预览',className:'dsh-task-result'},
+      React.createElement('strong',null,'项目导出预览'),
+      React.createElement('p',null,'范围：项目运行 '+(exportPreview[0].runId||'未记录')+' · 文件 '+(exportPreview[0].files||[]).length+' 个'),
+      React.createElement('p',null,'完成：'+((exportPreview[0].counts&&exportPreview[0].counts.checked)||0)+' · 缺口：'+((exportPreview[0].counts&&exportPreview[0].counts.gaps)||0)+' · 缺失：'+((exportPreview[0].missing||[]).length)),
+      React.createElement('div',{className:'dsh-chat-actions'},
+        React.createElement(Btn,{disabled:busy[0],onClick:confirmExport},'确认下载'),
+        React.createElement(Btn,{disabled:busy[0],onClick:function(){exportPreview[1](null);}},'取消导出'))):null,
     open[0]?React.createElement('div',{className:'dsh-project-modal-backdrop',onMouseDown:function(event){if(event.target===event.currentTarget)closeModal();}},
       React.createElement('section',{className:'dsh-project-modal',role:'dialog','aria-modal':'true','aria-label':'案例检查表'},
         React.createElement('div',{className:'dsh-project-modal-head'},React.createElement('strong',null,'案例检查表'),React.createElement(Btn,{onClick:closeModal},'关闭检查表')),
@@ -7443,7 +7469,7 @@ function SakerWorkbenchPageLegacy(props) {
 		try { localStorage.setItem("saker.wb.nav", next); } catch (_error) { /* 导航偏好失败不影响读取 */ }
 	}
 	function listStateFor(name) {
-		return Object.assign({ text: "", status: "", severity: "", verification: "", kind: "", limit: 50, cursor: "", stack: [] }, listStates[name] || {});
+		return Object.assign({ text: "", status: "", severity: "", verification: "", evidence: "", delivery: "", kind: "", limit: 50, cursor: "", stack: [] }, listStates[name] || {});
 	}
 	function patchList(name, patch) {
 		setListStates(function (previous) {
@@ -8082,7 +8108,8 @@ function SakerOverviewV2(props) {
 		return h("span", { className: "saker-ov-severity" }, h("i", { style: { background: item.color } }), item.label);
 	}
 	var metrics = [
-		{ id: "verified", label: "已验证漏洞", total: severity.total, detail: "严重 " + criticalVerified + " · 高危 " + highVerified,
+		{ id: "verified", label: "记录为已验证", total: summary.verifiedRecords ?? severity.total,
+			detail: "缺引用 " + (summary.missingReferences || 0) + " · 可交付 " + (summary.deliverable || 0),
 			icon: "findings", color: "#c96045", action: props.onOpenFindings.bind(null, { verification: "verified" }) },
 		{ id: "pending", label: "待复核发现", total: summary.pending || 0, detail: "高危 " + highPending + " 条",
 			icon: "attention", color: "#e3a13b", action: props.onOpenFindings.bind(null, { verification: "needs-recheck" }) },
@@ -8099,6 +8126,20 @@ function SakerOverviewV2(props) {
 			h("span", { className: "saker-ov-iconwell" }, h(SakerNavIcon, { name: metric.icon, size: 21 })),
 			h("span", { className: "saker-ov-metrictext" }, h("span", { className: "saker-ov-meta" }, metric.label),
 				h("strong", null, fmt(metric.total)), h("span", { className: "saker-ov-meta" }, metric.detail)));
+	}));
+	var reviewLinks = h("div", { className: "saker-ov-reviewlinks", "aria-label": "发现审查入口" }, [
+		{ id: "verified", label: "记录为已验证", total: summary.verifiedRecords ?? severity.total,
+			conditions: { verification: "verified" } },
+		{ id: "missing", label: "缺引用", total: summary.missingReferences || 0,
+			conditions: { verification: "verified", evidence: "missing" } },
+		{ id: "pending", label: "待复核", total: summary.pending || 0,
+			conditions: { verification: "needs-recheck" } },
+		{ id: "deliverable", label: "可交付", total: summary.deliverable || 0,
+			conditions: { verification: "verified", delivery: "ready" } },
+	].map(function (item) {
+		return h("button", { type: "button", key: item.id, className: "saker-ov-reviewlink",
+			"data-saker-review": item.id, onClick: function () { props.onOpenFindings(item.conditions); } },
+			h("span", null, item.label), h("strong", null, fmt(item.total)));
 	}));
 	var severityCard = h("section", { className: "saker-ov-card saker-ov-severitycard", "data-saker-overview": "severity" },
 		h("div", { className: "saker-ov-cardhead" }, h("h2", null, h("span", { className: "saker-ov-titleicon" },
@@ -8193,7 +8234,7 @@ function SakerOverviewV2(props) {
 						row.evidenceHint || (row.evidenceState === "available" ? "查看依据" : "原件未保存"))));
 			})))) : h("p", { className: "saker-ov-empty" },
 			findingView === "priority" ? "暂无待复核发现" : "暂无发现"));
-	return h("div", { className: "saker-ov" }, metricsView,
+	return h("div", { className: "saker-ov" }, metricsView, reviewLinks,
 		h("div", { className: "saker-ov-charts" }, severityCard, tokenCard),
 		findingsCard);
 }
@@ -8532,7 +8573,7 @@ function SakerWorkbenchPage(props) {
 	var scopeDraftState = useState(null), scopeDraft = scopeDraftState[0], setScopeDraft = scopeDraftState[1];
 	var returnFocusRef = useRef("");
 	var returnScrollRef = useRef(0);
-	var handoffSeqRef = useRef(0);
+	var handoffSeqRef = useRef(0), handoffDownloadRef = useRef(false);
 	var focusRequestState = useState(""), focusRequest = focusRequestState[0], setFocusRequest = focusRequestState[1];
 	var selectionObservedRef = useRef(false);
 	var workspaceSignatureRef = useRef("");
@@ -8662,7 +8703,7 @@ function SakerWorkbenchPage(props) {
 	var selectionKey = wbSelectionKey(selectedRef);
 
 	function listStateFor(name) {
-		return Object.assign({ text: "", state: "", status: "", receiptCheck: "", severity: "", verification: "", kind: "", sortBy: "updatedAt", unfiled: false, limit: 50, cursor: "", stack: [] }, listStates[name] || {});
+		return Object.assign({ text: "", state: "", status: "", receiptCheck: "", severity: "", verification: "", evidence: "", delivery: "", kind: "", sortBy: "updatedAt", unfiled: false, limit: 50, cursor: "", stack: [] }, listStates[name] || {});
 	}
 	function patchList(name, patch) {
 		setListStates(function (previous) {
@@ -9289,17 +9330,26 @@ function SakerWorkbenchPage(props) {
 		}, 0);
 	}
 	function downloadHandoff() {
-		if (!handoff || !handoff.data || !handoff.data.snapshot || busy) return;
+		if (!handoff || !handoff.data || !handoff.data.snapshot || busy || handoffDownloadRef.current) return;
 		var owner = handoff.rootId || rootId;
 		var ownerRound = handoff.roundId || taskRoundId || "";
+		var seq = handoffSeqRef.current;
+		handoffDownloadRef.current = true;
 		setBusy("delivery.download");
 		api("delivery.bundle", { sessionId: owner, roundId: ownerRound, expectedSnapshot: handoff.data.snapshot })
 			.then(function (value) {
+				if (seq !== handoffSeqRef.current) return;
 				if (!value || value.ok === false) throw Error((value && value.error) || "报告包生成失败");
-				downloadArchive(value.filename || "saker-delivery.zip", value.archive);
-				setBusy("");
+				try {
+					downloadArchive(value.filename || "saker-delivery.zip", value.archive);
+				} catch (failure) {
+					setNotice("报告包未保存：" + (failure && failure.message || failure) + "；预览仍保留，可重新选择位置后再试。");
+					return;
+				}
+				setNotice("");
 			})
 			.catch(function (error) {
+				if (seq !== handoffSeqRef.current) return;
 				setBusy("");
 				var message = wbErrorText(error);
 				if (/导出内容已变化|expectedSnapshot|HTTP 400/.test(message)) {
@@ -9307,8 +9357,15 @@ function SakerWorkbenchPage(props) {
 					setNotice("导出内容已变化；请刷新预览后再下载。");
 					return;
 				}
+				if (/权限|不可读取|不属于|范围|SCOPE/i.test(message)) {
+					setHandoff(function (previous) { return previous ? Object.assign({}, previous,
+						{ data: null, error: message, stale: false }) : previous; });
+					setNotice("读取权限已变化；旧预览已清空，请重新打开报告。");
+					return;
+				}
 				setNotice(message);
-			});
+			})
+			.finally(function () { handoffDownloadRef.current = false; setBusy(""); });
 	}
 
 	var roots = useWorkbenchQuery("roots.list", { scope: "all" }, tick, true, { filter: { history: "all" }, page: { limit: 100 } });
@@ -9359,7 +9416,12 @@ function SakerWorkbenchPage(props) {
 	var evidenceList = listStateFor("evidence." + evidenceTab);
 	var evidenceKind = evidenceTab === "findings" ? "findings.list" : evidenceTab === "traffic" ? "traffic.list" : "assets.list";
 	var evidenceFilter = { text: evidenceList.text };
-	if (evidenceTab === "findings") { evidenceFilter.verification = evidenceList.verification; evidenceFilter.severity = evidenceList.severity; }
+	if (evidenceTab === "findings") {
+		evidenceFilter.verification = evidenceList.verification;
+		evidenceFilter.severity = evidenceList.severity;
+		evidenceFilter.evidence = evidenceList.evidence;
+		evidenceFilter.delivery = evidenceList.delivery;
+	}
 	if (evidenceTab === "traffic") {
 		evidenceFilter.status = evidenceList.status;
 		evidenceFilter.receiptCheck = evidenceList.receiptCheck;
@@ -9372,7 +9434,7 @@ function SakerWorkbenchPage(props) {
 			page: { limit: evidenceList.limit, cursor: evidenceList.cursor } });
 	var resourceList = listStateFor("resources." + resourceTab);
 	var capabilitiesQuery = useWorkbenchQuery("capabilities.list", { rootId: rootId }, tick,
-		page === "resources" && resourceTab === "capabilities", { filter: { text: resourceList.text }, page: { limit: 100 } });
+		page === "resources" && resourceTab === "capabilities" && !!rootId, { filter: { text: resourceList.text }, page: { limit: 100 } });
 	var diagnosticsQuery = useWorkbenchQuery("diagnostics.status", {}, tick,
 		page === "resources" && resourceTab === "diagnostics");
 	var resourceRoundId = selectedRoundId
@@ -10153,6 +10215,14 @@ function SakerWorkbenchPage(props) {
 					onChange: function (event) { resetList("evidence.findings", { severity: event.target.value }); } },
 					h("option", { value: "" }, "全部严重度"), h("option", { value: "critical" }, "严重"),
 					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危")),
+				h("select", { value: evidenceList.evidence, "aria-label": "按依据状态筛选发现",
+					onChange: function (event) { resetList("evidence.findings", { evidence: event.target.value }); } },
+					h("option", { value: "" }, "全部依据"), h("option", { value: "available" }, "可查看依据"),
+					h("option", { value: "missing" }, "缺引用")),
+				h("select", { value: evidenceList.delivery, "aria-label": "按交付状态筛选发现",
+					onChange: function (event) { resetList("evidence.findings", { delivery: event.target.value }); } },
+					h("option", { value: "" }, "全部交付状态"), h("option", { value: "ready" }, "可交付"),
+					h("option", { value: "incomplete" }, "待补证")),
 				h("select", { value: evidenceList.sortBy, "aria-label": "按等级或更新时间排序发现",
 					onChange: function (event) { resetList("evidence.findings", { sortBy: event.target.value }); } },
 					h("option", { value: "updatedAt" }, "最近更新"), h("option", { value: "severity" }, "按等级")))
@@ -10182,8 +10252,8 @@ function SakerWorkbenchPage(props) {
 							var round = selectedRef && selectedRef.kind === "asset" ? (selectedRef.roundId || selectedRoundId) : selectedRoundId;
 							openAssetMap(owner, round, findRoundRow(owner, round), "assetmap:evidence");
 						} }, "打开资产图")) : null,
-			dirty: !!(evidenceList.text || evidenceList.verification || evidenceList.severity || evidenceList.status || evidenceList.receiptCheck || evidenceList.kind || evidenceList.sortBy !== "updatedAt"),
-			onClear: function () { resetList("evidence." + evidenceTab, { text: "", verification: "", severity: "", status: "", receiptCheck: "", kind: "", sortBy: "updatedAt" }); },
+			dirty: !!(evidenceList.text || evidenceList.verification || evidenceList.severity || evidenceList.evidence || evidenceList.delivery || evidenceList.status || evidenceList.receiptCheck || evidenceList.kind || evidenceList.sortBy !== "updatedAt"),
+			onClear: function () { resetList("evidence." + evidenceTab, { text: "", verification: "", severity: "", evidence: "", delivery: "", status: "", receiptCheck: "", kind: "", sortBy: "updatedAt" }); },
 			loadedLabel: !evidenceQuery.data && !evidenceQuery.error ? "读取中…" : "当前 " + evidenceCountText + " 条" +
 				(evidenceQuery.meta && evidenceQuery.meta.page ? " · 共 " + evidenceQuery.meta.page.total + " 条" : ""),
 			pagination: renderPager("evidence." + evidenceTab, evidenceQuery, evidenceList.stack.length > 0, true, true) });
@@ -10427,13 +10497,14 @@ function SakerWorkbenchPage(props) {
 			resourceBody = h("section", { className: "saker-wb-band" },
 				h("div", { className: "saker-wb-bandhead" }, h("h2", null, "工具清单"), h("small", null, rootId ? currentScopeLabel() : "未选择任务")),
 				h("div", { className: "saker-wb-cardbody" },
-					h(SakerListToolbar, { text: resourceList.text, onText: function (value) { resetList("resources.capabilities", { text: value }); },
-						placeholder: "搜索工具名、用途或来源", dirty: !!resourceList.text,
-						onClear: function () { resetList("resources.capabilities", { text: "" }); },
-						loadedLabel: capabilitiesQuery.loading ? "读取中…" : "当前 " + (capabilitiesQuery.data || []).length + " 条" }),
-					h(SakerQueryError, { state: capabilitiesQuery, label: "工具清单", scope: rootId || "未选择任务", onRetry: refresh }),
-					!rootId ? h("div", { className: "saker-wb-empty" }, "先选择一个目标轮次，才能读取该会话实际可见和未探测的工具。") : null,
-					rootId ? h(SakerCapabilitiesTable, { rows: capabilitiesQuery.data || [] }) : null));
+					rootId ? h(React.Fragment, null,
+						h(SakerListToolbar, { text: resourceList.text, onText: function (value) { resetList("resources.capabilities", { text: value }); },
+							placeholder: "搜索工具名、用途或来源", dirty: !!resourceList.text,
+							onClear: function () { resetList("resources.capabilities", { text: "" }); },
+							loadedLabel: capabilitiesQuery.loading ? "读取中…" : "当前 " + (capabilitiesQuery.data || []).length + " 条" }),
+						h(SakerQueryError, { state: capabilitiesQuery, label: "工具清单", scope: currentScopeLabel(), onRetry: refresh }),
+						h(SakerCapabilitiesTable, { rows: capabilitiesQuery.data || [] }))
+						: h("div", { className: "saker-wb-empty" }, "先选择一个目标轮次，才能读取该会话实际可见和未探测的工具。")));
 		}
 		var resourceTitle = ({ knowledge: "知识库", capabilities: "工具清单", http: "HTTP 记录", files: "文件", data: "数据管理",
 			diagnostics: "诊断" })[resourceTab] || "更多";
@@ -10617,12 +10688,24 @@ function SakerWorkbenchPage(props) {
 			else if (taskTab === "overview") {
 				var gaps = currentTask.overview?.gaps || [];
 				var settlement = currentTask.roles?.settlementPending || 0;
-				var nextTitle = currentRoot.attention?.reason || (gaps.length ? "仍缺 " + gaps.length + " 项证据或范围条件" :
+				var taskEnded = ["ended", "stopped", "failed", "completed", "cancelled"].includes(currentRoot.businessState)
+					|| currentRoot.controlState === "completed";
+				var nextTitle = taskEnded && !gaps.length && !settlement ? "本次测试已结束，没有待处理事项"
+					: currentRoot.attention?.reason || (gaps.length ? "仍缺 " + gaps.length + " 项证据或范围条件" :
 					settlement ? "有 " + settlement + " 个并行任务待释放" :
 					currentRoot.businessState === "turn-ended" ? "本回合已结束，等待下一步" : "按当前范围继续核实");
+				function focusReviewRecords() {
+					var node = contentRef.current && contentRef.current.querySelector("[data-saker-review-summary]");
+					if (node) {
+						node.scrollIntoView?.({ block: "start" });
+						var trigger = node.querySelector("button");
+						if (trigger) trigger.focus({ preventScroll: true });
+					}
+				}
 				var reviewData = reviewQuery.data || {};
 				var reviewGroups = reviewData.items || [];
-				var reviewBand = h("section", { className: "saker-wb-band", style: { gridColumn: "1 / -1" }, "data-saker-review-summary": "1" },
+				var reviewBand = h("section", { className: "saker-wb-band", style: { gridColumn: "1 / -1" },
+					tabIndex: -1, "data-saker-review-summary": "1" },
 					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "隔天复核摘要"),
 						h("span", { className: "saker-wb-chip" + (reviewData.state === "paused" ? " warn" : "") },
 							reviewData.reasonLabel || (reviewQuery.loading ? "读取中…" : "状态未知")),
@@ -10660,7 +10743,11 @@ function SakerWorkbenchPage(props) {
 								h("div", null, h("strong", null, nextTitle),
 									h("p", null, wbReasonLabel(currentTask.status?.reason) +
 										(gaps.length ? "；具体缺口见资产与文件。" : "。"))),
-								h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setTaskTab("assets"); } }, "查看资产与文件"))),
+								h("div", { className: "saker-wb-row" },
+									h("button", { type: "button", className: "saker-wb-btn", "data-saker-action": "view-gaps",
+										onClick: function () { setTaskTab("assets"); } }, "查看未测与受阻项"),
+									h("button", { type: "button", className: "saker-wb-btn", "data-saker-action": "view-reviews",
+										onClick: focusReviewRecords }, "查看复核记录")))),
 						gaps.length ? h("div", { className: "saker-wb-gap-list" }, gaps.slice(0, 4).map(function (gap, index) {
 							return h("p", { key: index }, (gap.endpoint || "范围") + "： " + (gap.missing || []).join("、"));
 						})) : null),
@@ -11666,6 +11753,8 @@ function SakerHandoffPanel(props) {
 	var root = props.task?.root || {};
 	var overview = props.task?.overview || {};
 	var gaps = overview.gaps || [];
+	var owners = (props.task?.roles?.instances || [])
+		.map(function (item) { return item.roleTitle || item.roleId || ""; }).filter(Boolean);
 	return h("section", { className: "saker-wb-page saker-wb-handoff" },
 		h("div", { className: "saker-wb-intro" },
 			h("div", null, h("div", { className: "saker-wb-eyebrow" }, "测试任务 / 导出报告"),
@@ -11690,6 +11779,7 @@ function SakerHandoffPanel(props) {
 					h("dt", null, "范围"), h("dd", null, data.scope || root.targetSummary || root.title || "未记录"),
 					h("dt", null, "项目 / 环境"), h("dd", null, [data.projectKey, data.environmentId].filter(Boolean).join(" · ") || "未记录"),
 					h("dt", null, "轮次"), h("dd", null, data.roundId || root.roundId || "未记录"),
+					h("dt", null, "负责人 / 交接人"), h("dd", null, owners.length ? owners.join("、") : "未记录负责人"),
 					h("dt", null, "身份"), h("dd", null, (data.identities || []).length ? (data.identities || []).join("、") +
 						(data.identityUnknown ? " · 另有 " + data.identityUnknown + " 条未记录身份" : "") : "未记录身份"),
 					h("dt", null, "结论"), h("dd", null, "有效 " + (data.confirmedFindings || 0) + " 条"),
@@ -12737,17 +12827,30 @@ function SakerFindingsTable(props) {
 	var compact = props.compact === true;
 	var columns = compact
 		? [
-			{ label: "发现", className: "saker-col-finding", width: "58%" },
-			{ label: "等级", className: "saker-col-severity", width: "16%" },
-			{ label: "复核", className: "saker-col-check", width: "26%" }
+			{ label: "发现", className: "saker-col-finding", width: "56%" },
+			{ label: "等级", className: "saker-col-severity", width: "14%" },
+			{ label: "交付", className: "saker-col-delivery", width: "30%" }
 		]
 		: [
-			{ label: "发现", className: "saker-col-finding", width: "42%" },
-			{ label: "等级", className: "saker-col-severity", width: "10%" },
-			{ label: "复核", className: "saker-col-check", width: "15%" },
-			{ label: "目标／环境", className: "saker-col-target", width: "23%" },
-			{ label: "依据", className: "saker-col-action", width: "10%" }
+			{ label: "发现", className: "saker-col-finding", width: "34%" },
+			{ label: "原判断", className: "saker-col-original", width: "11%" },
+			{ label: "依据", className: "saker-col-evidence", width: "13%" },
+			{ label: "人工复核", className: "saker-col-review", width: "13%" },
+			{ label: "交付", className: "saker-col-delivery", width: "12%" },
+			{ label: "目标／环境", className: "saker-col-target", width: "17%" }
 		];
+	function reviewLabel(row) {
+		if (!row.userReview) return "未复核";
+		return ({ supported: "支持", insufficient: "依据不足", superseded: "已更正" })[row.userReview.decision] || row.userReview.decision;
+	}
+	function deliveryLabel(row) {
+		if (!row.delivery) return "待计算";
+		return row.delivery.ready ? "可交付" : "待补证";
+	}
+	function deliveryTitle(row) {
+		return row.delivery && row.delivery.missing && row.delivery.missing.length
+			? row.delivery.missing.join("；") : (row.delivery?.ready ? "当前材料满足交付条件" : "材料或复核尚未满足交付条件");
+	}
 	return h("table", { className: "saker-wb-table saker-findings-table" },
 		h("colgroup", null, columns.map(function (column, index) {
 			return h("col", { key: index, className: column.className, style: { width: column.width } });
@@ -12780,18 +12883,25 @@ function SakerFindingsTable(props) {
 					compact ? null : h("div", { className: "saker-wb-cell-sub saker-findings-mobile-scope", title: targetEnv }, targetEnv)),
 				h("td", { className: "saker-col-severity" }, h("span", { className: "saker-sev sev-" + String(row.severity || "unknown") },
 					({ critical: "严重", high: "高危", medium: "中危", low: "低危", info: "信息" })[row.severity] || "未定级")),
-				h("td", { className: "saker-col-check" }, h("span", { className: "saker-wb-chip " + (row.verificationState === "verified" ? "ok"
-					: (row.verificationState === "candidate" || row.verificationState === "needs-recheck") ? "warn" : "") },
-					wbVerificationLabel(row.verificationState))),
-				compact ? null : h("td", { className: "saker-col-target", title: targetEnv }, targetEnv),
-				compact ? null : h("td", { className: "saker-col-action" },
+				compact ? null : h("td", { className: "saker-col-original" },
+					h("span", { className: "saker-wb-chip " + (row.verificationState === "verified" ? "ok"
+						: (row.verificationState === "candidate" || row.verificationState === "needs-recheck") ? "warn" : "") },
+						wbVerificationLabel(row.verificationState))),
+				compact ? null : h("td", { className: "saker-col-evidence" },
 					h("button", { type: "button", className: "saker-wb-linkbtn", disabled: !hasOriginal,
 						title: hasOriginal ? "打开保存的依据" : "这条发现没有可打开的保存原件",
 						onClick: function (event) {
 							event.stopPropagation();
 							if (props.onOpenOriginal) props.onOpenOriginal(row);
 							else props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId, row.roundId || "");
-						} }, row.evidenceHint || (hasOriginal ? "查看依据" : "原件未保存"))));
+						} }, row.evidenceHint || (hasOriginal ? "查看依据" : "原件未保存")),
+					row.referenceState === "missing" || row.referenceState === "unresolved"
+						? h("span", { className: "saker-wb-cell-sub" }, row.referenceState === "missing" ? "缺引用" : "待解析") : null),
+				compact ? null : h("td", { className: "saker-col-review", title: row.userReview?.note || "" }, reviewLabel(row)),
+				h("td", { className: "saker-col-delivery", title: deliveryTitle(row) },
+					h("span", { className: "saker-wb-chip " + (row.delivery?.ready ? "ok" : row.delivery ? "warn" : "") },
+						deliveryLabel(row))),
+				compact ? null : h("td", { className: "saker-col-target", title: targetEnv }, targetEnv));
 		})));
 }
 function SakerTrafficTable(props) {

@@ -2,6 +2,28 @@ import { outcomeSummary, renderFindingDelivery, renderReproduction } from './del
 import { renderCheckedTsv } from './checked.js';
 import { redactText } from './redaction.js';
 
+// These values participate in delivery preview snapshots. Tests and future
+// migrations can change them explicitly; stale previews must then be rejected.
+export const DELIVERY_SNAPSHOT_VERSIONS = {
+  deliveryPlan: 'delivery-plan/1',
+  template: 'delivery-template/1',
+  privacy: 'redaction/2',
+};
+
+export function truncateUtf8Preview(value, maxBytes = 120000) {
+  const raw = String(value ?? '');
+  const bytes = Buffer.from(raw, 'utf8');
+  let end = Math.min(Math.max(0, Number(maxBytes) || 0), bytes.length);
+  while (end > 0 && end < bytes.length && (bytes[end] & 0xc0) === 0x80) end -= 1;
+  return {
+    text: end === bytes.length ? raw : bytes.subarray(0, end).toString('utf8'),
+    bytes: end,
+    totalBytes: bytes.length,
+    truncated: end < bytes.length,
+    limit: Math.max(0, Number(maxBytes) || 0),
+  };
+}
+
 // Remove common credential fields in shareable evidence. Originals remain local.
 export function redactCredentials(value) {
   return redactText(value);

@@ -36,6 +36,15 @@ test('ui-contract: 卡片头名字不设 min-width、也不设为不可收缩', 
   assert.ok(/text-overflow:ellipsis/.test(rule), '名字仍需省略号作为过长时的降级')
 })
 
+test('ui-contract: MCP 统计区分未知与已确认的零', () => {
+  const page = read('src/client/McpStudioPage.tsx')
+  const locales = read('src/client/locales.ts')
+  assert.ok(page.includes("live?.summary ? live.summary.connected : t('unknown')"), '连接数未知时不能显示 0')
+  assert.ok(page.includes("live?.summary ? live.summary.tools : t('unknown')"), '工具数未知时不能显示 0')
+  assert.ok(page.includes("t('statsNote')"), '统计区缺少未知/零的说明')
+  assert.ok(locales.includes("unknown: '未知'"), '中文未知文案缺失')
+})
+
 test('ui-contract: 窄内容区把服务器名称、端点和状态分行显示', () => {
   const card = read('src/client/ServerCard.tsx')
   const styles = read('src/client/styles.ts')

@@ -73,10 +73,11 @@ export function projectCheckView(check, context = {}) {
   };
 }
 const tsvCell = value => {
-  const text = String(value ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+  const text = redactText(String(value ?? '')).replace(/[\t\r\n]+/g, ' ').trim();
   // Excel 会把 =/+/-/@ 开头的内容当公式；按文本导出时加前缀阻止执行。
   return /^[=+\-@]/.test(text) ? "'" + text : text;
 };
+const safeSegment = value => String(value || 'record').replace(/[^A-Za-z0-9._-]/g, '_').slice(-120) || 'record';
 
 export function projectCounts(checks) {
   const counts = { total: checks.length, ended: 0, executed: 0, checked: 0, unverified: 0, gaps: 0,
@@ -169,7 +170,7 @@ export function buildProjectDeliveryFiles(store, sessionId, runId) {
         if (material.attemptId && attempts.size && !attempts.has(material.attemptId))
           throw new Error('typed evidence belongs to an attempt not referenced by this check');
         const safe = redactValue({ ...material, originalBase64: undefined });
-        const file = 'delivery/evidence/typed/' + evidenceRef + '.json';
+        const file = 'delivery/evidence/typed/' + safeSegment(evidenceRef) + '.json';
         evidenceFiles[file] = JSON.stringify(safe, null, 2) + '\n';
         typedEvidence.push({ id: evidenceRef, checkId: check.checkId, kind: material.kind,
           sourceType: material.sourceType, attemptId: material.attemptId,
@@ -190,7 +191,7 @@ export function buildProjectDeliveryFiles(store, sessionId, runId) {
           throw new Error('浏览器观察归属不一致');
         evidence.browserObservation = redactValue({ ...material, originalBase64: undefined });
         if (material.page?.screenshotBase64) {
-          const file = 'delivery/evidence/screenshots/' + action.actionId + '.png';
+          const file = 'delivery/evidence/screenshots/' + safeSegment(action.actionId) + '.png';
           evidenceFiles[file] = Buffer.from(material.page.screenshotBase64, 'base64');
           evidence.browserObservation.page = { ...evidence.browserObservation.page, screenshotBase64: undefined, screenshotFile: file };
         }
@@ -222,12 +223,17 @@ export function buildProjectDeliveryFiles(store, sessionId, runId) {
         if (!material.originalBase64 || bytes.length !== material.bytes || createHash('sha256').update(bytes).digest('hex') !== material.digest)
           throw new Error('附件正文缺失或摘要、长度不一致');
         const name = String(material.displayName || 'download.bin').replace(/[^A-Za-z0-9._-]/g, '_').slice(-100);
-        const file = 'delivery/evidence/attachments/' + action.actionId + '-' + name;
+        const file = 'delivery/evidence/attachments/' + safeSegment(action.actionId) + '-' + name;
         evidenceFiles[file] = bytes;
-        evidence.attachment = { id: action.attachmentRef, name: material.displayName, file, bytes: bytes.length, digest: material.digest };
-      } catch (error) { missing.push({ kind: 'attachment', id: action.attachmentRef, reason: error.message }); }
+        evidence.attachment = { id: action.attachmentRef, name: redactText(material.displayName), file, bytes: bytes.length, digest: material.digest };
+      } catch (error) {
+        const required = action.attachmentRequired !== false;
+        missing.push({ kind: 'attachment', id: action.attachmentRef, reason: error.message, required,
+          excluded: !required });
+      }
     }
-    evidenceFiles['delivery/evidence/actions/' + action.actionId + '.json'] = JSON.stringify(evidence, null, 2) + '\n';
+    evidenceFiles['delivery/evidence/actions/' + safeSegment(action.actionId) + '.json'] =
+      JSON.stringify(redactValue(evidence), null, 2) + '\n';
   }
   const findingFiles = {};
   for (const findingId of [...new Set(checks.flatMap(check => check.findingRefs || []))]) {
@@ -236,7 +242,7 @@ export function buildProjectDeliveryFiles(store, sessionId, runId) {
       missing.push({ kind: 'finding', id: findingId, reason: '检查引用的 finding 缺失' });
       continue;
     }
-    findingFiles['delivery/evidence/findings/' + findingId + '.json'] = JSON.stringify(redactValue(finding), null, 2) + '\n';
+    findingFiles['delivery/evidence/findings/' + safeSegment(findingId) + '.json'] = JSON.stringify(redactValue(finding), null, 2) + '\n';
   }
   const sourceFiles = {};
   for (const source of sources) {
@@ -279,9 +285,9 @@ export function buildProjectDeliveryFiles(store, sessionId, runId) {
     ...rows.map(row => [row.requirement, row.source, row.result, row.note, row.evidenceRefs.join(', '),
       row.attemptId, row.instanceRevision].map(tsvCell).join('\t'))].join('\n') + '\n';
   const sourceList = sources.length
-    ? sources.map(source => '- ' + (source.displayName || source.sourceId) + '（' + source.sourceRevision + '，' + source.parseState + '）').join('\n')
+    ? sources.map(source => '- ' + redactText(source.displayName || source.sourceId) + '（' + redactText(source.sourceRevision) + '，' + redactText(source.parseState) + '）').join('\n')
     : '没有已保存的来源。';
-  const manifest = {
+  const manifest = redactValue({
     runId: run.runId, state: run.state, sourceSnapshot: run.sourceSnapshot || [],
     sourceDecisionCounts: decisionCounts, sourceDecisions,
     checks: checks.map(check => ({
@@ -297,7 +303,12 @@ export function buildProjectDeliveryFiles(store, sessionId, runId) {
       ...Object.keys(evidenceFiles), ...Object.keys(findingFiles), ...Object.keys(sourceFiles),
       ...(missing.length ? ['delivery/missing.md'] : [])],
     missing,
-  };
+  });
+  const blockingMissing = missing.filter(item => item.kind === 'attachment' && item.required !== false);
+  if (blockingMissing.length) {
+    throw Object.assign(new Error('必要附件无法核验，已阻止导出：' + blockingMissing
+      .map(item => item.id).join('、')), { code: 'delivery-evidence-blocked' });
+  }
   return {
     files: {
       'delivery/project-report.md': redactCredentials(report),

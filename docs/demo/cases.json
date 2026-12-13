@@ -1,0 +1,71 @@
+{
+  "schema": "saker.offline-demo/1",
+  "synthetic": true,
+  "network": false,
+  "cases": [
+    {
+      "id": "normal",
+      "label": "正常",
+      "roundId": "demo:1000",
+      "check": {
+        "asset": "demo.invalid",
+        "check": "登录后访问自己的订单",
+        "status": "not-hit",
+        "evidence": "synthetic-response"
+      },
+      "expected": "已测未命中；有可打开原件；可进入报告，但不证明其他入口安全。"
+    },
+    {
+      "id": "missing-evidence",
+      "label": "缺证",
+      "roundId": "demo:1000",
+      "check": {
+        "asset": "demo.invalid",
+        "check": "跨租户读取订单",
+        "status": "not-tested",
+        "evidence": null
+      },
+      "expected": "记录为已验证但缺引用；保留历史标签，不计入可交付结论。"
+    },
+    {
+      "id": "unattributed",
+      "label": "未归属",
+      "roundId": "",
+      "check": {
+        "asset": "example.invalid",
+        "check": "旧记录未绑定轮次",
+        "status": "blocked",
+        "reason": "旧数据没有可信轮次绑定"
+      },
+      "expected": "单独计入未归属；不塞进当前轮，也不计入本轮覆盖。"
+    },
+    {
+      "id": "blocked",
+      "label": "受阻",
+      "roundId": "demo:1000",
+      "check": {
+        "asset": "demo.invalid",
+        "check": "合成账号失效后的接口检查",
+        "status": "blocked",
+        "reason": "合成账号在检查前失效"
+      },
+      "expected": "显示受阻原因；保留为未完成项，不把 0 当作已覆盖。"
+    },
+    {
+      "id": "corrected",
+      "label": "更正",
+      "roundId": "demo:1000",
+      "check": {
+        "asset": "demo.invalid",
+        "check": "先前判断已更正",
+        "status": "not-tested",
+        "evidence": "synthetic-response-v2"
+      },
+      "review": {
+        "decision": "superseded",
+        "note": "新材料显示旧判断只适用于旧版本"
+      },
+      "expected": "旧判断和理由保留；旧判断不支持交付；新判断只适用新版本，旧报告提示重新预览。"
+    }
+  ]
+}

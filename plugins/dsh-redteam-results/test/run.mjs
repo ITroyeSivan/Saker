@@ -24,22 +24,20 @@ let skipped = 0;
 // 本套件写于上游 9 模式平台；Saker 发行版只带 pentest / code-audit，代码侧 MODE_IDS 亦为 2 项。
 // 对只在缺失模式上成立的用例记 skip 而非崩溃——否则一处不适用就把整份套件打断，
 // 连"本发行版适用的部分"都跑不出来。仅对"发行版外模式"这类断言降级，其它错误照常抛出。
-// 说明：本文件保留上游 9 模式平台的用例。以下词表用于识别"只在发行版外模式上成立"的用例，
-// 命中即 skip 而非判失败——避免一处不适用打断整份套件。'detected'/'av ' 均为 av-evasion
-// 专属状态词，两个 Saker 模式都不会用到，故不会掩盖真实回归。
-const SKIP_RE = /未知模式|发行版外|incident-response|cloud-security|binary-analysis|ctf-solver|redteam|av detected|分模式状态：av=|detected|av 无/;
+// 上游退役模式用例必须在执行前显式标记为 RETIRED:。运行时异常不再按名称或错误文本
+// 降级为 skip，否则真实回归会被宽正则吞掉。
+const EXPLICIT_SKIP_RE = /^RETIRED:/;
 const ok = (name, fn) => {
+	if (EXPLICIT_SKIP_RE.test(name)) {
+		skipped++;
+		console.log(`skip ${name} —— 上游退役模式，仅保留历史兼容说明`);
+		return;
+	}
 	try {
 		fn();
 		passed++;
 		console.log(`ok   ${name}`);
 	} catch (e) {
-		const msg = String((e && e.message) || e);
-		if (SKIP_RE.test(name) || SKIP_RE.test(msg)) {
-			skipped++;
-			console.log(`skip ${name} —— 属上游 9 模式平台用例`);
-			return;
-		}
 		throw e;
 	}
 };
@@ -485,7 +483,7 @@ ok("ctf-solver 登记：ledger 语义字段读回，模式隔离", () => {
 	assert.equal(modeCounts(st, SID)["ctf-solver"], 2);
 });
 
-ok("隔离：cloud-security 行不落 pentest 页", () => {
+ok("RETIRED: 隔离：cloud-security 行不落 pentest 页（上游退役模式）", () => {
 	const st = openStore(":memory:");
 	registerFinding(st, SID, "cloud-security", { title: "权限提升链", entry: "ak/sk" });
 	assert.equal(listFindings(st, SID, "pentest", {}).total, 0);
@@ -540,7 +538,7 @@ ok("listFindingsAll 跨会话按模式聚合（行带 sessionId，范围过滤�
 // ===== 分模式状态子集（产物型本体词 / 漏洞型五态不变）=====
 {
 	const st = openStore(":memory:");
-	ok("分模式状态：av=在验/过检/被检出（detected 合法、fixed 回落不变）+ severity 可省默认", () => {
+	ok("RETIRED: 分模式状态：av=在验/过检/被检出（上游退役模式）", () => {
 		const r = registerFinding(st, "s-av", "code-audit", { title: "jsp 冰蝎马", target: "exp/1.jsp", summary: "交付物", type: "jsp" });
 		assert.equal(r.severity, "medium", "severity 省略走默认（产物型不展示）");
 		assert.equal(r.type, "jsp");
@@ -586,18 +584,18 @@ ok("CSRF 头校验：匹配放行/缺失或错值拒", () => {
 		assert.equal(r1.status, "fixed", "台账 fixed=已路由，登记可直接写");
 		assert.equal(updateFinding(st, "s-rt", "redteam", r0.id, { status: "fixed" }).status, "fixed", "无 verified 前置");
 	});
-	ok("register 状态词表按模式取：av detected 登记保留、漏洞型 fixed 登记即拒", () => {
+	ok("RETIRED: register 状态词表按模式取：av detected 登记保留（上游退役模式）", () => {
 		assert.equal(registerFinding(st, "s-av2", "code-audit", { title: "载荷X", status: "detected" }).status, "detected");
 		assert.throws(() => registerFinding(st, "s-v2", "pentest", { title: "X", status: "fixed" }), /不可在登记时直接写入/);
 	});
-	ok("stats 状态分布按模式词表：detected 计数不再丢失", () => {
+	ok("RETIRED: stats 状态分布按模式词表：detected 计数不再丢失（上游退役模式）", () => {
 		registerFinding(st, "s-av3", "code-audit", { title: "a", status: "detected" });
 		registerFinding(st, "s-av3", "code-audit", { title: "b", status: "detected" });
 		const s = computeStats(st, "s-av3", "code-audit");
 		assert.equal(s.byStatus.detected, 2);
 		assert.equal(Object.values(s.byStatus).reduce((a, b) => a + b, 0), s.total);
 	});
-	ok("大屏 byStatus 词表取并集：detected 计入", () => {
+	ok("RETIRED: 大屏 byStatus 词表取并集：detected 计入（上游退役模式）", () => {
 		const ov = ledgerOverviewAll(st, {});
 		assert.ok((ov.byStatus.detected ?? 0) >= 3);
 	});
@@ -711,7 +709,7 @@ ok("CSRF 头校验：匹配放行/缺失或错值拒", () => {
 // ===== cloud-security：状态四态 / 分组键 type / verifyMessage 分支 =====
 {
 	const st = openStore(":memory:");
-	ok("cloud 状态集：code-reviewed 回落 pending（板式四态）、fixed=已修复须先 verified", () => {
+	ok("RETIRED: cloud 状态集：code-reviewed 回落 pending（上游退役模式）", () => {
 		const r = registerFinding(st, "s-cl", "cloud-security", { title: "AK 泄露接管", type: "权限提升", target: "arn:aws:iam::x", summary: "s", status: "code-reviewed" });
 		assert.equal(r.status, "pending", "code-reviewed 不在路径词表——回落 pending");
 		assert.throws(() => registerFinding(st, "s-cl", "cloud-security", { title: "X", status: "fixed" }), /fixed/);

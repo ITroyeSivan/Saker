@@ -100,11 +100,14 @@ export function captureTaskCost(store, session, event) {
     .run(session.id, event.seq, event.time, event.type, JSON.stringify(record));
 }
 
-export function listOrdinaryReports(store, sessionId, { limit = 20 } = {}) {
-  const take = Math.max(1, Math.min(50, Number(limit) || 20));
-  const roundStartedAt = Number(policyRecord(store, String(sessionId || ''))?.startedAt) || 0;
+export function listOrdinaryReports(store, sessionId, { limit = 20, startedAt, endedAt } = {}) {
+  const take = Math.max(1, Math.min(10000, Number(limit) || 20));
+  const roundStartedAt = startedAt === undefined
+    ? Number(policyRecord(store, String(sessionId || ''))?.startedAt) || 0
+    : Number(startedAt) || 0;
+  const roundEndedAt = endedAt === undefined ? Infinity : Number(endedAt) || Infinity;
   const rows = store.db.prepare('SELECT seq,at,kind,record FROM task_cost_events WHERE session_id=? ORDER BY seq ASC')
-    .all(String(sessionId || '')).filter(row => row.at >= roundStartedAt);
+    .all(String(sessionId || '')).filter(row => row.at >= roundStartedAt && row.at < roundEndedAt);
   const completedTurns = new Set();
   for (const row of rows) {
     if (row.kind !== 'turn/end') continue;

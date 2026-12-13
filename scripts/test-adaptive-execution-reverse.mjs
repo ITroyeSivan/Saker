@@ -19,7 +19,7 @@ try {
       'registered research tool binds seven falsifiable fields and observed inputs to current baseline only'],
     ['task-policy.js', "if (/^(?:subagent(?:_|$)|workflow$|send_message$)/.test(name))", 'if (false)', 'subagent dispatch and relabelled baseline cannot reset deterministic task limits'],
     ['research.js', 'hash([row.endpoint, row.authContext, row.request, row.response, controlledInputs,', 'hash([row.id, row.revision, row.endpoint, row.authContext, row.request, row.response, controlledInputs,', 'subagent dispatch and relabelled baseline cannot reset deterministic task limits'],
-    ['checked.js', 'if (old && rows[i].supplementAttempts', 'if (false && old && rows[i].supplementAttempts', 'supplement count cannot regress and routine model render omits archived packets'],
+    ['checked.js', 'if (previous && rows[i].supplementAttempts', 'if (false && previous && rows[i].supplementAttempts', 'supplement count cannot regress and routine model render omits archived packets'],
   ];
   for (const [file, anchor, mutation, assertion] of cases) {
     const target = path.join(copy, 'plugins/dsh-redteam-results/lib', file), original = fs.readFileSync(target, 'utf8');

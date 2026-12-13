@@ -188,6 +188,40 @@ CREATE TABLE IF NOT EXISTS checked_items (
  updated_at TEXT NOT NULL,
  PRIMARY KEY (session_id, context_key)
 );
+CREATE TABLE IF NOT EXISTS checked_legacy_migrations (
+ session_id TEXT NOT NULL,
+ context_key TEXT NOT NULL,
+ state TEXT NOT NULL,
+ round_id TEXT NOT NULL DEFAULT '',
+ detail TEXT NOT NULL DEFAULT '',
+ migrated_at TEXT NOT NULL,
+ PRIMARY KEY(session_id, context_key)
+);
+CREATE TABLE IF NOT EXISTS checked_round_items (
+ session_id TEXT NOT NULL,
+ round_id TEXT NOT NULL,
+ context_key TEXT NOT NULL,
+ revision INTEGER NOT NULL,
+ record TEXT NOT NULL,
+ attribution TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY (session_id, round_id, context_key)
+);
+CREATE INDEX IF NOT EXISTS idx_checked_round_items_scope
+ ON checked_round_items(session_id, round_id, context_key);
+CREATE TABLE IF NOT EXISTS checked_round_revisions (
+ session_id TEXT NOT NULL,
+ round_id TEXT NOT NULL,
+ context_key TEXT NOT NULL,
+ revision INTEGER NOT NULL,
+ record TEXT NOT NULL,
+ attribution TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ PRIMARY KEY (session_id, round_id, context_key, revision)
+);
+CREATE INDEX IF NOT EXISTS idx_checked_round_revisions_scope
+ ON checked_round_revisions(session_id, round_id, context_key, revision);
 CREATE TABLE IF NOT EXISTS task_context (
  session_id TEXT NOT NULL PRIMARY KEY,
  record TEXT NOT NULL,
@@ -356,7 +390,7 @@ const MIGRATION_COLUMNS = [
 ];
 
 /** 库结构版本。写入 `PRAGMA user_version`，供后续迁移按版本排序与回退。 */
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 14;
 
 /**
  * 库比本构建新时的拒绝错误。
@@ -396,6 +430,75 @@ export function applyColumnMigration(db, table, column, declaration = "TEXT NOT 
 		if (/duplicate column name/i.test(message)) return 'existing';
 		throw new Error(`${table} 迁移列 ${column} 失败：${message}`);
 	}
+}
+
+/**
+ * 旧 checked_items 的第一次归属整理。
+ *
+ * 旧版只有 session_id + context_key，不能只凭 updated_at 或当前轮猜归属。
+ * 这里只迁移能由记录内明确 roundId 唯一证明归属的行；其余留在旧表，
+ * 由 readChecks 继续显示为未归属；坏 JSON 单列为隔离异常。映射表让
+ * 第二次打开、并发打开和故障回滚后都不会把同一行重复迁移或重复计数。
+ */
+function migrateLegacyCheckedRows(db) {
+	const count = { confirmed: 0, unattributed: 0, isolated: 0, skipped: 0 };
+	const rows = db.prepare('SELECT session_id,context_key,record,updated_at FROM checked_items ORDER BY session_id,context_key').all();
+	const mapped = db.prepare('SELECT state,round_id FROM checked_legacy_migrations WHERE session_id=? AND context_key=?');
+	const knownRounds = new Map();
+	const roundsFor = sessionId => {
+		if (knownRounds.has(sessionId)) return knownRounds.get(sessionId);
+		const rounds = new Set();
+		const policy = db.prepare("SELECT record FROM task_policy WHERE session_id=? AND parent_session=''").get(sessionId);
+		if (policy?.record) {
+			try {
+				const startedAt = Number(JSON.parse(policy.record)?.startedAt);
+				if (Number.isSafeInteger(startedAt) && startedAt > 0) rounds.add(sessionId + ':' + startedAt);
+			} catch { /* a damaged policy cannot prove a round */ }
+		}
+		for (const row of db.prepare('SELECT started_at FROM task_rounds WHERE session_id=?').all(sessionId)) {
+			const startedAt = Number(row.started_at);
+			if (Number.isSafeInteger(startedAt) && startedAt > 0) rounds.add(sessionId + ':' + startedAt);
+		}
+		knownRounds.set(sessionId, rounds);
+		return rounds;
+	};
+	const recordMigration = db.prepare(`INSERT INTO checked_legacy_migrations(
+		session_id,context_key,state,round_id,detail,migrated_at
+	) VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,context_key) DO UPDATE SET
+		state=excluded.state,round_id=excluded.round_id,detail=excluded.detail,migrated_at=excluded.migrated_at`);
+	const insertRound = db.prepare(`INSERT OR IGNORE INTO checked_round_items(
+		session_id,round_id,context_key,revision,record,attribution,created_at,updated_at
+	) VALUES(?,?,?,?,?,?,?,?)`);
+	const insertRevision = db.prepare(`INSERT OR IGNORE INTO checked_round_revisions(
+		session_id,round_id,context_key,revision,record,attribution,created_at
+	) VALUES(?,?,?,?,?,?,?)`);
+	const now = new Date().toISOString();
+	for (const row of rows) {
+		if (mapped.get(row.session_id, row.context_key)) { count.skipped += 1; continue; }
+		let record;
+		try { record = JSON.parse(row.record); }
+		catch {
+			recordMigration.run(row.session_id, row.context_key, 'isolated', '', 'legacy-corrupt', now);
+			count.isolated += 1;
+			continue;
+		}
+		const explicit = String(record?.roundId || '').trim();
+		const known = explicit && roundsFor(row.session_id).has(explicit);
+		if (known) {
+			const serialized = JSON.stringify(record);
+			insertRound.run(row.session_id, explicit, row.context_key, 1, serialized,
+				'legacy-explicit-round', row.updated_at || now, row.updated_at || now);
+			insertRevision.run(row.session_id, explicit, row.context_key, 1, serialized,
+				'legacy-explicit-round', row.updated_at || now);
+			recordMigration.run(row.session_id, row.context_key, 'confirmed', explicit, 'explicit-round', now);
+			count.confirmed += 1;
+		} else {
+			const detail = explicit ? 'conflicting-round-binding' : 'missing-round-binding';
+			recordMigration.run(row.session_id, row.context_key, 'unattributed', '', detail, now);
+			count.unattributed += 1;
+		}
+	}
+	return count;
 }
 
 /** 打开（或创建）库并预编译语句。dbPath 传 ":memory:" 供测试。 */
@@ -558,6 +661,7 @@ export function openStore(dbPath) {
 			backfillRoundAttributions(store);
 			backfillRoundObjectIndexes(store);
 			repairRoundScopeAssociations(store);
+			const checkedMigration = migrateLegacyCheckedRows(db);
 			const scopeCount = Number(db.prepare('SELECT COUNT(*) AS n FROM saker_round_scopes').get()?.n || 0);
 			const objectCount = Number(db.prepare('SELECT COUNT(*) AS n FROM saker_round_objects').get()?.n || 0);
 			db.prepare(`INSERT INTO saker_schema_migrations(
@@ -568,6 +672,18 @@ export function openStore(dbPath) {
 				'round_scope_repair_v1', storedVersion, SCHEMA_VERSION,
 				'round-scope-repair-v1', new Date().toISOString(),
 				JSON.stringify({ scopeCount, objectCount }),
+			);
+			const legacyChecked = Number(db.prepare('SELECT COUNT(*) AS n FROM checked_items').get()?.n || 0);
+			db.prepare(`INSERT INTO saker_schema_migrations(
+				migration_id,from_version,to_version,revision,applied_at,details
+			) VALUES(?,?,?,?,?,?) ON CONFLICT(migration_id) DO UPDATE SET
+				from_version=excluded.from_version,to_version=excluded.to_version,
+				revision=excluded.revision,applied_at=excluded.applied_at,details=excluded.details`).run(
+				'checked_round_items_v1', storedVersion, SCHEMA_VERSION,
+				'checked-round-items-v1', new Date().toISOString(),
+				JSON.stringify({ legacyUnattributed: legacyChecked,
+					confirmed: checkedMigration.confirmed, unattributed: checkedMigration.unattributed,
+					isolated: checkedMigration.isolated, skipped: checkedMigration.skipped }),
 			);
 			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 			db.exec('COMMIT');

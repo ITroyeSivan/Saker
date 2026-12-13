@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertReleaseLinks } from './lib/release-links.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // 反向检查要能把"发布目录"指到一份被改坏的副本上，所以留一个显式覆盖口。
@@ -71,6 +72,7 @@ const currentVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8
 const currentName = `Saker-${currentVersion}-desktop`;
 assert(dirs.includes(currentName), `current release directory is missing: ${currentName}`);
 const currentDir = join(releases, currentName);
+assertReleaseLinks(currentDir);
 const buildInfo = JSON.parse(readFileSync(join(currentDir, 'build-info.json'), 'utf8'));
 const currentManifest = JSON.parse(readFileSync(join(currentDir, 'packages.json'), 'utf8'));
 const manifestSha256 = createHash('sha256').update(JSON.stringify(currentManifest)).digest('hex');

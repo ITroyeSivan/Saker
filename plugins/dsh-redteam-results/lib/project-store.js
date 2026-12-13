@@ -733,6 +733,7 @@ export function beginProjectAction(store, sessionId, runId, checkId, input = {})
       targetUrl: optionalText(input.targetUrl, 2000),
       toolName: optionalText(input.toolName, 100),
       toolArguments: optionalText(input.toolArguments, 8000),
+      attachmentRequired: input.attachmentRequired !== false,
       nativeTool: input.nativeTool === true,
       startedAt: nowIso(), endedAt: '', pageRef: '', requestRef: '', attachmentRef: '',
       error: null, sideEffectUnknown: false,

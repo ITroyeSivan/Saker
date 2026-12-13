@@ -48,7 +48,8 @@ function harness(name, sessionId, props = {}, extras = {}) {
   sandbox.h = sandbox.React.createElement;
   sandbox.STATUS_LABEL = { pending: '待验证', verified: '已验证' };
   runInNewContext(source.slice(source.indexOf('function statusTextFor('), source.indexOf('function download(', source.indexOf('function statusTextFor('))), sandbox);
-  runInNewContext(componentSource + '; this.component = ' + name, sandbox);
+  const wbCommandSource = source.slice(source.indexOf('function wbStableJson('), source.indexOf('function wbQueryNotices('));
+  runInNewContext(componentSource + ';' + wbCommandSource + '; this.component = ' + name, sandbox);
   // effects 每轮清空：真实 React 只在本次渲染后跑本轮 effect，累积会让旧闭包一起跑，测出假结果。
   function render() { cursor = 0; effects.length = 0; return sandbox.component({ sessionId, ...props }); }
   function nodes(node) { if (!node || typeof node !== 'object') return []; return [node, ...node.children.flat(Infinity).flatMap(nodes)]; }
@@ -95,7 +96,7 @@ const retiredSettingsTests = new Map([
   ['Desktop scene result view branches free/cases and competition without duplicate tabs', 'project-ui + three-scenes']
 ]);
 async function test(name, fn) {
-  if (retiredSettingsTests.has(name)) {
+  if (retiredSettingsTests.has(name) && process.env.SAKER_RUN_RETIRED !== '1') {
     console.log('skip ' + name + ' — retired Saker session-settings UI; replacement: ' + retiredSettingsTests.get(name));
     return;
   }
@@ -149,7 +150,7 @@ try {
         .map(child => child.children.map(part => typeof part === 'string' ? part : part?.children?.join('') || '').join(''));
     }
     assert.deepEqual(labels(blankBar), ['提示词模板']);
-    const workMode = ui.find(n => n.type === 'button' && n.props && n.props['aria-haspopup'] === 'listbox' && n.props['aria-label'] === '工作方式');
+    const workMode = ui.find(n => n.type === 'button' && n.props && n.props['aria-haspopup'] === 'listbox' && n.props['aria-label'] === '下一条消息工作方式');
     assert(workMode, 'work mode must use the compact Saker dropdown');
     assert(!ui.find(n=>String(n.props.className||'').includes('dsh-chat-status-chip')));
     assert(!ui.button('更多'), 'removed Saker session-settings menu must not return');
@@ -718,7 +719,7 @@ try {
   await test('测试结果主视图先显示正在验证的具体问题与下一步', async () => {
     const view = harness('ResearchView', 'research-panel');
     await view.mount();
-    await new Promise(setImmediate);
+    await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(view.state[0].total, 1, 'index must load without a manual click');
     assert(view.find(node => node.type === 'button' && JSON.stringify(node.children).includes('Fixture boundary')));
     assert(!JSON.stringify(view.state[0]).includes('private fixture baseline'), 'index must not copy raw response bodies');
@@ -1698,7 +1699,9 @@ try {
   await test('执行表使用已定义的选中键，页面有可恢复的错误边界', async () => {
     assert(!source.includes('className: selectedKey === key'),'execution table must not reference the undefined selectedKey');
     assert(source.includes('className: selectionKey === key'),'execution rows must use the existing selection key');
-    assert.match(source, /id: "verified", label: "已验证漏洞", total: severity\.total,/, 'the first overview row starts with verified findings');
+    assert.match(source, /id: "verified", label: "记录为已验证", total: summary\.verifiedRecords \?\? severity\.total,/, 'the first overview row starts with verified records');
+    assert.match(source, /missingReferences/, 'overview must expose missing-reference count');
+    assert.match(source, /deliverable/, 'overview must expose deliverable count');
     assert.match(source, /id: "pending", label: "待复核发现", total: summary\.pending \|\| 0,/, 'pending findings use the shared needs-recheck predicate');
     assert(source.includes('onClick: metric.action'),'the overview counts must stay clickable into the same filter');
     assert(source.includes('props.onOpenFindings.bind(null, { verification: "verified" })'),'the verified count opens the same filtered finding list');
@@ -2085,6 +2088,56 @@ try {
     assert(source.includes('请求独立复核'), 'the candidate detail must expose a reviewer entry');
     assert(source.includes('props.workerReview'), 'review output must remain attached to the candidate that requested it');
     assert(modeSource.includes("var knownScene = SCENE_DEFS.find(function (item) { return item.id === SCENE_BY_PRESET[snap.currentPreset]; });"), 'a known preset must show its Chinese scene label before the scene API returns');
+  });
+
+  await test('work mode keeps the latest valid selection when an older save returns late', async () => {
+    const id = 'work-mode-order';
+    sessionMap.set(id, { id, header: { agentPreset: 'pentest' } });
+    const pending = [];
+    const ui = harness('ChatSetup', id, { blank: true }, {
+      console,
+      api: async (endpoint, payload) => {
+        if (endpoint === 'chat.settings') return { ok: true, phase: 'preparing',
+          scene: { sceneId: 'free', title: 'Web 安全测试' }, policy: null,
+          agentRunning: false, active: 0, attention: [] };
+        if (endpoint === 'workbench.query' && payload.kind === 'analysisMethods.list')
+          return { ok: true, data: [{ id: 'wish-review', title: 'Web 安全测试',
+            ref: { ownerKey: 'builtin', id: 'wish-review', version: '1', digest: 'fixture' } }],
+            nextChoice: { mode: 'reference' }, selectionRevision: 0 };
+        if (endpoint === 'workbench.command')
+          return new Promise(resolve => pending.push({ resolve, payload }));
+        return { ok: true, data: [] };
+      },
+    });
+    await ui.mount();
+    await new Promise(setImmediate);
+    ui.render();
+    const trigger = ui.find(node => node.type === 'button'
+      && node.props?.['aria-label'] === '下一条消息工作方式');
+    assert(trigger, 'work mode trigger must exist');
+    assert.equal(trigger.props.disabled, false, 'work mode trigger must be enabled after method catalog loads');
+    await trigger.props.onClick();
+    assert(ui.find(node => String(node.props?.className || '').includes('dsh-chat-method-menu')),
+      'work mode menu must open');
+    const option = label => ui.find(node => node.type === 'button'
+      && String(node.props?.className || '').includes('dsh-chat-method-option')
+      && JSON.stringify(node.children || []).includes(label));
+    const chatOption = option('只使用 dsh 原生能力');
+    const webOption = option('注入 Web 安全测试');
+    assert(chatOption && webOption, 'both work mode options must be visible');
+    chatOption.props.onClick();
+    webOption.props.onClick();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(pending.length, 2, 'both selections must be in flight');
+    pending[1].resolve({ ok: true, result: { selection: { mode: 'reference' }, selectionRevision: 2 } });
+    await new Promise(setImmediate);
+    pending[0].resolve({ ok: true, result: { selection: { mode: 'raw' }, selectionRevision: 1 } });
+    await new Promise(setImmediate);
+    ui.render();
+    const current = ui.find(node => node.type === 'button'
+      && node.props?.['aria-label'] === '下一条消息工作方式');
+    assert(JSON.stringify(current.children || []).includes('Web 安全测试'),
+      'the later valid selection must win; an older late response must not overwrite it');
   });
 } finally {
   for (const dispose of disposers.reverse()) await dispose();

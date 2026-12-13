@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { productPluginDirectories } from './lib/product-plugins.mjs'
 import { checkPublicContent } from './lib/public-content.mjs'
+import { assertReleaseLinks } from './lib/release-links.mjs'
 
 if (process.platform !== 'win32') throw new Error('Desktop release packaging currently supports Windows only.')
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -50,7 +51,12 @@ const shippedScriptLib = [
   'scripts/lib/desktop-launch.ps1',
   'scripts/lib/desktop-prune-auth-cookies.mjs',
 ]
-for (const file of ['scripts/install-desktop.mjs', 'scripts/restore-desktop.mjs', 'scripts/update-desktop-shortcut.mjs', ...shippedScriptLib, 'docs/getting-started.md', 'docs/plugin-list.md', 'docs/features.md', 'docs/boundaries.md', 'docs/development.md', 'docs/release-format.md', ...media, 'benchmarks/task-effects/README.md', `docs/release-v${version}.md`]) {
+for (const file of ['scripts/install-desktop.mjs', 'scripts/restore-desktop.mjs', 'scripts/update-desktop-shortcut.mjs', ...shippedScriptLib,
+  'docs/getting-started.md', 'docs/plugin-list.md', 'docs/features.md', 'docs/boundaries.md', 'docs/development.md',
+  'docs/release-format.md', 'docs/host-capabilities.md', 'docs/architecture.md',
+  'docs/demo/README.md', 'docs/demo/cases.json', 'docs/demo/expected.md',
+  'LICENSE', 'THIRD_PARTY_NOTICES.md',
+  ...media, 'benchmarks/task-effects/README.md', `docs/release-v${version}.md`]) {
   const destination = join(payload, file)
   mkdirSync(dirname(destination), { recursive: true })
   copyFileSync(join(root, file), destination)
@@ -60,6 +66,7 @@ const readme = readFileSync(join(payload, 'README.md'), 'utf8')
 const missingMedia = [...new Set([...readme.matchAll(/docs\/media\/[A-Za-z0-9._-]+/g)].map(match => match[0]))]
   .filter(rel => !existsSync(join(payload, rel)))
 if (missingMedia.length) throw new Error(`Release README references media that is not shipped: ${missingMedia.join(', ')}`)
+assertReleaseLinks(payload)
 // Copy only user documentation, never recursive development directories.
 writeFileSync(join(payload, 'packages.json'), JSON.stringify(manifest, null, 2) + '\n')
 writeFileSync(join(payload, 'build-info.json'), JSON.stringify({

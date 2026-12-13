@@ -17,6 +17,8 @@ export type StudioLocaleKey =
   | 'statEnabled'
   | 'statConnected'
   | 'statTools'
+  | 'statsNote'
+  | 'unknown'
   | 'addServer'
   | 'removeServer'
   | 'confirmRemoveServer'
@@ -129,6 +131,8 @@ export const en: Record<StudioLocaleKey, string> = {
   statEnabled: 'Enabled',
   statConnected: 'Connected',
   statTools: 'Tools',
+  statsNote: 'Connecting or failed reads show Unknown; 0 means the server confirmed no available item.',
+  unknown: 'Unknown',
   addServer: 'Add server',
   removeServer: 'Remove server',
   confirmRemoveServer: 'Click again to confirm removal',
@@ -242,6 +246,8 @@ export const zh: Record<StudioLocaleKey, string> = {
   statEnabled: '已启用',
   statConnected: '已连接',
   statTools: '工具',
+  statsNote: '连接中或读取失败显示未知；0 表示已确认没有可用项。',
+  unknown: '未知',
   addServer: '添加服务器',
   removeServer: '删除服务器',
   confirmRemoveServer: '再次点击确认删除',

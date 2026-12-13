@@ -939,13 +939,14 @@ function createStudioPage(face, t, pollStatus, diagnose, clearExecutions, refres
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsh-mcs-stat dsh-mcs-stat--ok", children: [
           /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("statConnected") }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("strong", { children: live?.summary.connected ?? 0 })
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("strong", { children: live?.summary ? live.summary.connected : t("unknown") })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsh-mcs-stat dsh-mcs-stat--accent", children: [
           /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: t("statTools") }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("strong", { children: live?.summary.tools ?? 0 })
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("strong", { children: live?.summary ? live.summary.tools : t("unknown") })
         ] })
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsh-mcs-stats-note", children: t("statsNote") }),
       pasteOpen && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsh-mcs-drawer", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "dsh-mcs-drawer-inner", children: [
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("small", { style: { color: "var(--dsw-alias-label-secondary)" }, children: t("pasteJsonHint") }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "dsh-mcs-presets", children: SERVER_PRESETS.map((preset) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
@@ -1563,6 +1564,8 @@ var en = {
   statEnabled: "Enabled",
   statConnected: "Connected",
   statTools: "Tools",
+  statsNote: "Connecting or failed reads show Unknown; 0 means the server confirmed no available item.",
+  unknown: "Unknown",
   addServer: "Add server",
   removeServer: "Remove server",
   confirmRemoveServer: "Click again to confirm removal",
@@ -1675,6 +1678,8 @@ var zh = {
   statEnabled: "\u5DF2\u542F\u7528",
   statConnected: "\u5DF2\u8FDE\u63A5",
   statTools: "\u5DE5\u5177",
+  statsNote: "\u8FDE\u63A5\u4E2D\u6216\u8BFB\u53D6\u5931\u8D25\u663E\u793A\u672A\u77E5\uFF1B0 \u8868\u793A\u5DF2\u786E\u8BA4\u6CA1\u6709\u53EF\u7528\u9879\u3002",
+  unknown: "\u672A\u77E5",
   addServer: "\u6DFB\u52A0\u670D\u52A1\u5668",
   removeServer: "\u5220\u9664\u670D\u52A1\u5668",
   confirmRemoveServer: "\u518D\u6B21\u70B9\u51FB\u786E\u8BA4\u5220\u9664",
@@ -1800,6 +1805,7 @@ var CSS_TEXT = String.raw`
 
 /* ---- overview strip ---- */
 .dsh-mcs-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.dsh-mcs-stats-note{margin-top:6px;color:var(--dsw-alias-label-secondary);font-size:calc(var(--dsh-content-font-size,14px) * .86);line-height:1.5}
 .dsh-mcs-stat{position:relative;overflow:hidden;padding:12px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
 .dsh-mcs-stat>span{display:block;color:var(--dsw-alias-label-tertiary);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:650;line-height:15px;text-transform:uppercase;letter-spacing:.07em}
 .dsh-mcs-stat>strong{display:block;margin-top:4px;font-size:22px;line-height:30px;font-weight:700;letter-spacing:-.02em;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}

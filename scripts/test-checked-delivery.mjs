@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js';
 import { saveChecks, readChecks, renderCheckedTsv } from '../plugins/dsh-redteam-results/lib/checked.js';
 import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js';
+import { startTaskPolicy } from '../plugins/dsh-redteam-results/lib/task-policy.js';
 import { verificationBasis } from '../lib/verification-basis.mjs';
 let failed = 0;
 async function test(name, fn) {
@@ -91,6 +92,88 @@ try {
       assert.throws(() => saveChecks(store, 'bad', [{ ...base, ...patch }]));
     }
     assert(renderCheckedTsv([{ ...base, asset: '=SUM(1)' }]).includes("'=SUM(1)"));
+  });
+  await test('round reads isolate revisions and keep legacy rows unattributed', () => {
+    const sid = 'rounds';
+    startTaskPolicy(store, sid, { mode: 'regular', question: 'round fixture', budget: { workers: 0 } }, 1000);
+    const row = { ...base, entryId: 'round-key', asset: 'demo.invalid', check: 'round check' };
+    saveChecks(store, sid, [{ ...row, status: 'not-tested', executed: false, evidenceIds: [] }], { roundId: sid + ':1000' });
+    store.db.prepare('INSERT INTO task_rounds(session_id,started_at,record) VALUES(?,?,?)')
+      .run(sid, 1000, JSON.stringify({ startedAt: 1000, endedAt: 1060 }));
+    const policyRow = store.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get(sid);
+    const policy = JSON.parse(policyRow.record);
+    policy.startedAt = 1060;
+    store.db.prepare('UPDATE task_policy SET record=? WHERE session_id=?').run(JSON.stringify(policy), sid);
+    saveChecks(store, sid, [{ ...row, status: 'blocked', reason: 'fixture blocked', executed: false, evidenceIds: [] }], { roundId: sid + ':1060' });
+    const a = readChecks(store, sid, { roundId: sid + ':1000' });
+    const b = readChecks(store, sid, { roundId: sid + ':1060' });
+    assert.equal(a.length, 1);
+    assert.equal(a[0].status, 'not-tested');
+    assert.equal(b.length, 1);
+    assert.equal(b[0].status, 'blocked');
+    assert.deepEqual(readChecks(store, sid).map(item => item.roundId).sort(), [sid + ':1000', sid + ':1060']);
+    const revisionBefore = Number(b[0].revision);
+    saveChecks(store, sid, [{ ...row, status: 'blocked', reason: 'fixture blocked v2', executed: false, evidenceIds: [] }], { roundId: sid + ':1060' });
+    const revised = readChecks(store, sid, { roundId: sid + ':1060' })[0];
+    assert.equal(revised.revision, revisionBefore + 1);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM checked_round_revisions WHERE session_id=? AND round_id=?').get(sid, sid + ':1060').n, 2);
+    assert.throws(() => saveChecks(store, sid, [{ ...row, status: 'not-tested', executed: false, evidenceIds: [] }],
+      { roundId: sid + ':1060', expectedRevision: revisionBefore }), error => error.code === 'checked-revision-conflict');
+    store.db.prepare('INSERT INTO checked_items(session_id,context_key,record,updated_at) VALUES(?,?,?,?)')
+      .run(sid, 'legacy-key', JSON.stringify({ ...base, entryId: 'legacy', asset: 'legacy.invalid',
+        check: 'legacy check', status: 'not-tested', executed: false, evidenceIds: [] }), new Date().toISOString());
+    const withLegacy = readChecks(store, sid);
+    assert.equal(withLegacy.length, 3);
+    assert.equal(withLegacy.filter(item => item.attribution === 'legacy-unattributed').length, 1);
+    assert.equal(readChecks(store, sid, { roundId: sid + ':1060' }).length, 1);
+    assert.throws(() => readChecks(store, sid, { roundId: sid + ':9999' }), /unknown/);
+    assert.throws(() => readChecks(store, sid, { roundId: 'other:1000' }), /belong/);
+    assert.throws(() => readChecks(store, sid, { roundId: '' }), /must not be empty/);
+    assert.throws(() => readChecks(store, sid, { roundId: sid + ':abc' }), /invalid/);
+    assert.throws(() => saveChecks(store, sid, [{ ...row, status: 'not-tested', executed: false, evidenceIds: [] }],
+      { roundId: sid + ':1000' }), error => error.code === 'round-read-only');
+    assert.equal(readChecks(store, sid, { roundId: sid + ':1000' })[0].status, 'not-tested');
+    assert.equal(readChecks(store, sid, { roundId: sid + ':1060' })[0].status, 'blocked');
+    const reopened = openStore(path.join(home, 'redteam-results', 'results.db'));
+    try { assert.equal(readChecks(reopened, sid).length, 3); } finally { reopened.close(); }
+  });
+  await test('concurrent writers cannot silently overwrite a confirmed revision', () => {
+    const second = openStore(path.join(home, 'redteam-results', 'results.db'));
+    try {
+      const row = { ...base, entryId: 'concurrent', asset: 'demo.invalid', check: 'concurrent check' };
+      saveChecks(store, 'concurrent', [{ ...row, status: 'not-tested', executed: false, evidenceIds: [] }]);
+      const revision = readChecks(store, 'concurrent')[0].revision;
+      saveChecks(store, 'concurrent', [{ ...row, status: 'blocked', reason: 'first writer', executed: false, evidenceIds: [] }],
+        { expectedRevision: revision });
+      assert.throws(() => saveChecks(second, 'concurrent', [{ ...row, status: 'blocked', reason: 'second writer', executed: false, evidenceIds: [] }],
+        { expectedRevision: revision }), error => error.code === 'checked-revision-conflict');
+      assert.equal(readChecks(store, 'concurrent')[0].reason, 'first writer');
+    } finally { second.close(); }
+  });
+  await test('legacy checked rows are classified without pretending corruption is readable', () => {
+    store.db.prepare('INSERT INTO checked_items(session_id,context_key,record,updated_at) VALUES(?,?,?,?)')
+      .run('rounds', 'legacy-key-2', JSON.stringify({ ...base, entryId: 'legacy-2', asset: 'legacy2.invalid',
+        check: 'legacy check 2', status: 'not-tested', executed: false, evidenceIds: [] }), new Date().toISOString());
+    store.db.prepare('INSERT INTO checked_items(session_id,context_key,record,updated_at) VALUES(?,?,?,?)')
+      .run('rounds', 'legacy-corrupt', '{not-json', new Date().toISOString());
+    const rows = readChecks(store, 'rounds');
+    assert.equal(rows.filter(row => row.attribution === 'legacy-unattributed').length, 2);
+    assert.equal(rows.filter(row => row.attribution === 'legacy-corrupt').length, 1);
+    assert.equal(rows.filter(row => row.attribution === 'legacy-corrupt')[0].status, 'blocked');
+  });
+  await test('TSV redacts inline credentials and protects cells', () => {
+    const row = { ...base, asset: 'demo.invalid/?token=SYNTH_ASSET_42', check: 'label api_key=SYNTH_CHECK_42' };
+    const tsv = renderCheckedTsv([row]);
+    assert(!tsv.includes('SYNTH_ASSET_42'));
+    assert(!tsv.includes('SYNTH_CHECK_42'));
+    assert(tsv.includes('demo.invalid') && tsv.includes('label'));
+    assert.equal(tsv.trimEnd().split('\n').length, 2);
+    for (const line of tsv.trimEnd().split('\n')) assert.equal(line.split('\t').length, 3);
+    const risky = renderCheckedTsv([{ ...base, asset: '\t=SUM(1)', check: 'a\tb\nc' }]);
+    const cells = risky.trimEnd().split('\n')[1].split('\t');
+    assert.equal(cells.length, 3);
+    assert(cells[0].startsWith("'=SUM"));
+    assert(!cells[1].includes('\n'));
   });
   await test('registered checked tool uses actual current pentest session and supports readback', async () => {
     const tools = new Map();

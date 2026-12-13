@@ -31,6 +31,7 @@ const CSS_TEXT = String.raw`
 
 /* ---- overview strip ---- */
 .dsh-mcs-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.dsh-mcs-stats-note{margin-top:6px;color:var(--dsw-alias-label-secondary);font-size:calc(var(--dsh-content-font-size,14px) * .86);line-height:1.5}
 .dsh-mcs-stat{position:relative;overflow:hidden;padding:12px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
 .dsh-mcs-stat>span{display:block;color:var(--dsw-alias-label-tertiary);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:650;line-height:15px;text-transform:uppercase;letter-spacing:.07em}
 .dsh-mcs-stat>strong{display:block;margin-top:4px;font-size:22px;line-height:30px;font-weight:700;letter-spacing:-.02em;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}

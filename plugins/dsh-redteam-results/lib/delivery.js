@@ -18,6 +18,9 @@ const GAP_LABELS = {
   'independent-impact-verification-missing': '缺独立影响验证',
   'actual-evidence-missing': '缺实际依据',
   'judgment-basis-missing': '缺判定依据',
+  'user-evidence-insufficient': '人工复核认为依据不足',
+  'judgment-superseded': '原判断已被更正',
+  'user-evidence-stale': '人工复核所依据的原件已变化',
 }
 
 export function deliveryMaterialDigest(finding) {
@@ -98,6 +101,7 @@ export function findingDeliveryState(finding) {
   const reproductionRefs = Array.isArray(method?.verification?.evidenceIds) ? method.verification.evidenceIds.filter(Boolean) : []
   const validation = finding.evidenceReferenceValidation
   const judgment = finding.judgmentValidation || validation
+  const userReview = finding.userEvidenceReview
   const invalidActualRefs = validation?.missing?.length || 0
   const invalidReproductionRefs = validation?.reproductionMissing?.length || 0
   if (invalidActualRefs) gaps.push('actual-evidence-reference-invalid')
@@ -121,6 +125,11 @@ export function findingDeliveryState(finding) {
   const reviewComplete = ['critical', 'high', 'medium', 'low'].includes(finding.secondRating)
     && text(finding.secondRatingNote);
   if (reviewClaimed && !reviewComplete) gaps.push('independent-review-missing')
+  // 人工依据复核是当前资格的一部分，不是历史标签。旧判断保留在历史里，
+  // 但被否定、被更正或已随原件版本变化的判断不能继续进入有效成果。
+  if (userReview && userReview.headState === 'stale') gaps.push('user-evidence-stale')
+  if (userReview && ['insufficient', 'superseded'].includes(String(userReview.decision || '')))
+    gaps.push(String(userReview.decision) === 'superseded' ? 'judgment-superseded' : 'user-evidence-insufficient')
   if (!text(finding.impact) || !text(finding.evidence)) gaps.push('impact-or-evidence-reference-missing')
   if (!PROOF_KINDS.includes(finding.proofKind) || ['fingerprint', 'interaction'].includes(finding.proofKind)) gaps.push('impact-proof-kind-missing')
   if (method && method.verification.status !== 'verified') gaps.push('reproduction-not-executed')
@@ -159,7 +168,14 @@ export function outcomeSummary(findings = []) {
     const key = JSON.stringify([finding.sessionId, state.method.endpoint, state.method.mechanism])
     const prior = unique.get(key)
     // Preserve the strongest reviewed proof for a duplicate mechanism/entry.
-    if (!prior || (state.rce && !prior.state.rce) || (state.rce === prior.state.rce && state.reproductionVerified && !prior.state.reproductionVerified)) unique.set(key, { finding, state })
+    if (!prior) unique.set(key, { finding, state,
+      sources: [{ findingId: finding.id, title: finding.title, severity: finding.severity }] })
+    else {
+      prior.sources.push({ findingId: finding.id, title: finding.title, severity: finding.severity })
+      if ((state.rce && !prior.state.rce)
+        || (state.rce === prior.state.rce && state.reproductionVerified && !prior.state.reproductionVerified))
+        unique.set(key, { ...prior, finding, state })
+    }
   }
   const outcomes = [...unique.values()]
   return { confirmedFindings: outcomes.length, confirmedRce: outcomes.filter(item => item.state.rce).length,

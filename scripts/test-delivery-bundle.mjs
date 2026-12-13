@@ -173,6 +173,13 @@ try {
     saveChecks(store, 's1', [{ ...check, status: 'blocked', reason: 'preview stale fixture' }]);
     await assert.rejects(dispatch({}, store, 'delivery.bundle', { sessionId: 's1', expectedSnapshot: preview.snapshot }),
       /内容已变化/);
+    const refreshed = await dispatch({}, store, 'delivery.bundle', { sessionId: 's1', preview: true });
+    const redownloaded = await dispatch({}, store, 'delivery.bundle', {
+      sessionId: 's1', expectedSnapshot: refreshed.snapshot,
+    });
+    assert.equal(redownloaded.ok, true);
+    assert.equal(zipContents(Buffer.from(redownloaded.archive, 'base64'))['delivery/checked.tsv']
+      .includes('受阻'), true);
     saveChecks(store, 's1', [check]);
     assert.equal((await dispatch({}, store, 'delivery.bundle', { sessionId: 'other' })).confirmedFindings, 0);
     await assert.rejects(dispatch({}, store, 'delivery.bundle', {}), /sessionId/);
@@ -195,6 +202,16 @@ try {
     runInNewContext(source.slice(start, end) + '; downloadArchive("fixture.zip", "AAEC//4=");', context);
     assert.equal(received[0], 'fixture.zip'); assert.deepEqual(Buffer.from(received[1]), Buffer.from([0, 1, 2, 255, 254]));
     assert.equal(received[2], 'application/zip');
+  });
+  await test('preview invalidates on check revision even when TSV bytes are unchanged', async () => {
+    const check = { assetId: 'snapshot-asset', entryId: 'snapshot-check', endpoint: method.endpoint,
+      methodVersion: 'v1', authContext: 'fixture', requestRevision: 'r1', status: 'not-tested',
+      executed: false, evidenceIds: [], asset: 'demo.invalid', check: 'snapshot check' };
+    saveChecks(store, 'snapshot-only', [check]);
+    const preview = await dispatch({}, store, 'delivery.bundle', { sessionId: 'snapshot-only', preview: true });
+    saveChecks(store, 'snapshot-only', [{ ...check, reason: 'same rendered TSV, different revision' }]);
+    await assert.rejects(dispatch({}, store, 'delivery.bundle',
+      { sessionId: 'snapshot-only', expectedSnapshot: preview.snapshot }), /内容已变化/);
   });
 } finally { for (const dispose of disposers.reverse()) await dispose();  store.close(); fs.rmSync(home, { recursive: true, force: true }); }
 process.exitCode = failed ? 1 : 0;

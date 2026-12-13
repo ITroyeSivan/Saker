@@ -24,7 +24,7 @@ import fs from "node:fs";
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { buildDeliveryFiles, zipDelivery } from './bundle.js';
+import { buildDeliveryFiles, zipDelivery, DELIVERY_SNAPSHOT_VERSIONS, truncateUtf8Preview } from './bundle.js';
 import { saveTaskContext, readTaskContext, readTaskRecord, taskContextView } from './task-context.js';
 import { stageMethodPackage, readMethodPackage, methodPackageState, recordMethodReview, activateMethodPackage, listMethodPackages, activeMethodPackage } from './method-packages.js';
 import { createResearch, observeResearch, assessResearch, closeResearch, researchDetail, researchIndex, researchGroups, researchNext, compactResearchResult } from './research.js';
@@ -39,7 +39,7 @@ import { runEffectJob, readEffectJob } from './effect-jobs.js';
 import { startTaskPolicy, updateTaskProgress, taskPolicyStatus, readTaskPolicy, taskExecutionGuard, taskPrompt, taskPromptStable, taskOverview, chooseTaskMode, pauseTaskPolicy, resumeTaskPolicy, archiveTaskRound, takeTaskContinuation, finishTaskOnTurnEnd, checkpointTask, setTaskInteraction, setTaskWorkers, setTaskExplain, setTaskActionLimits, setTaskMode, setTaskBudget, updateTaskFromChat, applyPendingTaskChange, cancelPendingTaskChange, targetTrafficDenial, excludedPathDenial, effectivePolicy, confirmTaskCheckpoint, isHumanUserMessage, resumeTurnEndedTask } from './task-policy.js';
 import { projectContinuation, projectTurnDecision, markProjectContinuation, pauseProjectRun, resumeProjectRun, projectExecutableChecks, selectProjectCheck, startProjectTask, startProjectRetest, setProjectRunState, completeProjectRun, recoverInterruptedProjectRuns, synchronizeStoppedProjectRun, pauseProjectContinuation, resumeProjectContinuation, captureProjectNativeEvent } from './project-runtime.js';
 import { activeProjectRun, readProjectRun, listProjectRuns, listProjectChecks, listProjectSources, readProjectSource, listProjectActions, defineProjectChecks, recordProjectCheck, readProjectCheck, upsertProjectSource, beginProjectAction, finishProjectAction, reconcileProjectAction, saveProjectBrowserObservation, projectObservationRefs, saveProjectEvidence, reopenProjectCheck, projectDocumentKey } from './project-store.js';
-import { zipProjectDelivery, projectCounts, projectCheckView } from './project-delivery.js';
+import { buildProjectDeliveryFiles, zipProjectDelivery, projectCounts, projectCheckView } from './project-delivery.js';
 import { startBrowserSession } from './browser-session.js';
 import { executeProjectHttp } from './project-execution.js';
 import { columnNumber, readDocumentSection, readDocumentSections } from './project-documents.js';
@@ -121,7 +121,7 @@ import { deleteKnowledgeSource, importKnowledgeBuffer, importKnowledgePath, impo
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import { sessionWorkingDirectory, ensureWorkingDirectory } from 'dsh-saker/working-directory';
 import { readInventory } from 'dsh-saker/asset-inventory';
-import { saveChecks, readChecks, compactChecks, renderCheckedTsv } from './checked.js';
+import { saveChecks, readChecks, compactChecks, renderCheckedTsv, checkedKey } from './checked.js';
 import { workbenchQuery, workbenchCommand } from './workbench.js';
 import { pauseRootForNativeStop } from './native-stop.js';
 import { openStore, registerFinding, updateFinding, removeFinding, getFinding, allFindings, listFindings, listFindingsAll, groupByTarget, groupByTargetAll, computeStats, computeStatsAll, modeCounts, modeCountsAll, ledgerOverview, ledgerOverviewAll, getMeta, setMeta, SEVERITIES, STATUSES, REGISTER_STATUSES, MODE_STATUSES, ALL_STATUSES, EVIDENCE_LEVELS, SOURCE_ORIGINS, SECOND_RATINGS, secondReviewError, secondReviewVerdict, statusesOf } from "./store.js";
@@ -489,6 +489,7 @@ export function verifyMessage(finding) {
 			"- false-positive=验证后确认漏洞不存在或误判；",
 			"- fixed=仅当此前已 verified 真实存在、用户修复后本次复测不成功才可标记（须有本次复测记录）。"].join("\n");
 	lines.push(statusGuide);
+	lines.push(`回写工具：redteam_finding_update（sessionId=${finding.sessionId || "当前会话"}，id=${finding.id || "当前记录"}）。`);
 	return lines.join("\n");
 }
 
@@ -2183,13 +2184,22 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 	if (endpoint === 'delivery.bundle') {
 		const sessionId = String(p.sessionId ?? '');
 		if (!sessionId) throw new Error('sessionId required');
+		// 宿主可以显式提供交付读取授权钩子；不能让撤销权限后的旧预览继续凭
+		// 历史快照取字节。不能用 sessions.get 是否返回对象来判断——历史轮和
+		// 已归档会话本来就不在活动会话表里，但仍必须允许只读导出。
+		if (typeof ctx?.authorizeDelivery === 'function' && ctx.authorizeDelivery(sessionId) === false)
+			throw Object.assign(new Error('当前会话不可读取或读取权限已撤销'), { code: 'SCOPE_MISMATCH' });
 		const policy = readTaskPolicy(st, sessionId) || {};
-		const requestedRound = String(p.roundId || '');
+		const hasRound = Object.prototype.hasOwnProperty.call(p, 'roundId');
+		const requestedRound = String(p.roundId ?? '').trim();
+		if (hasRound && !requestedRound) throw new Error('roundId is invalid');
 		let roundWindow = null;
 		if (requestedRound) {
-			const split = requestedRound.lastIndexOf(':');
-			const startedAt = Number(requestedRound.slice(split + 1));
-			if (split <= 0 || !Number.isFinite(startedAt)) throw new Error('roundId is invalid');
+			const prefix = sessionId + ':';
+			if (!requestedRound.startsWith(prefix)) throw new Error('roundId is invalid');
+			const suffix = requestedRound.slice(prefix.length);
+			const startedAt = Number(suffix);
+			if (!Number.isSafeInteger(startedAt) || startedAt <= 0 || String(startedAt) !== suffix) throw new Error('roundId is invalid');
 			if (Number(policy.startedAt) === startedAt) {
 				roundWindow = { start: startedAt, end: Infinity };
 			} else {
@@ -2210,16 +2220,24 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 			const at = timeOf(value);
 			return at > 0 && at >= roundWindow.start && at < roundWindow.end;
 		})();
-		const reports = listOrdinaryReports(st, sessionId, { limit: 50 }).filter(inRound);
+		const reports = listOrdinaryReports(st, sessionId, {
+			limit: 10000,
+			startedAt: requestedRound && roundWindow ? roundWindow.start : 0,
+			endedAt: requestedRound && roundWindow ? roundWindow.end : Infinity,
+		}).filter(inRound);
 		const findings = allFindings(st, sessionId, 'pentest').filter(inRound);
-		const checks = readChecks(st, sessionId).filter(inRound);
+		const checks = requestedRound
+			? readChecks(st, sessionId, { roundId: requestedRound })
+			: readChecks(st, sessionId);
 		const bundle = buildDeliveryFiles(findings, checks, reports);
 		let gaps = [];
 		try { gaps = taskOverview(st, sessionId).gaps || []; } catch { gaps = []; }
-		const identities = [...new Set([
+		const rawIdentities = [...new Set([
 			...findings.map(item => String(item.identity || '').trim()).filter(Boolean),
 			...checks.map(item => String(item.authContext || '').trim()).filter(Boolean),
-		])].slice(0, 20);
+		])].sort().slice(0, 20);
+		const identityAliases = new Map(rawIdentities.map((value, index) => [value, '身份 ' + (index + 1)]));
+		const identities = rawIdentities.map(value => identityAliases.get(value));
 		const fileIndex = Object.entries(bundle.files).map(([file, text]) => ({
 			path: file, bytes: Buffer.byteLength(text, 'utf8'),
 			sha256: crypto.createHash('sha256').update(text, 'utf8').digest('hex'),
@@ -2248,11 +2266,32 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 			if (review.current) counts.current += 1; else counts.stale += 1;
 			return counts;
 		}, { total: 0, records: 0, current: 0, stale: 0, none: 0, supported: 0, insufficient: 0, superseded: 0 });
+		const checkRevisions = checks.map(row => ({
+			roundId: String(row.roundId || ''), key: checkedKey(row), revision: Number(row.revision) || 0,
+			attribution: String(row.attribution || ''), updatedAt: String(row.updatedAt || ''),
+		})).sort((a, b) => a.roundId.localeCompare(b.roundId) || a.key.localeCompare(b.key) || a.revision - b.revision);
+		const sourceRevisions = {
+			checks: checkRevisions,
+			findings: findings.map(row => [String(row.id || ''), String(row.updatedAt || row.updated_at || ''),
+				String(row.status || ''), String(row.evidenceLevel || row.evidence_level || ''),
+				String(row.secondRating || row.second_rating || ''), String(row.userEvidenceReview?.revision || '')])
+				.sort((a, b) => a[0].localeCompare(b[0])),
+			reports: reports.map(row => [String(row.id || row.seq || ''), String(row.updatedAt || row.at || ''),
+				String(row.complete), String(row.truncated)]).sort((a, b) => a[0].localeCompare(b[0])),
+		};
 		const snapshot = crypto.createHash('sha256')
-			.update(JSON.stringify({ files: fileIndex, evidenceQuality: evidenceQualityAll, userEvidenceReviews })).digest('hex');
+			.update(JSON.stringify({
+				scope: { sessionId, roundId: requestedRound || '', projectKey: String(policy.projectKey || ''),
+					environmentId: String(policy.environmentId || ''), wholeSession: !requestedRound },
+				versions: { ...DELIVERY_SNAPSHOT_VERSIONS },
+				files: fileIndex, evidenceQuality: evidenceQualityAll, userEvidenceReviews, sourceRevisions,
+			})).digest('hex');
+		if (requestedRound && p.preview !== true && !String(p.expectedSnapshot || '').trim())
+			throw Object.assign(new Error('单轮下载需要先预览并提交非空凭证'), { code: 'delivery-preview-required' });
 		if (p.expectedSnapshot && String(p.expectedSnapshot) !== snapshot) {
 			throw Object.assign(new Error('导出内容已变化，请刷新预览后再下载'), { code: 'delivery-preview-stale' });
 		}
+		const previewCut = truncateUtf8Preview(bundle.files['delivery/findings.md'], 120000);
 		const shared = {
 			confirmedFindings: bundle.confirmedFindings, incompleteRecords: bundle.incompleteRecords,
 			checkedCount: bundle.checkedCount, ordinaryReports: bundle.ordinaryReportCount,
@@ -2264,15 +2303,20 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 			identities,
 			identityUnknown: findings.filter(item => !String(item.identity || '').trim()).length + checks.filter(item => !String(item.authContext || '').trim()).length,
 			gaps: gaps.slice(0, 20),
-			preview: String(bundle.files['delivery/findings.md'] || '').slice(0, 120000),
-			previewBytes: Buffer.byteLength(String(bundle.files['delivery/findings.md'] || ''), 'utf8'),
-			previewTruncated: Buffer.byteLength(String(bundle.files['delivery/findings.md'] || ''), 'utf8') > 120000,
+			preview: previewCut.text,
+			previewBytes: previewCut.bytes,
+			previewTotalBytes: previewCut.totalBytes,
+			previewLimit: previewCut.limit,
+			previewTruncated: previewCut.truncated,
 		};
 		if (p.preview === true) return { ok: true, filename: 'saker-delivery.zip', archive: null, ...shared };
 		return { ok: true, filename: 'saker-delivery.zip', archive: zipDelivery(bundle.files).toString('base64'), ...shared };
 	}
 	if (endpoint === 'checks.list' || endpoint === 'checks.export') {
-		const rows = readChecks(st, String(p.sessionId ?? ''));
+		const sessionId = String(p.sessionId ?? '');
+		const rows = Object.prototype.hasOwnProperty.call(p, 'roundId')
+			? readChecks(st, sessionId, { roundId: p.roundId })
+			: readChecks(st, sessionId);
 		return endpoint === 'checks.list' ? { ok: true, rows: compactChecks(rows) }
 			: { ok: true, text: renderCheckedTsv(rows), filename: 'checked.tsv' };
 	}
@@ -2553,8 +2597,25 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
       return { ok: true, ...value, counts: projectCounts(value.checks) };
     }
     if (endpoint === 'project.export') {
+      const filename = 'saker-project-' + run.runId + '.zip';
+      const files = buildProjectDeliveryFiles(st, sessionId, run.runId);
+      const fileIndex = Object.entries(files.files).map(([path, text]) => ({
+        path, bytes: Buffer.byteLength(text, 'utf8'),
+        sha256: crypto.createHash('sha256').update(text, 'utf8').digest('hex'),
+      })).sort((left, right) => left.path.localeCompare(right.path));
+      const snapshot = crypto.createHash('sha256').update(JSON.stringify({
+        runId: run.runId, files: fileIndex, counts: files.counts, missing: files.missing,
+        sourceSnapshot: run.sourceSnapshot || [],
+      })).digest('hex');
+      if (p.expectedSnapshot && String(p.expectedSnapshot) !== snapshot)
+        throw Object.assign(new Error('项目导出内容已变化，请刷新预览后再下载'), { code: 'delivery-preview-stale' });
+      if (p.preview === true) return {
+        ok: true, filename, archive: null, snapshot, fileIndex,
+        files: fileIndex.map(item => item.path), counts: files.counts, missing: files.missing,
+      };
       const bundle = zipProjectDelivery(st, sessionId, run.runId);
-      return { ok: true, filename: 'saker-project-' + run.runId + '.zip', archive: bundle.archive.toString('base64'), counts: bundle.counts };
+      return { ok: true, filename, archive: bundle.archive.toString('base64'), counts: bundle.counts,
+        snapshot, fileIndex };
     }
     return { ok: false, error: '未知的项目操作：' + endpoint };
   }

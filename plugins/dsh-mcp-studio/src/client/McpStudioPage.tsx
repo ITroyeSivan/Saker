@@ -206,9 +206,10 @@ export function createStudioPage(face: StudioCardFace, t: Translate, pollStatus:
         <div className="dsh-mcs-stats">
           <div className="dsh-mcs-stat"><span>{t('statTotal')}</span><strong>{live?.summary.total ?? state.view.servers.length}</strong></div>
           <div className="dsh-mcs-stat"><span>{t('statEnabled')}</span><strong>{live?.summary.enabled ?? state.view.servers.filter(server => server.enabled).length}</strong></div>
-          <div className="dsh-mcs-stat dsh-mcs-stat--ok"><span>{t('statConnected')}</span><strong>{live?.summary.connected ?? 0}</strong></div>
-          <div className="dsh-mcs-stat dsh-mcs-stat--accent"><span>{t('statTools')}</span><strong>{live?.summary.tools ?? 0}</strong></div>
+          <div className="dsh-mcs-stat dsh-mcs-stat--ok"><span>{t('statConnected')}</span><strong>{live?.summary ? live.summary.connected : t('unknown')}</strong></div>
+          <div className="dsh-mcs-stat dsh-mcs-stat--accent"><span>{t('statTools')}</span><strong>{live?.summary ? live.summary.tools : t('unknown')}</strong></div>
         </div>
+        <div className="dsh-mcs-stats-note">{t('statsNote')}</div>
 
         {pasteOpen && (
           <div className="dsh-mcs-drawer">

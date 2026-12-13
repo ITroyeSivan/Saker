@@ -132,8 +132,6 @@ await test('module page: root change reloads and drops the previous task draft',
   assert.equal(text(tree).includes('ROOT-A-only'), false, 'A draft must not render under B')
 })
 
-console.log('skip quick module picker: late JS response cannot overwrite FOFA (legacy module picker removed; analysis-methods owns late-response ordering)')
-
 await test('unknown command: retry keeps the original commandId and queries it first', async () => {
   const calls = []
     const stored = new Map()
