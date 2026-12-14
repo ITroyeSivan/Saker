@@ -2992,6 +2992,8 @@ function analysisMethodGuide(method){
     decisionQuestion:String(value.decisionQuestion||analysisMethodApplicability(method)||'打开正文查看这条方法解决的问题'),
     minimumInput:String(value.minimumInput||'打开正文查看需要的材料'),
     deliverable:String(value.deliverable||(method&&method.completion)||'打开正文查看交付要求'),
+    outputSample:String(value.outputSample||'打开正文查看输出样例'),
+    completionCriterion:String(value.completionCriterion||(method&&method.completion)||'打开正文查看完成判据'),
     avoidWhen:String(value.avoidWhen||''),
     useWhen:String(value.useWhen||analysisMethodApplicability(method)),
   };
@@ -3312,7 +3314,7 @@ function ChatSetup(props) {
   // 「继续其他检查」只关掉本会话这一条提示，不改变任何任务状态（v6 第 5.2 节）。
   var attentionDismissed=useState(false);
   var readError=useState('');
-  var request=useRef(0), mounted=useRef(true), saving=useRef(false), openButton=useRef(null), statusButton=useRef(null), workflowButton=useRef(null), overlayRoot=useRef(null), retryTimer=useRef(0), workModeSeq=useRef(0);
+  var request=useRef(0), mounted=useRef(true), saving=useRef(false), openButton=useRef(null), statusButton=useRef(null), workflowButton=useRef(null), overlayRoot=useRef(null), retryTimer=useRef(0), workModeSeq=useRef(0), pendingWorkMode=useRef(null), workModeBusy=useRef(false), methodRevisionRef=useRef(0);
   // v6 第 3.3 节第 8 条：提示词抽屉的插入落点必须在**打开抽屉之前**捕获，否则宿主 caretSpan 已经
   // 因为编辑器失焦而退化成文档末尾，原来的光标/选区就丢了。
   var promptInsertion=useRef(null);
@@ -3382,10 +3384,10 @@ function ChatSetup(props) {
       return api('workbench.query',{kind:'analysisMethods.list',context:Object.assign({sessionId:props.sessionId},scope),filter:{},page:{limit:100}});
     }).then(function(result){
       if(!current)return;
-      if(!result||result.ok===false){methodChoice[1]({mode:'recommend'});methodCatalog[1]([]);methodRevision[1](0);return;}
+      if(!result||result.ok===false){methodChoice[1]({mode:'recommend'});methodCatalog[1]([]);methodRevisionRef.current=0;methodRevision[1](0);return;}
       methodChoice[1](result.nextChoice||{mode:'recommend'});methodCatalog[1](result.data||[]);
-      methodRevision[1](Number(result.selectionRevision)||0);
-    }).catch(function(){if(current){methodChoice[1]({mode:'recommend'});methodCatalog[1]([]);methodRevision[1](0);}});
+      methodRevisionRef.current=Number(result.selectionRevision)||0;methodRevision[1](methodRevisionRef.current);
+    }).catch(function(){if(current){methodChoice[1]({mode:'recommend'});methodCatalog[1]([]);methodRevisionRef.current=0;methodRevision[1](0);}});
     return function(){current=false;};
   },[props.sessionId]);
   // Only while work is actually running. Finished sessions refresh on a new
@@ -3652,28 +3654,41 @@ function ChatSetup(props) {
       closePanels();
     });
   }
-  function chooseWorkMode(value){
-    if(busy[0]||!methodChoice[0]||!methodCatalog[0])return;
+  function chooseWorkMode(value, fromQueue){
+    if(!methodChoice[0]||!methodCatalog[0])return;
+    if(workModeBusy.current){pendingWorkMode.current=value;return;}
+    if(!fromQueue&&busy[0])return;
     var webMethod=methodCatalog[0].find(function(method){return method.id==='wish-review'&&method.ref&&method.ref.ownerKey==='builtin';});
     if(value==='web'&&!webMethod){error[1]('Web 安全测试方法不可用。');return;}
     var selectionSeq=++workModeSeq.current;
+    workModeBusy.current=true;
     busy[1](true);error[1]('');
     var targetMode=value==='web'?'reference':'raw';
     var methodRef=value==='web'?webMethod.ref:undefined;
     return scopeContextFor(props.sessionId).then(function(scope){
-      var payload={mode:targetMode,expectedRevision:methodRevision[0]};
+      var payload={mode:targetMode,expectedRevision:methodRevisionRef.current};
       if(methodRef)payload.methodRef=methodRef;
       return wbCommand(null,'analysisMethod.select',Object.assign({sessionId:props.sessionId},scope),payload);
     }).then(function(result){
+      var superseded=pendingWorkMode.current!==null;
       if(selectionSeq!==workModeSeq.current)return;
       var next=result&&result.result?result.result:result;
+      var nextRevision=Number(next&&next.selectionRevision)||methodRevision[0]+1;
+      methodRevisionRef.current=nextRevision;
+      methodRevision[1](nextRevision);
+      if(superseded)return;
       methodChoice[1](next&&next.selection||{mode:targetMode,methodRef:methodRef});
-      methodRevision[1](Number(next&&next.selectionRevision)||methodRevision[0]+1);
       notice[1]('下一条消息将'+(value==='web'?'使用 Web 安全测试方法':'只使用 dsh 原生能力')+'；会话类型未改变。');
     }).catch(function(failure){
+      if(pendingWorkMode.current!==null)return;
       if(selectionSeq!==workModeSeq.current)return;
       error[1](failure.message||String(failure));
-    }).finally(function(){if(selectionSeq===workModeSeq.current)busy[1](false);});
+    }).finally(function(){
+      workModeBusy.current=false;
+      if(selectionSeq===workModeSeq.current)busy[1](false);
+      var queued=pendingWorkMode.current;
+      if(queued!==null){pendingWorkMode.current=null;setTimeout(function(){chooseWorkMode(queued,true);},0);}
+    });
   }
   useEffect(function(){
     if(!workModeMenu[0]||props.embeddedSettings||typeof document==='undefined'||typeof document.addEventListener!=='function')return;
@@ -6778,7 +6793,9 @@ function SakerMethodHome(props) {
 		h("dl", { className: "saker-method-compact-facts" },
 			h("div", null, h("dt", null, "要回答"), h("dd", null, guide.decisionQuestion)),
 			h("div", null, h("dt", null, "至少需要"), h("dd", null, guide.minimumInput)),
-			h("div", null, h("dt", null, "交付"), h("dd", null, guide.deliverable))),
+			h("div", null, h("dt", null, "输出样例"), h("dd", null, guide.outputSample)),
+			h("div", null, h("dt", null, "交付"), h("dd", null, guide.deliverable)),
+			h("div", null, h("dt", null, "完成判据"), h("dd", null, guide.completionCriterion))),
 		h("details", { className: "saker-method-compact-more" },
 			h("summary", null, "查看 6 个执行步骤与模块入口"),
 			h("ol", { className: "saker-method-compact-steps" },
@@ -6867,7 +6884,7 @@ function sakerModuleMinimumInput(detail, inputs) {
 	return labels.length ? labels.join(" / ") : "当前授权上下文；执行前读取完整说明，材料不足时保留 blocked";
 }
 function sakerModuleDeliverable(detail, evidence) {
-	var explicit = String(detail && (detail.evidence && detail.evidence.completion || detail.deliverable || detail.outputSummary) || "").trim();
+	var explicit = String(detail && (detail.deliverable || detail.outputSummary) || "").trim();
 	if (explicit) return explicit;
 	var rows = Array.isArray(evidence) ? evidence.filter(Boolean) : [];
 	return rows.length ? "至少保存：" + rows.slice(0, 2).join("；") : "结果、原始材料、对象与身份、未确认条件";
@@ -6881,7 +6898,22 @@ function SakerModuleCatalogV2(props) {
 	var cursorState = useState(""), cursor = cursorState[0], setCursor = cursorState[1];
 	var stackState = useState([]), stack = stackState[0], setStack = stackState[1];
 	var selectedState = useState(null), selected = selectedState[0], setSelected = selectedState[1];
+	var trialState = useState(""), trialText = trialState[0], setTrialText = trialState[1];
+	var trialResultState = useState(null), trialResult = trialResultState[0], setTrialResult = trialResultState[1];
+	var trialErrorState = useState(""), trialError = trialErrorState[0], setTrialError = trialErrorState[1];
+	var trialBusyState = useState(false), trialBusy = trialBusyState[0], setTrialBusy = trialBusyState[1];
+	var caseNameState = useState(""), caseName = caseNameState[0], setCaseName = caseNameState[1];
+	var caseRowsState = useState([]), caseRows = caseRowsState[0], setCaseRows = caseRowsState[1];
+	var caseNoticeState = useState(""), caseNotice = caseNoticeState[0], setCaseNotice = caseNoticeState[1];
 	var composing = useRef(false);
+	useEffect(function () {
+		var live = true;
+		if (!selected || !selected.id) { setCaseRows([]); return function () { live = false; }; }
+		api("catalog.case-list", { ownerKey: "personal", moduleId: selected.id })
+			.then(function (response) { if (live && response && response.ok) setCaseRows(response.cases || []); })
+			.catch(function () { if (live) setCaseRows([]); });
+		return function () { live = false; };
+	}, [selected && selected.id]);
 	useEffect(function () {
 		var timer = setTimeout(function () { setDebounced(text.trim()); }, 220);
 		return function () { clearTimeout(timer); };
@@ -6908,6 +6940,68 @@ function SakerModuleCatalogV2(props) {
 		var requirementGroups = (detail && detail.requiredCapabilities) || [];
 		var knowledgeRows = (detail && detail.knowledgeNeeds) || [];
 		var statusTone = detail && detail.runtimeStatus === "available" ? "ok" : detail && detail.runtimeStatus === "blocked" ? "bad" : "warn";
+		function runTrial() {
+			var input;
+			try { input = JSON.parse(trialText || "{}"); }
+			catch (errorValue) { setTrialError("JSON 解析失败：" + (errorValue.message || String(errorValue))); return; }
+			if (!detail || !detail.id) { setTrialError("模块尚未读取完成"); return; }
+			setTrialBusy(true); setTrialError(""); setTrialResult(null);
+			api("catalog.evaluate", { moduleId: detail.id, input: input })
+				.then(function (response) {
+					if (!response || response.ok === false) throw Error((response && response.error) || "试算失败");
+					setTrialResult(response.result || response);
+				})
+				.catch(function (errorValue) { setTrialError(wbErrorText(errorValue)); })
+				.finally(function () { setTrialBusy(false); });
+		}
+		function refreshCases() {
+			if (!detail || !detail.id) return Promise.resolve();
+			return api("catalog.case-list", { ownerKey: "personal", moduleId: detail.id })
+				.then(function (response) { if (response && response.ok) setCaseRows(response.cases || []); })
+				.catch(function () {});
+		}
+		function saveCase() {
+			if (!detail || !detail.id) return;
+			if (!trialResult) { setTrialError("先试算，再保存同一份结果"); return; }
+			var input;
+			try { input = JSON.parse(trialText || "{}"); }
+			catch (errorValue) { setTrialError("JSON 解析失败：" + (errorValue.message || String(errorValue))); return; }
+			var name = String(caseName || (detail.title + " 样例")).trim();
+			setTrialBusy(true); setTrialError(""); setCaseNotice("");
+			api("catalog.case-save", { ownerKey: "personal", moduleId: detail.id, name: name, input: input })
+				.then(function (response) {
+					if (!response || response.ok === false) throw Error((response && response.error) || "保存样例失败");
+					setTrialResult(response.result || trialResult);
+					setCaseNotice("已保存：" + name + " · 修订 " + response.case.revision);
+					return refreshCases();
+				})
+				.catch(function (errorValue) { setTrialError(wbErrorText(errorValue)); })
+				.finally(function () { setTrialBusy(false); });
+		}
+		function loadCase(row) {
+			setTrialBusy(true); setTrialError(""); setCaseNotice("");
+			api("catalog.case-get", { ownerKey: "personal", id: row.id })
+				.then(function (response) {
+					if (!response || response.ok === false) throw Error((response && response.error) || "读取样例失败");
+					setTrialText(JSON.stringify(response.case.input || {}, null, 2));
+					setTrialResult(response.recomputed || response.case.result);
+					setCaseName(response.case.name || "");
+					setCaseNotice("已载入：" + (response.case.name || response.case.id) + (response.case.stale ? " · 规则版本已变化，已重算" : " · 已重算"));
+				})
+				.catch(function (errorValue) { setTrialError(wbErrorText(errorValue)); })
+				.finally(function () { setTrialBusy(false); });
+		}
+		function deleteCase(row) {
+			setTrialBusy(true); setTrialError(""); setCaseNotice("");
+			api("catalog.case-delete", { ownerKey: "personal", id: row.id })
+				.then(function (response) {
+					if (!response || response.ok === false) throw Error((response && response.error) || "删除样例失败");
+					setCaseNotice("已删除：" + (row.name || row.id));
+					return refreshCases();
+				})
+				.catch(function (errorValue) { setTrialError(wbErrorText(errorValue)); })
+				.finally(function () { setTrialBusy(false); });
+		}
 		return h("section", { className: "saker-module-reader" },
 			h("div", { className: "saker-module-reader-topbar" },
 				h("button", { type: "button", className: "saker-settings-back",
@@ -6938,7 +7032,8 @@ function SakerModuleCatalogV2(props) {
 					h("section", { className: "saker-module-facts" },
 						h("div", null, h("span", null, "要回答"), h("strong", null, detail.decisionQuestion || detail.userSummary || "—")),
 						h("div", null, h("span", null, "最少输入"), h("strong", null, sakerModuleMinimumInput(detail, inputRows))),
-						h("div", null, h("span", null, "完成后交付"), h("strong", null, sakerModuleDeliverable(detail, evidenceRows)))),
+						h("div", null, h("span", null, "完成后交付"), h("strong", null, sakerModuleDeliverable(detail, evidenceRows))),
+						h("div", null, h("span", null, "完成判据"), h("strong", null, String(detail.evidence && detail.evidence.completion || "未记录")))),
 					h("div", { className: "saker-module-section-grid" },
 						h("section", { className: "saker-module-panel" },
 							h("h4", null, "输入"),
@@ -7002,9 +7097,40 @@ function SakerModuleCatalogV2(props) {
 								source.url ? h("a", { href: source.url, target: "_blank", rel: "noreferrer noopener" }, source.label || source.url)
 									: h("span", null, source.label || "来源未记录"));
 						}))) : null,
+					h("section", { className: "saker-module-panel" },
+						h("h4", null, "本地试算"),
+						h("p", { className: "saker-settings-sub" }, "只在本地对 JSON 夹具运行判定；不发送请求、不写入任务。54 个内置模块都有确定性判定器，覆盖归属、域资产、服务、存活、发布文件、材料、JS/API、公开资料、业务权限、组件、公告、身份、会话、注入、浏览器、谱系、复现、差异、证据、复测、文件清理、结果汇总、需求、源码、CTF、秘密、JWT、流量、AD、主机、共享面、身份策略和代理路径。"),
+						h("textarea", { rows: 6, value: trialText, "aria-label": "模块本地试算 JSON",
+							placeholder: '{"orgId":"demo","environment":"prod","deployments":[],"registry":[]}',
+							onChange: function (event) { setTrialText(event.target.value); setTrialError(""); },
+							style: { width: "100%", minHeight: "120px", fontFamily: "var(--saker-mono, ui-monospace, monospace)" } }),
+						h("div", { className: "saker-wb-row", style: { marginTop: "8px" } },
+							h("button", { type: "button", className: "saker-settings-button primary", disabled: trialBusy, onClick: runTrial }, trialBusy ? "试算中…" : "试算"),
+							h("button", { type: "button", className: "saker-settings-button", disabled: trialBusy,
+								onClick: function () { setTrialText(""); setTrialResult(null); setTrialError(""); } }, "清空")),
+						h("div", { className: "saker-wb-row", style: { marginTop: "8px" } },
+							h("input", { value: caseName, "aria-label": "样例名称", placeholder: (detail.title || "模块") + " 样例",
+								onChange: function (event) { setCaseName(event.target.value); },
+								style: { flex: 1, minWidth: "180px" } }),
+							h("button", { type: "button", className: "saker-settings-button primary", disabled: trialBusy || !trialResult, onClick: saveCase }, "保存样例")),
+						trialError ? h("p", { role: "alert", className: "saker-wb-error" }, trialError) : null,
+						trialResult ? h("pre", { className: "saker-wb-longvalue saker-module-trial-result" }, JSON.stringify(trialResult, null, 2)) : null,
+						h("div", { style: { marginTop: "12px" } },
+							h("h5", null, "已保存样例"),
+							caseNotice ? h("p", { role: "status", className: "saker-settings-sub" }, caseNotice) : null,
+							caseRows.length ? h("div", { style: { display: "grid", gap: "6px" } }, caseRows.map(function (row) {
+								return h("div", { key: row.id, style: { display: "flex", gap: "8px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", padding: "8px", border: "1px solid var(--saker-border-subtle, rgba(127,127,127,.22))", borderRadius: "8px" } },
+									h("div", { style: { minWidth: 0 } },
+										h("strong", null, row.name || row.id),
+										h("small", { style: { display: "block", color: "var(--saker-muted, #6b7280)" } },
+											"修订 " + row.revision + " · " + row.ruleVersion + (row.stale ? " · 规则已变化" : ""))),
+									h("div", { className: "saker-wb-row" },
+										h("button", { type: "button", className: "saker-settings-button", disabled: trialBusy, onClick: function () { loadCase(row); } }, "载入"),
+										h("button", { type: "button", className: "saker-settings-button", disabled: trialBusy, onClick: function () { deleteCase(row); } }, "删除")));
+							})) : h("p", { className: "saker-settings-sub" }, "还没有保存样例。先试算，再保存同一份输入和结果。")),
 					h("details", { className: "saker-settings-disclosure" },
 						h("summary", null, "完整执行说明"),
-						h("pre", { className: "saker-wb-longvalue" }, detail.instructions || detail.purpose || "—"))) : null);
+						h("pre", { className: "saker-wb-longvalue" }, detail.instructions || detail.purpose || "—")))) : null);
 	}
 	return h("section", { className: "saker-module-catalog" },
 		h("div", { className: "saker-method-sectionhead" },
@@ -7347,6 +7473,8 @@ function SakerMethodsPage(props) {
 				h("div",null,h("span",null,"要回答"),h("strong",null,analysisMethodGuide(displayed).decisionQuestion)),
 				h("div",null,h("span",null,"至少需要"),h("strong",null,analysisMethodGuide(displayed).minimumInput)),
 				h("div",null,h("span",null,"完成后交付"),h("strong",null,analysisMethodGuide(displayed).deliverable)),
+				h("div",null,h("span",null,"输出样例"),h("strong",null,analysisMethodGuide(displayed).outputSample)),
+				h("div",null,h("span",null,"完成判据"),h("strong",null,analysisMethodGuide(displayed).completionCriterion)),
 				analysisMethodGuide(displayed).avoidWhen?h("div",null,h("span",null,"不要用于"),h("strong",null,analysisMethodGuide(displayed).avoidWhen)):null),
 			h("details",{className:"saker-settings-disclosure saker-method-fullbody"},
 				h("summary",null,"展开完整执行正文"),
@@ -7354,7 +7482,8 @@ function SakerMethodsPage(props) {
 					sakerMarkdownPreview(sakerMethodBodyText(displayed.bodyMarkdown||displayed.guidance||"正文未记录",displayed.title))),
 				displayed.completion?h("p",{className:"saker-settings-sub"},"完成条件："+displayed.completion):null));
 		var primaryMethod=methods.find(function(method){return method.id==="wish-review"&&method.ref&&method.ref.ownerKey==="builtin";})||null;
-		var personalMethods=methods.filter(function(method){return method.primary!==true&&method.ref&&method.ref.ownerKey!=="builtin";});
+		var settingsPrimaryMethod=shownMethods.find(function(method){return method.id==="wish-review"&&method.ref&&method.ref.ownerKey==="builtin";})
+			||shownMethods.find(function(method){return method.ref&&method.ref.ownerKey==="builtin";})||null;
 		var workflowRows=workflowQuery.data||[];
 		var modeTabs=h("div",{className:"saker-method-v2-tabs",role:"tablist","aria-label":"方法库资源"},
 			h("button",{type:"button",role:"tab","aria-selected":section==="methods",className:section==="methods"?"active":"",onClick:function(){setSection("methods");setError("");}},"方法"),
@@ -7366,19 +7495,29 @@ function SakerMethodsPage(props) {
 			query.error?h(SakerQueryError,{state:query,label:"方法库",onRetry:props.onRefresh}):
 				query.loading&&!primaryMethod?h("p",{role:"status",className:"saker-settings-empty"},"正在读取方法…"):
 				section==="methods"?h(React.Fragment,null,
-					primaryMethod?h(SakerMethodHome,{method:primaryMethod,onOpen:function(method){openSettingsMethod(method,listSearchRef.current);},onOpenModules:function(){setSection("abilities");}}):
+					settingsPrimaryMethod?h(SakerMethodHome,{method:settingsPrimaryMethod,onOpen:function(method){openSettingsMethod(method,listSearchRef.current);},onOpenModules:function(){setSection("abilities");}}):
 						h("div",{className:"saker-settings-empty"},"内置 Web 安全测试方法不可用。"),
-					personalMethods.length?h("details",{className:"saker-method-personal"},
-						h("summary",null,"个人与旧方法（"+personalMethods.length+"）"),
-						h("p",{className:"saker-settings-sub"},"这些方法仍可回读和编辑，已有会话引用不会改变；它们不再出现在新的工作方式选择器中。"),
-						h("div",{className:"saker-method-personal-list"},personalMethods.map(function(method){
-							var key=method.ref.ownerKey+":"+method.id;
-							return h("button",{key:key,type:"button","data-method-id":method.id,
-								ref:function(element){if(element)methodRowRefs.current.set(key,element);else methodRowRefs.current.delete(key);},
-								onClick:function(event){openSettingsMethod(method,event.currentTarget);}},
-								h("strong",null,analysisMethodDisplayTitle(method)),
-								h("span",null,analysisMethodApplicability(method)));
-						}))):null)
+					h("div",{className:"saker-methods-listtools"},
+						h(SakerListToolbar,{text:text,onText:setText,placeholder:"搜索名称、用途或步骤",
+							filters:h("select",{"aria-label":"按来源筛选方法",value:sourceFilter,
+								onChange:function(event){setSourceFilter(event.target.value);}},
+								h("option",{value:""},"全部来源"),h("option",{value:"builtin"},"内置"),
+								h("option",{value:"personal"},"我的方法"),h("option",{value:"draft"},"模型草稿")),
+							dirty:!!(text||sourceFilter||category),onClear:function(){setText('');setSourceFilter('');setCategory('');}})),
+					h("div",{className:"saker-methods-listhead"},
+						h("span",null,category?(methodCategories.find(function(rule){return rule.id===category;})?.label||"其他"):"内置与个人方法"),
+						h("small",null,shownMethods.length+" 项")),
+					h("div",{className:"saker-methods-listbody"},shownMethods.map(function(method){
+						var key=method.ref.ownerKey+":"+method.id+":"+method.version;
+						return h("button",{key:key,type:"button","data-method-id":method.id,
+							className:"saker-method-card"+(selected&&selected.id===method.id?' selected':''),
+							ref:function(element){if(element)methodRowRefs.current.set(key,element);else methodRowRefs.current.delete(key);},
+							onClick:function(event){openSettingsMethod(method,event.currentTarget);}},
+							h("strong",null,analysisMethodDisplayTitle(method)),
+							h("small",null,analysisMethodApplicability(method)),
+							h("span",{className:"saker-method-source"},method.ref&&method.ref.ownerKey==="builtin"?"内置":"个人"));
+					}),
+					!shownMethods.length&&!query.loading?h("div",{className:"saker-wb-empty"},"没有匹配的方法。清除搜索或新建一个。"):null))
 				:section==="abilities"?h(SakerModuleCatalogV2,{rootId:props.rootId,tick:props.tick,
 					onUse:function(ref){
 						setError("");setNotice("");
@@ -13185,11 +13324,10 @@ function SakerModulesPage(props) {
 							h("button", { type: "button", className: "saker-wb-btn primary", disabled: detailLoading || !props.rootId || shownDetail.runtimeStatus === "blocked",
 								onClick: function () { props.run("module.prefer", { moduleSnapshotRef: detail.moduleRef || { id: detail.id, version: detail.version, digest: detail.digest, ownerKey: detail.ownerKey }, operation: "auto", sessionRef: props.rootId }, null, { rootId: props.rootId, sessionId: props.rootId }); } }, "优先用于下一项"),
 							h("button", { type: "button", className: "saker-wb-btn", disabled: detailLoading, onClick: function () {
-								setCopyDraft({ id: String(detail.id || "module").toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) + "-copy-" + Date.now().toString(36).slice(-4),
-									title: (detail.title || detail.id) + "（副本）" });
+								setCopyDraft({ id: "", title: (detail.title || detail.id) + "（副本）" });
 							} }, "复制修改"),
 							detail.source !== "builtin" && detail.ownerKey !== "builtin" ? h("button", { type: "button", className: "saker-wb-btn", disabled: detailLoading, onClick: function () {
-								setReviseDraft({ title: detail.title || "", userSummary: detail.userSummary || "", purpose: detail.purpose || "", outputSummary: detail.outputSummary || "" });
+								setReviseDraft({ title: detail.title || "", userSummary: detail.userSummary || "", purpose: detail.purpose || "", outputSummary: detail.outputSummary || "", instructions: detail.instructions || "", deliverable: detail.deliverable || "" });
 								setCopyDraft(null); setArchiveConfirm(false);
 							} }, "修订为下一版") : null,
 							h("button", { type: "button", className: "saker-wb-btn", disabled: detailLoading, onClick: function () {
@@ -13208,23 +13346,18 @@ function SakerModulesPage(props) {
 							h("span", { className: "saker-wb-sub" }, props.rootId ? "只影响下一次测试，不会发送目标请求。" : "先打开测试任务才能设置偏好；复制和另存为不需要任务。")),
 						copyDraft ? h("div", { className: "saker-wb-card", style: { margin: "8px 0" } },
 							h("h4", { style: { marginTop: 0 } }, "复制为我的模块"),
-							h("label", { className: "saker-wb-field" }, "新模块 ID", h("input", { value: copyDraft.id,
+							h("label", { className: "saker-wb-field" }, "模块 ID（可选，留空自动生成）", h("input", { value: copyDraft.id, placeholder: "例如 api-auth-review-copy",
 								onChange: function (event) { setCopyDraft(Object.assign({}, copyDraft, { id: event.target.value })); } })),
 							h("label", { className: "saker-wb-field" }, "名称", h("input", { value: copyDraft.title,
 								onChange: function (event) { setCopyDraft(Object.assign({}, copyDraft, { title: event.target.value })); } })),
 							h("div", { className: "saker-wb-row" },
-								h("button", { className: "saker-wb-btn primary", disabled: !copyDraft.id || !copyDraft.title,
+								h("button", { className: "saker-wb-btn primary", disabled: !copyDraft.title,
 									onClick: function () {
-										props.run("module.define", {
-											id: copyDraft.id, title: copyDraft.title, destination: "personal",
-											purpose: detail.purpose || detail.userSummary || detail.title,
-											instructions: detail.instructions || detail.purpose || detail.title,
-											inputs: detail.inputs || [], outputs: detail.outputs || [], operations: detail.operations || ["auto"],
-											deliverable: detail.deliverable || detail.outputSummary || "",
-											categoryId: detail.categoryId || "", subcategoryId: detail.subcategoryId || "",
-											family: detail.family || "custom", userSummary: detail.userSummary || "",
-											outputSummary: detail.outputSummary || "", searchAliases: detail.searchAliases || [],
-										}, function () { setCopyDraft(null); });
+										props.run("module.save", {
+											moduleSnapshotRef: detail.moduleRef || { id: detail.id, version: detail.version, digest: detail.digest, ownerKey: detail.ownerKey },
+											moduleId: copyDraft.id,
+											name: copyDraft.title,
+										}, function () { setCopyDraft(null); }, { rootId: props.rootId, sessionId: props.rootId });
 									} }, "保存为我的模块"),
 								h("button", { className: "saker-wb-btn", onClick: function () { setCopyDraft(null); } }, "取消"))) : null,
 						reviseDraft ? h("div", { className: "saker-wb-card", style: { margin: "8px 0" } },
@@ -13233,12 +13366,16 @@ function SakerModulesPage(props) {
 								onChange: function (event) { setReviseDraft(Object.assign({}, reviseDraft, { title: event.target.value })); } })),
 							h("label", { className: "saker-wb-field" }, "摘要", h("textarea", { rows: 3, value: reviseDraft.userSummary,
 								onChange: function (event) { setReviseDraft(Object.assign({}, reviseDraft, { userSummary: event.target.value })); } })),
+							h("label", { className: "saker-wb-field" }, "执行说明", h("textarea", { rows: 6, value: reviseDraft.instructions,
+								onChange: function (event) { setReviseDraft(Object.assign({}, reviseDraft, { instructions: event.target.value })); } })),
+							h("label", { className: "saker-wb-field" }, "交付说明", h("textarea", { rows: 3, value: reviseDraft.deliverable,
+								onChange: function (event) { setReviseDraft(Object.assign({}, reviseDraft, { deliverable: event.target.value })); } })),
 							h("div", { className: "saker-wb-row" },
 								h("button", { className: "saker-wb-btn primary", disabled: !reviseDraft.title || !reviseDraft.userSummary,
 									onClick: function () {
 										props.run("module.revise", {
 											baseSnapshotRef: detail.moduleRef || { id: detail.id, version: detail.version, digest: detail.digest, ownerKey: detail.ownerKey },
-											changes: { title: reviseDraft.title, userSummary: reviseDraft.userSummary, purpose: reviseDraft.purpose, outputSummary: reviseDraft.outputSummary },
+											changes: { title: reviseDraft.title, userSummary: reviseDraft.userSummary, purpose: reviseDraft.purpose, outputSummary: reviseDraft.outputSummary, instructions: reviseDraft.instructions, deliverable: reviseDraft.deliverable },
 											reason: "用户从能力页修订",
 											destination: detail.ownerKey === "personal" ? "personal" : "session",
 										}, function () { setReviseDraft(null); setSelected(""); setDetail(null); }, { rootId: props.rootId, sessionId: props.rootId });

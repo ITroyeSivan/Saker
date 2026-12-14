@@ -38,6 +38,7 @@ const run = (extraEnv = {}, args = []) => spawnSync(process.execPath, [join(fixt
   '--desktop-dir', desktop, ...args], {
   cwd: fixture, encoding: 'utf8', timeout: 30000,
   env: { ...process.env, DSH_HOME: home, TEMP: boundary, TMP: boundary, TMPDIR: boundary,
+    SAKER_EMBEDDED_NODE_VERSION: extraEnv.TEST_EMBEDDED_NODE || '24.20.0',
     TEST_PACKAGES: join(fixture, 'packages.json'), TEST_PROFILE: profile, TEST_DISABLED: disabled, ...extraEnv },
 })
 
@@ -45,7 +46,7 @@ try {
   for (const dir of ['scripts/lib', 'plugins']) mkdirSync(join(fixture, dir), { recursive: true })
   for (const rel of ['scripts/install-desktop.mjs', 'scripts/lib/product-plugins.mjs', 'scripts/lib/desktop-artifacts.mjs',
     'scripts/lib/desktop-backup.mjs', 'scripts/lib/desktop-rollback.mjs', 'scripts/lib/desktop-shortcut.mjs',
-    'scripts/lib/desktop-shortcut-policy.mjs', 'scripts/lib/desktop-process.mjs']) {
+    'scripts/lib/desktop-shortcut-policy.mjs', 'scripts/lib/desktop-process.mjs', 'scripts/lib/host-compat.mjs']) {
     mkdirSync(dirname(join(fixture, rel)), { recursive: true })
     cpSync(join(root, rel), join(fixture, rel))
   }
@@ -166,6 +167,22 @@ process.exit(2)
     assert.notEqual(result.status, 0)
     assert.match(result.stderr, /0\.2\.2-rc\.6 has not been verified/)
     assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+  })
+
+  test('0.3.0-rc.1 check accepts the embedded 24.22.3 runtime', () => {
+    const result = run({ TEST_VERSION: '0.3.0-rc.1', TEST_EMBEDDED_NODE: '24.22.3' }, ['--check'])
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.match(result.stdout, /Desktop 0\.3\.0-rc\.1: 11 packages/)
+    assert.match(result.stdout, /embedded Node 24\.22\.3/)
+    assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+  })
+
+  test('0.3.0-rc.1 refuses an embedded Node below 24.22.3 without touching the profile', () => {
+    const result = run({ TEST_VERSION: '0.3.0-rc.1', TEST_EMBEDDED_NODE: '24.20.0' })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /低于 24\.22\.3/)
+    assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+    assert.equal(readFileSync(join(profile, 'pnpm-lock.yaml'), 'utf8'), 'old-lock\n')
   })
 
   test('remove succeeded + add failed restores the whole pre-update bundle, including the retired package', () => {

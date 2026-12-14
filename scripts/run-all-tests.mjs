@@ -199,6 +199,35 @@ if (existsSync(presetVisibilityRunner)) {
   console.log(`${r.status === 0 ? 'PASS' : 'FAIL'} ${'preset-visibility'.padEnd(26)} ok=${nOk} fail=${nFail} skip=0`)
 }
 
+for (const [suite, file] of [
+  ['catalog-asset-discovery', 'test-catalog-asset-discovery.mjs'],
+  ['catalog-all-evaluators', 'test-catalog-all-evaluators.mjs'],
+  ['catalog-batch2', 'test-catalog-batch2.mjs'],
+  ['catalog-batch3', 'test-catalog-batch3.mjs'],
+  ['catalog-batch4', 'test-catalog-batch4.mjs'],
+  ['catalog-batch5', 'test-catalog-batch5.mjs'],
+  ['catalog-component-review', 'test-catalog-component-review.mjs'],
+  ['catalog-evidence-chain', 'test-catalog-evidence-chain.mjs'],
+  ['catalog-evaluate-endpoint', 'test-catalog-evaluate-endpoint.mjs'],
+  ['catalog-cases', 'test-catalog-cases.mjs'],
+  ['plan3-r1-r3', 'test-plan3-r1-r3.mjs'],
+]) {
+  const runner = join(root, 'scripts', file)
+  if (!existsSync(runner)) continue
+  const r = spawnSync(NODE, ['--import', pathToFileURL(stub).href, runner], { cwd: root, encoding: 'utf8' })
+  const lines = `${r.stdout || ''}${r.stderr || ''}`.split('\n')
+  const nOk = lines.filter((l) => /^\s*(?:ok|✔)\s/.test(l)).length
+  const nFail = lines.filter((l) => /^\s*(?:FAIL|✖)\s/.test(l)).length
+  const failed = r.status !== 0 || nFail > 0 || nOk < 1
+  ok += nOk; fail += nFail || (failed ? 1 : 0)
+  suites.push({ name: suite, nOk, nFail: nFail || (failed ? 1 : 0), nSkip: 0, status: r.status })
+  if (failed) {
+    failures.push({ name: suite, nFail: nFail || 1, status: r.status })
+    for (const l of lines) if (/^\s*(?:FAIL|✖)\s/.test(l)) console.log(`   [${suite}] ${l.trim()}`)
+  }
+  console.log(`${failed ? 'FAIL' : 'PASS'} ${suite.padEnd(26)} ok=${nOk} fail=${nFail || (failed ? 1 : 0)} skip=0`)
+}
+
 const modelReasoningRunner = join(root, 'scripts', 'test-model-reasoning.mjs')
 if (existsSync(modelReasoningRunner)) {
   const r = spawnSync(NODE, [modelReasoningRunner], { cwd: root, encoding: 'utf8' })
@@ -337,6 +366,8 @@ if (existsSync(modePromptRunner)) {
 }
 
 for (const [suiteName, runner] of [
+  ['host-compat', join(root, 'scripts', 'test-host-compat.mjs')],
+  ['module-personalization', join(root, 'scripts', 'test-module-personalization.mjs')],
   ['desktop-install-boundary', join(root, 'scripts', 'test-desktop-install-boundary.mjs')],
   ['desktop-rc5-install', join(root, 'scripts', 'test-desktop-rc5-install.mjs')],
   ['test-home-isolation', join(root, 'scripts', 'test-test-home-isolation.mjs')],

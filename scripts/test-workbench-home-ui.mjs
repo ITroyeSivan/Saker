@@ -395,9 +395,19 @@ await test('内置资料搜索不覆盖资料库总量，切换时不会先闪�
 })
 
 await test('模块详情按输入、前置、对照、矩阵、证据、交接和安全边界分层', () => {
-  for (const text of ['输入', '前置与能力', '正常对照', '测试矩阵', '证据与完成', '误报与安全边界', '知识需求', '交接']) {
+  for (const text of ['输入', '前置与能力', '正常对照', '测试矩阵', '证据与完成', '误报与安全边界', '知识需求', '交接', '本地试算']) {
     assert.ok(source.includes(`"${text}"`), `module detail must expose ${text}`)
   }
+  assert.ok(source.includes("catalog.evaluate"))
+  assert.ok(source.includes('"模块本地试算 JSON"'))
+  assert.ok(source.includes('function runTrial()'))
+  assert.ok(source.includes('saker-module-trial-result'))
+  assert.ok(source.includes("catalog.case-save"))
+  assert.ok(source.includes("catalog.case-list"))
+  assert.ok(source.includes("catalog.case-get"))
+  assert.ok(source.includes("catalog.case-delete"))
+  assert.ok(source.includes('"已保存样例"'))
+  assert.ok(source.includes('"保存样例"'))
   assert.ok(source.includes('className: "saker-module-panel"'))
   assert.ok(source.includes('className: "saker-module-hero"'))
   assert.ok(css.includes('.saker-module-panel{'))
@@ -408,6 +418,12 @@ await test('方法库标题、模块空字段回退和卡片状态使用具体�
   assert.ok(source.includes('title:"Saker 方法库"'))
   assert.ok(source.includes('function sakerModuleMinimumInput(detail, inputs)'))
   assert.ok(source.includes('function sakerModuleDeliverable(detail, evidence)'))
+  assert.ok(source.includes('"完成判据"'))
+  assert.ok(source.includes('detail.deliverable || detail.outputSummary'))
+  const deliverableStart = source.indexOf('function sakerModuleDeliverable')
+  const deliverableEnd = source.indexOf('\n}', deliverableStart)
+  assert.ok(deliverableStart > 0 && deliverableEnd > deliverableStart)
+  assert.ok(!source.slice(deliverableStart, deliverableEnd).includes('evidence.completion'))
   assert.ok(source.includes('材料不足时保留 blocked'))
   assert.ok(source.includes('结果、原始材料、对象与身份、未确认条件'))
   assert.ok(source.includes('当前版本未登记结构化变体。完整说明仍是原定义'))

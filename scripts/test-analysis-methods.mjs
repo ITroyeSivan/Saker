@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
 import {
   analysisMethodPrompt, analysisMethodSelection, finishAnalysisTurn, listAnalysisMethods,
@@ -89,6 +90,8 @@ try {
       assert.equal(method.guide.decisionQuestion, question)
       assert.ok(method.guide.minimumInput.length > 8)
       assert.ok(method.guide.deliverable.length > 8)
+      assert.ok(method.guide.outputSample.length > 8)
+      assert.ok(method.guide.completionCriterion.length > 8)
     }
     const searched = listAnalysisMethods(store, { ownerKey: 'personal', text: '已有组件清单和公告' })
     assert.equal(searched.some(row => row.id === 'nday-applicability'), true)
@@ -215,6 +218,58 @@ try {
     assert.equal(listed.activeSelection.methodRef.id, 'triage-evidence')
     assert.equal(listed.nextChoice.methodRef.id, 'nday-applicability')
     finishAnalysisTurn(store, 'f03-session', 'normal')
+  })
+
+  test('slow A then fast B leaves the last work-mode choice in state and storage', async () => {
+    const source = readFileSync(join(root, 'src', 'client', 'index.js'), 'utf8')
+    const start = source.indexOf('function chooseWorkMode(')
+    const end = source.indexOf('useEffect(function(){', start)
+    assert.ok(start > 0 && end > start, 'chooseWorkMode source located')
+    const calls = []
+    let resolveA
+    let resolveB
+    const state = {
+      methodChoice: [{ mode: 'reference', methodRef: { id: 'wish-review' } }, value => { state.methodChoice[0] = value }],
+      methodCatalog: [[
+        { id: 'wish-review', ref: { ownerKey: 'builtin', id: 'wish-review' } },
+        { id: 'triage-evidence', ref: { ownerKey: 'builtin', id: 'triage-evidence' } },
+      ]],
+      busy: [false, value => { state.busy[0] = value }],
+      error: ['', value => { state.error[0] = value }],
+      notice: ['', value => { state.notice[0] = value }],
+      methodRevision: [1, value => { state.methodRevision[0] = value }],
+      methodRevisionRef: { current: 1 },
+      props: { sessionId: 'session-a' },
+      scopeContextFor: async () => ({}),
+      wbCommand: (_ctx, _endpoint, _context, payload) => {
+        calls.push(payload)
+        return new Promise(resolve => {
+          if (calls.length === 1) resolveA = resolve
+          else resolveB = resolve
+        })
+      },
+      workModeSeq: { current: 0 },
+      pendingWorkMode: { current: null },
+      workModeBusy: { current: false },
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      Number,
+    }
+    vm.runInNewContext(source.slice(start, end), state)
+    state.chooseWorkMode('chat')
+    state.chooseWorkMode('web')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(calls.length, 1, 'only A is sent while it is in flight')
+    assert.equal(calls[0].mode, 'raw')
+    resolveA({ selection: { mode: 'raw' }, selectionRevision: 2 })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(calls.length, 2, 'B is sent after A settles')
+    assert.equal(calls[1].mode, 'reference')
+    assert.equal(calls[1].expectedRevision, 2, 'B uses the revision produced by A, not the stale one')
+    resolveB({ selection: { mode: 'reference', methodRef: { id: 'wish-review' } }, selectionRevision: 3 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(state.methodChoice[0].mode, 'reference')
+    assert.equal(state.methodRevision[0], 3)
+    assert.match(state.notice[0], /Web 安全测试方法/)
   })
 
   test('F01 copying a method writes a new object with only its own v1', () => {
@@ -478,7 +533,7 @@ try {
     assert.deepEqual(asset.relatedRequests.map(row => row.id), ['inside'])
   })
 
-  test('method library shows one primary method plus module and workflow views', () => {
+  test('method library keeps the primary card and lists all searchable methods plus module and workflow views', () => {
     const source = readFileSync(join(root, 'src', 'client', 'index.js'), 'utf8')
     const browse = source.slice(source.indexOf('function browse(method)'), source.indexOf('function applyChoice(method)'))
     assert.ok(browse.length > 0)
@@ -506,6 +561,11 @@ try {
     assert.match(source, /function analysisMethodDisplayTitle\(method\)/)
     assert.match(source, /analysisMethodDisplayTitle\(method\)/)
     assert.match(source, /className: "saker-method-home saker-method-compact"/)
+    assert.match(source, /settingsPrimaryMethod/)
+    assert.match(source, /内置与个人方法/)
+    assert.match(source, /shownMethods\.map\(function\(method\)/)
+    assert.match(source, /全部来源/)
+    assert.doesNotMatch(source, /不再出现在新的工作方式选择器中/)
     assert.match(source, /className:\s*"saker-method-v2-tabs"/)
     assert.match(source, /function SakerModuleCatalogV2/)
     assert.match(source, /function SakerWorkflowCatalog/)

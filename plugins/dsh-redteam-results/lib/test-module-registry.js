@@ -42,7 +42,7 @@ const FRESH_OUTPUT_KINDS = new Set([
   'CtfResultBundle',
 ])
 
-const MODULE_GUIDES = Object.freeze({
+const DETAILED_MODULE_GUIDES = Object.freeze({
   'surface-discovery': {
     maturity: 'reviewed',
     decisionQuestion: '这个目标真实有哪些页面、操作入口、接口和身份边界？',
@@ -303,6 +303,42 @@ const MODULE_GUIDES = Object.freeze({
     workflowRefs: ['nday-default']
   }
 })
+
+const COMPACT_GUIDES = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'test-modules', 'guides.json'), 'utf8'))
+const COMPACT_MATRIX_LABELS = [
+  ['基准输入', '不满足 A 的结果，或把未知项算作通过'],
+  ['只改变一个事实', '仍按 A 输出，或不列出变化/冲突'],
+  ['缺一项关键材料或字段', '补猜、按默认值通过，或吞掉缺项'],
+  ['个人副本调整参数', '覆盖原版、旧快照或他人引用'],
+]
+function expandCompactGuide(row) {
+  const [decisionQuestion, minimumInput, ...cases] = Array.isArray(row) ? row : []
+  return {
+    maturity: 'provisional',
+    decisionQuestion: String(decisionQuestion || ''),
+    minimumInput: String(minimumInput || ''),
+    testMatrix: COMPACT_MATRIX_LABELS.map(([vary, rejectWhen], index) => ({
+      vary,
+      expect: String(cases[index] || ''),
+      rejectWhen,
+    })).filter(row => row.expect),
+    evidence: {
+      required: [String(minimumInput || '所选材料') + '及来源摘要', '本次规则/字段映射版本', '每个结论对应的原行或原件位置'],
+      completion: '每个结论都带原行或原件位置、规则或字段映射版本和状态；缺项写明补充入口，不能把未知项算作通过。',
+    },
+    falsePositives: COMPACT_MATRIX_LABELS.slice(0, 3).map(row => row[1]),
+    normalControl: String(cases[0] || ''),
+    handoff: '按输出字段逐项回链到原行或原件；缺项写明补充入口和责任人。',
+    safetyBoundary: '只对本地已有材料判定；不发起外部请求，不保存真实凭据。',
+    knowledgeNeeds: [],
+    requiredCapabilities: null,
+    sourceRefs: [],
+    workflowRefs: [],
+  }
+}
+const GENERATED_MODULE_GUIDES = Object.freeze(Object.fromEntries(
+  Object.entries(COMPACT_GUIDES).map(([id, row]) => [id, expandCompactGuide(row)])))
+const MODULE_GUIDES = Object.freeze({ ...GENERATED_MODULE_GUIDES, ...DETAILED_MODULE_GUIDES })
 
 function moduleGuide(id) {
   return MODULE_GUIDES[String(id || '')] || {
@@ -1424,10 +1460,19 @@ export function reviseModuleDraft(store, ownerKey, { baseSnapshotRef, changes = 
   return { ...saved, base: { id: base.id, version: base.version, digest: base.digest }, reason: String(reason).slice(0, 500) }
 }
 
-export function saveModulePersonal(store, { moduleSnapshotRef, name = '', previousVersion = null, ownerKey = 'personal', rootId = '' } = {}) {
+export function saveModulePersonal(store, { moduleSnapshotRef, moduleId = '', name = '', previousVersion = null, ownerKey = 'personal', rootId = '' } = {}) {
   const source = resolveModuleSnapshot(store, moduleSnapshotRef, rootId)
+  const requested = String(moduleId || '').trim()
   const derived = String(name || '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80)
-  const id = derived || `${source.id}-personal-${Date.now().toString(36)}`
-  const definition = { ...source, id: id || source.id, source: 'personal', version: previousVersion ? Number(previousVersion) : 1 }
+  const id = requested
+    || (previousVersion ? source.id : derived)
+    || `${source.id}-personal-${Date.now().toString(36)}`
+  const base = { ...source }
+  delete base.digest
+  delete base.ownerKey
+  delete base.updatedAt
+  delete base.archived
+  delete base.metadataRevision
+  const definition = { ...base, id, source: 'personal', version: previousVersion ? Number(previousVersion) : 1 }
   return saveModuleVersion(store, definition, ownerKey, { createNew: Boolean(previousVersion) })
 }

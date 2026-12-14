@@ -474,6 +474,8 @@ const BUILTIN_METHOD_GUIDES = Object.freeze({
     decisionQuestion: '目标有哪些入口、参数和可利用边界？',
     minimumInput: '授权范围、目标 URL/资产、可用身份；有 JS、源码、请求、日志或回执更好',
     deliverable: '攻击面清单、JS/API 与参数线索、已测假设、确认/未确认结论',
+    outputSample: '入口 / 参数 / 线索 / 已测假设 / 结论 / 证据位置 表；每条结论标明确认、待补证或未测。',
+    completionCriterion: '每个需求或入口都有通过、失败、待证之一；待证项写明缺哪份材料和谁补。',
     avoidWhen: '已经有明确漏洞结论，只需要复核一条请求或一条证据时',
     useWhen: '还没有明确的单点结论，需要从信息收集、JS/API 分析和攻击面梳理开始。',
   }),
@@ -482,6 +484,8 @@ const BUILTIN_METHOD_GUIDES = Object.freeze({
     decisionQuestion: '这条结论能否被原始请求/响应独立复现？',
     minimumInput: '疑点、对象、环境、身份、原始请求/响应或可重放记录',
     deliverable: '确认、待补证或证伪；附正常对照、原始证据、影响和缺口',
+    outputSample: '原陈述 / 支持证据 / 反证 / 正常对照 / 裁决 / 影响 表；裁决与建议分开。',
+    completionCriterion: '结论为确认、待补证或证伪之一，且附原始请求/响应、正常对照和未决项。',
     avoidWhen: '还没有形成具体结论，只有传闻、截图或模糊判断时',
     useWhen: '已有漏洞结论或具体疑点，需要排除误报、验证影响并决定是否上报。',
   }),
@@ -490,6 +494,8 @@ const BUILTIN_METHOD_GUIDES = Object.freeze({
     decisionQuestion: '这个组件是否真的受公告影响？',
     minimumInput: '组件与发行方、实际版本、环境或配置条件，以及对应的离线公告',
     deliverable: '逐个资产的适用、不适用或未知结论，以及暴露条件和出处',
+    outputSample: '资产 / 组件坐标 / 公告版本 / 版本区间 / 配置条件 / 回移记录 / 结论 表。',
+    completionCriterion: '每个资产-公告组合有适用、不适用或未知之一；未知写明缺版本、配置或回移证据。',
     avoidWhen: '只有端口、图标、产品简称或版本字符串相似，还没有组件身份时',
     useWhen: '已经有资产和组件清单，需要把公告范围与现场版本、配置逐项对账。',
   }),
@@ -498,6 +504,8 @@ const BUILTIN_METHOD_GUIDES = Object.freeze({
     decisionQuestion: '这次修复覆盖现场版本吗？',
     minimumInput: '上游提交或 diff、两个版本清单、发布说明与现场组件版本',
     deliverable: '变更内容、影响条件、修复包含性和现场版本判断',
+    outputSample: '版本证据 / 补丁包含性 / 回归结果 / 部署一致性 四列；每列可展开原文件位置。',
+    completionCriterion: '四列分别有结论；缺一列时只能给局部结论，不能合并成已修复。',
     avoidWhen: '没有真实差异或版本记录，只剩公告标题和产品名称时',
     useWhen: '需要从实际代码变化理解修了什么，并核对修复是否进入现场运行版本。',
   }),
@@ -548,6 +556,10 @@ function methodGuide(row, bodyMarkdown) {
       || '当前会话中与该问题有关的材料、记录和环境信息',
     deliverable: markdownSectionSummary(bodyMarkdown, METHOD_SECTION_ALIASES.deliverable)
       || completion || '结论、依据、反例和仍需补证的条件',
+    outputSample: markdownSectionSummary(bodyMarkdown, ['输出样例', '结果样例', '交付样例'])
+      || '按正文列出的字段输出结论、依据、反例和未决项。',
+    completionCriterion: completion
+      || '结论、依据和未决项都已写明；缺材料时明确列出缺项和补充入口。',
     avoidWhen: markdownSectionSummary(bodyMarkdown, METHOD_SECTION_ALIASES.avoidWhen),
     useWhen: applicability || shortSummary(firstBodyLine, 120) || '按方法正文执行',
   }

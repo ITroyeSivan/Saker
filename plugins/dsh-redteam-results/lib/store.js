@@ -37,6 +37,7 @@ import { BROWSER_RECEIPT_SCHEMA } from './browser-execution.js';
 import { ROLE_ORCHESTRATION_SCHEMA } from './role-orchestration.js';
 import { WORKBENCH_SCHEMA } from './workbench-schema.js';
 import { ANALYSIS_METHOD_SCHEMA } from './analysis-methods.js';
+import { CATALOG_CASE_SCHEMA } from './catalog-cases.js';
 import { resumePendingPurgeFiles } from './purge-files.js';
 import {
 	backfillRoundAttributions, backfillRoundObjectIndexes, installRoundAttributionTriggers,
@@ -121,6 +122,7 @@ ${BROWSER_RECEIPT_SCHEMA}
 ${ROLE_ORCHESTRATION_SCHEMA}
 ${WORKBENCH_SCHEMA}
 ${ANALYSIS_METHOD_SCHEMA}
+${CATALOG_CASE_SCHEMA}
 CREATE TABLE IF NOT EXISTS task_rounds (
  session_id TEXT NOT NULL, started_at INTEGER NOT NULL, record TEXT NOT NULL,
  PRIMARY KEY(session_id,started_at)

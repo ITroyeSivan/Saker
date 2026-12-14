@@ -9,6 +9,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { preserveDesktopArtifact } from './lib/desktop-artifacts.mjs'
 import { backupDesktopProfile, dataPathsFor } from './lib/desktop-backup.mjs'
+import { assertHostNode } from './lib/host-compat.mjs'
 import {
   finishDesktopInstallTransaction, prepareDesktopInstallTransaction, readInterruptedInstallTransaction,
   recoverInterruptedDesktopInstall, rollbackDesktopInstall,
@@ -73,10 +74,25 @@ function invoke(args) {
   return result.stdout.trim()
 }
 const version = invoke(['--version'])
-const VERIFIED_DESKTOP_VERSIONS = new Set(['0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.5'])
+const VERIFIED_DESKTOP_VERSIONS = new Set(['0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.5', '0.3.0-rc.1'])
 if (!VERIFIED_DESKTOP_VERSIONS.has(version)) {
   throw new Error(`Desktop ${version} has not been verified by this installer; expected one of ${[...VERIFIED_DESKTOP_VERSIONS].join(', ')}.`)
 }
+// Tests replace the executable with a text fixture. They may provide the
+// runtime value explicitly; a real installation always probes the binary.
+let embeddedNode = String(process.env.SAKER_EMBEDDED_NODE_VERSION || '').trim()
+if (!embeddedNode) {
+  const runtimeProbe = spawnSync(executable, ['-e', 'process.stdout.write(process.versions.node)'], {
+    cwd: root, encoding: 'utf8', windowsHide: true,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' },
+  })
+  if (runtimeProbe.error || runtimeProbe.status !== 0 || !runtimeProbe.stdout.trim()) {
+    throw new Error('Cannot read the Node runtime embedded in this Desktop build; no package operation was run.')
+  }
+  embeddedNode = runtimeProbe.stdout.trim()
+}
+const hostRuntime = assertHostNode(version, embeddedNode)
+console.log(`Desktop ${version}: embedded Node ${embeddedNode} (${hostRuntime.label})`)
 // 默认管理 desktop profile；0.2.1 的桌面运行时会合并 web profile，
 // 因此迁移时也可显式传 --profile web 清理旧退役包。
 const manifestPath = join(home, 'profiles', profileName, 'package.json')

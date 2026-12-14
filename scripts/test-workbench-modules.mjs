@@ -27,6 +27,31 @@ await test('查询：modules.list/detail 走 workbench.query', () => {
   assert.match(detail.data.instructions, /可独立调用/)
 })
 
+await test('目录：54 个内置模块都有专属问题、输入、A/B/C/D 矩阵和证据要求', () => {
+  const list = workbenchQuery(ctx, store, { kind: 'modules.list', context, filter: {}, page: { limit: 100 } })
+  assert.equal(list.data.page.total, 54)
+  assert.equal(list.data.items.length, 54)
+  for (const item of list.data.items) {
+    const detail = workbenchQuery(ctx, store, { kind: 'modules.detail', context, moduleRef: { id: item.id } }).data
+    assert.ok(detail.guide && detail.guide.decisionQuestion, item.id + ' missing decisionQuestion')
+    assert.ok(detail.guide && detail.guide.minimumInput, item.id + ' missing minimumInput')
+    assert.ok((detail.testMatrix || []).length >= 3, item.id + ' has fewer than three matrix rows')
+    assert.ok(detail.evidence && detail.evidence.required.length >= 1, item.id + ' missing evidence requirements')
+    if (detail.maturity === 'provisional')
+      assert.ok(detail.evidence.required.length >= 3, item.id + ' generated guide lacks concrete evidence requirements')
+    assert.ok(detail.evidence && detail.evidence.completion, item.id + ' missing evidence completion')
+    const expectations = new Set((detail.testMatrix || []).map(row => row.expect))
+    if (detail.maturity === 'provisional') {
+      assert.equal(expectations.has(detail.evidence.completion), false, item.id + ' reused a fixture expectation as completion')
+      assert.equal(expectations.has(detail.deliverable), false, item.id + ' reused a fixture expectation as deliverable')
+      assert.equal((detail.falsePositives || []).some(text => expectations.has(text)), false,
+        item.id + ' reused a fixture expectation as false-positive rule')
+    }
+    assert.ok((detail.testMatrix || []).every(row => row.vary && row.expect && row.rejectWhen),
+      item.id + ' has an incomplete matrix row')
+  }
+})
+
 await test('查询：findings.detail 必须带 root+finding，空值不落到 SQLite', () => {
   const finding = registerFinding(store, rootId, 'pentest', {
     title: '工作台发现详情', summary: '真实详情查询', target: 'https://wb.module.test', severity: 'high',

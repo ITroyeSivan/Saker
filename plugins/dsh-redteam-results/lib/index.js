@@ -30,6 +30,21 @@ import { stageMethodPackage, readMethodPackage, methodPackageState, recordMethod
 import { createResearch, observeResearch, assessResearch, closeResearch, researchDetail, researchIndex, researchGroups, researchNext, compactResearchResult } from './research.js';
 import { executeRecordedRequest, executeDirectRequest, readExecutionReceipt, executionReceiptSummary } from './execution-receipts.js';
 import { responseBodyText } from './response-body.js';
+import { evaluateAssetDiscovery, evaluateFingerprint, evaluateNdayMatch, evaluateComponentApplicability,
+  evaluateChangeResearch, evaluateVersionReproduction, evaluateResponseDiff, evaluateEvidenceReview,
+  evaluateLocalRetest, evaluatePatchReviewChain, evaluateScopeAttribution, evaluateSubdomainDiscovery,
+  evaluateServiceDiscovery, evaluateWebLiveness, evaluateContentDiscovery, evaluateMaterialParse,
+  evaluateApiContractTest, evaluateFileBoundary, evaluateResultSummary, evaluateProjectCheck,
+  evaluateDnsOrigin, evaluateSurfaceDiscovery, evaluateJsAnalysis, evaluateApiSchemaAnalysis,
+  evaluatePublicSourceResearch, evaluateBusinessMap, evaluateVariantResearch, evaluateTemplateCheck,
+  evaluateIdentityCompare, evaluateAuthSessionTest, evaluateInjectionTest, evaluateClientSideTest,
+  evaluateServerFetch, evaluateBusinessLogic, evaluateProtocolBoundary, evaluateConfigExposure,
+  evaluateCryptoTransport, evaluateAiApp, evaluateTargetedVerify, evaluateImpactProof,
+  evaluateCodeAudit, evaluateCtfSolve, evaluateJsResourceDiscovery, evaluateJsChunkDiscovery,
+  evaluateSourceMapRecovery, evaluateJsDeobfuscation, evaluateSecretAssessment, evaluateJwtAnalysis,
+  evaluateTrafficAnalysis, evaluateAdRecon, evaluateAdPathReview, evaluateHostPosture,
+  evaluateInternalServiceReview, evaluateCredentialPolicyAudit, evaluateNetworkPathCheck } from './catalog-evaluator.js';
+import { saveCatalogCase, listCatalogCases, readCatalogCase, deleteCatalogCase } from './catalog-cases.js';
 import { resolveTaskIdentity, identityDenial, taskIdentityRevision } from './identity-binding.js';
 import { recordRetest, listRetests, retestSummary, RETEST_VERDICTS, markVerifyStarted, clearVerifyStarted, listVerifyStarted } from './retest.js';
 import { verifyEffect, readEffectVerification } from './effect-verifications.js';
@@ -1127,9 +1142,173 @@ function legacySettingsPatch(endpoint, payload) {
   return patch;
 }
 
+/**
+ * Resolve the host-provided delivery authorization once, before any preview or
+ * archive bytes are produced. A missing provider keeps the legacy route trust
+ * model; a declared provider must return exactly true after any async work.
+ */
+async function resolveDeliveryAuthorization(ctx, sessionId) {
+  let provider = null;
+  let declared = false;
+  if (ctx && typeof ctx.get === 'function') {
+    try {
+      provider = ctx.get('authorizeDelivery');
+      declared = true;
+    } catch (error) {
+      throw Object.assign(new Error('交付读取权限检查失败'), {
+        code: 'SCOPE_MISMATCH',
+        reason: 'delivery-auth-unavailable',
+        cause: error,
+      });
+    }
+  } else if (ctx && Object.prototype.hasOwnProperty.call(ctx, 'authorizeDelivery')) {
+    try {
+      provider = ctx.authorizeDelivery;
+      declared = true;
+    } catch (error) {
+      throw Object.assign(new Error('交付读取权限检查失败'), {
+        code: 'SCOPE_MISMATCH',
+        reason: 'delivery-auth-unavailable',
+        cause: error,
+      });
+    }
+  }
+  if (!declared || provider === undefined || provider === null) return;
+  if (typeof provider !== 'function') {
+    throw Object.assign(new Error('交付读取权限未配置'), {
+      code: 'SCOPE_MISMATCH',
+      reason: 'delivery-auth-unknown',
+    });
+  }
+  let timer = null;
+  let verdict;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('交付读取权限检查超时'), {
+        code: 'SCOPE_MISMATCH',
+        reason: 'delivery-auth-timeout',
+      })), 10000);
+      timer.unref?.();
+    });
+    verdict = await Promise.race([Promise.resolve(provider(sessionId)), timeout]);
+  } catch (error) {
+    if (error?.code === 'SCOPE_MISMATCH') throw error;
+    throw Object.assign(new Error('交付读取权限检查失败'), {
+      code: 'SCOPE_MISMATCH',
+      reason: 'delivery-auth-unavailable',
+      cause: error,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (verdict !== true) {
+    throw Object.assign(new Error('当前会话不可读取或读取权限已撤销'), {
+      code: 'SCOPE_MISMATCH',
+      reason: 'delivery-auth-denied',
+    });
+  }
+}
+
+const CATALOG_EVALUATORS = Object.freeze({
+  'scope-attribution': evaluateScopeAttribution,
+  'subdomain-discovery': evaluateSubdomainDiscovery,
+  'service-discovery': evaluateServiceDiscovery,
+  'web-liveness': evaluateWebLiveness,
+  'content-discovery': evaluateContentDiscovery,
+  'material-parse': evaluateMaterialParse,
+  'api-contract-test': evaluateApiContractTest,
+  'file-boundary-test': evaluateFileBoundary,
+  'result-summary': evaluateResultSummary,
+  'project-check': evaluateProjectCheck,
+  'dns-origin-analysis': evaluateDnsOrigin,
+  'surface-discovery': evaluateSurfaceDiscovery,
+  'js-analysis': evaluateJsAnalysis,
+  'api-schema-analysis': evaluateApiSchemaAnalysis,
+  'public-source-research': evaluatePublicSourceResearch,
+  'business-map': evaluateBusinessMap,
+  'variant-research': evaluateVariantResearch,
+  'template-check': evaluateTemplateCheck,
+  'identity-compare': evaluateIdentityCompare,
+  'auth-session-test': evaluateAuthSessionTest,
+  'injection-test': evaluateInjectionTest,
+  'client-side-test': evaluateClientSideTest,
+  'server-fetch-test': evaluateServerFetch,
+  'business-logic-test': evaluateBusinessLogic,
+  'protocol-boundary-test': evaluateProtocolBoundary,
+  'config-exposure-test': evaluateConfigExposure,
+  'crypto-transport-test': evaluateCryptoTransport,
+  'ai-app-test': evaluateAiApp,
+  'targeted-verify': evaluateTargetedVerify,
+  'impact-proof': evaluateImpactProof,
+  'code-audit': evaluateCodeAudit,
+  'ctf-solve': evaluateCtfSolve,
+  'js-resource-discovery': evaluateJsResourceDiscovery,
+  'js-chunk-discovery': evaluateJsChunkDiscovery,
+  'sourcemap-recovery': evaluateSourceMapRecovery,
+  'js-deobfuscation': evaluateJsDeobfuscation,
+  'secret-assessment': evaluateSecretAssessment,
+  'jwt-analysis': evaluateJwtAnalysis,
+  'traffic-analysis': evaluateTrafficAnalysis,
+  'ad-recon': evaluateAdRecon,
+  'ad-path-review': evaluateAdPathReview,
+  'host-posture': evaluateHostPosture,
+  'internal-service-review': evaluateInternalServiceReview,
+  'credential-policy-audit': evaluateCredentialPolicyAudit,
+  'network-path-check': evaluateNetworkPathCheck,
+  'asset-discovery': evaluateAssetDiscovery,
+  fingerprint: evaluateFingerprint,
+  'nday-match': evaluateNdayMatch,
+  'component-applicability': evaluateComponentApplicability,
+  'change-research': evaluateChangeResearch,
+  'version-reproduction': evaluateVersionReproduction,
+  'response-diff': evaluateResponseDiff,
+  'evidence-review': evaluateEvidenceReview,
+  'local-retest': evaluateLocalRetest,
+  'patch-review-chain': evaluatePatchReviewChain,
+});
+function catalogEvaluatorFor(moduleId) {
+  return CATALOG_EVALUATORS[String(moduleId || '')] || null;
+}
+
 /** 通道端点分发（纯逻辑，供路由与测试复用）。 */
 export async function dispatch(ctx, st, endpoint, payload) {
   const p = payload ?? {};
+  if (endpoint === 'catalog.evaluate') {
+    const moduleId = String(p.moduleId || '');
+    const evaluator = catalogEvaluatorFor(moduleId);
+    if (!evaluator) throw Object.assign(new Error('该模块还没有本地判定器：' + moduleId), { code: 'MISSING_PREREQUISITE' });
+    return { ok: true, moduleId, result: evaluator(p.input || {}) };
+  }
+  if (endpoint === 'catalog.case-save') {
+    const moduleId = String(p.moduleId || '');
+    const evaluator = catalogEvaluatorFor(moduleId);
+    if (!evaluator) throw Object.assign(new Error('该模块还没有本地判定器：' + moduleId), { code: 'MISSING_PREREQUISITE' });
+    const result = evaluator(p.input || {});
+    const saved = saveCatalogCase(st, {
+      ownerKey: p.ownerKey || 'personal', moduleId, name: p.name, input: p.input || {},
+      result, ruleVersion: result.ruleVersion, id: p.id, expectedRevision: p.expectedRevision,
+    });
+    return { ok: true, case: saved, result };
+  }
+  if (endpoint === 'catalog.case-list') {
+    const cases = listCatalogCases(st, { ownerKey: p.ownerKey || 'personal', moduleId: p.moduleId || '' })
+      .map(row => {
+        const evaluator = catalogEvaluatorFor(row.moduleId);
+        const currentRuleVersion = evaluator ? evaluator(row.input || {}).ruleVersion : '';
+        return { ...row, currentRuleVersion, stale: Boolean(currentRuleVersion && row.ruleVersion !== currentRuleVersion) };
+      });
+    return { ok: true, cases };
+  }
+  if (endpoint === 'catalog.case-get') {
+    const stored = readCatalogCase(st, { ownerKey: p.ownerKey || 'personal', id: p.id });
+    const evaluator = catalogEvaluatorFor(stored.moduleId);
+    const recomputed = evaluator ? evaluator(stored.input || {}) : null;
+    const currentRuleVersion = recomputed?.ruleVersion || '';
+    return { ok: true, case: { ...stored, currentRuleVersion,
+      stale: Boolean(currentRuleVersion && stored.ruleVersion !== currentRuleVersion) }, recomputed };
+  }
+  if (endpoint === 'catalog.case-delete')
+    return { ok: true, ...deleteCatalogCase(st, { ownerKey: p.ownerKey || 'personal', id: p.id }) };
   if (endpoint === 'workbench.query' && String(p.kind || '') === 'scope.resolve') return scopeResolveQuery(ctx, st, p);
   if (endpoint === 'workbench.query') {
     assertWorkbenchEntryScope(ctx, st, p);
@@ -2185,12 +2364,9 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 		const sessionId = String(p.sessionId ?? '');
 		if (!sessionId) throw new Error('sessionId required');
 		// 宿主可以显式提供交付读取授权钩子；不能让撤销权限后的旧预览继续凭
-		// 历史快照取字节。不能用 sessions.get 是否返回对象来判断——历史轮和
-		// 已归档会话本来就不在活动会话表里，但仍必须允许只读导出。
-		let authorizeDelivery = null;
-		try { authorizeDelivery = typeof ctx?.get === 'function' ? ctx.get('authorizeDelivery') : ctx?.authorizeDelivery; } catch { authorizeDelivery = null; }
-		if (typeof authorizeDelivery === 'function' && authorizeDelivery(sessionId) === false)
-			throw Object.assign(new Error('当前会话不可读取或读取权限已撤销'), { code: 'SCOPE_MISMATCH' });
+		// 历史快照取字节。历史轮和已归档会话不在活动会话表里，但仍允许只读
+		// 导出；授权钩子缺失时沿用宿主路由已完成的等价判定。
+		await resolveDeliveryAuthorization(ctx, sessionId);
 		const policy = readTaskPolicy(st, sessionId) || {};
 		const hasRound = Object.prototype.hasOwnProperty.call(p, 'roundId');
 		const requestedRound = String(p.roundId ?? '').trim();

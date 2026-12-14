@@ -2090,7 +2090,7 @@ try {
     assert(modeSource.includes("var knownScene = SCENE_DEFS.find(function (item) { return item.id === SCENE_BY_PRESET[snap.currentPreset]; });"), 'a known preset must show its Chinese scene label before the scene API returns');
   });
 
-  await test('work mode keeps the latest valid selection when an older save returns late', async () => {
+  await test('work mode queues the last selection and sends it with the newer revision', async () => {
     const id = 'work-mode-order';
     sessionMap.set(id, { id, header: { agentPreset: 'pentest' } });
     const pending = [];
@@ -2128,10 +2128,15 @@ try {
     chatOption.props.onClick();
     webOption.props.onClick();
     await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(pending.length, 2, 'both selections must be in flight');
-    pending[1].resolve({ ok: true, result: { selection: { mode: 'reference' }, selectionRevision: 2 } });
-    await new Promise(setImmediate);
+    assert.equal(pending.length, 1, 'the second choice must be queued, not written concurrently');
     pending[0].resolve({ ok: true, result: { selection: { mode: 'raw' }, selectionRevision: 1 } });
+    await new Promise(setImmediate);
+    await ui.poll();
+    await new Promise(setImmediate);
+    assert.equal(pending.length, 2, 'the queued choice must be sent after the first settles');
+    assert.equal(pending[1].payload.payload.mode, 'reference');
+    assert.equal(pending[1].payload.payload.expectedRevision, 1, 'the queued choice must use the newer revision');
+    pending[1].resolve({ ok: true, result: { selection: { mode: 'reference' }, selectionRevision: 2 } });
     await new Promise(setImmediate);
     ui.render();
     const current = ui.find(node => node.type === 'button'

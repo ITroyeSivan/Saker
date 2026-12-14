@@ -3856,7 +3856,8 @@ async function executeCommand(ctx, store, kind, payload, context, services) {
       definition: saved, destination: ownerKey === 'personal' ? 'personal' : 'workspace' }
   }
   if (kind === 'module.save' && !rootId) {
-    const saved = saveModulePersonal(store, { moduleSnapshotRef: body.moduleSnapshotRef, name: body.name || '',
+    const saved = saveModulePersonal(store, { moduleSnapshotRef: body.moduleSnapshotRef, moduleId: body.moduleId || '',
+      name: body.name || '',
       previousVersion: body.previousVersion || null, rootId: '' })
     return { moduleSnapshotRef: { id: saved.id, version: saved.version, digest: saved.digest, ownerKey: 'personal' }, definition: saved }
   }
@@ -4087,7 +4088,8 @@ async function executeCommand(ctx, store, kind, payload, context, services) {
       definition: saved, base: saved.base, reason: saved.reason }
   }
   if (kind === 'module.save') {
-    const saved = saveModulePersonal(store, { moduleSnapshotRef: body.moduleSnapshotRef, name: body.name || '', previousVersion: body.previousVersion || null, rootId })
+    const saved = saveModulePersonal(store, { moduleSnapshotRef: body.moduleSnapshotRef, moduleId: body.moduleId || '',
+      name: body.name || '', previousVersion: body.previousVersion || null, rootId })
     return { moduleSnapshotRef: { id: saved.id, version: saved.version, digest: saved.digest, ownerKey: 'personal' }, definition: saved }
   }
   if (kind === 'module.archive') {
