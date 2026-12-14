@@ -27,7 +27,7 @@ try {
   cpSync(join(process.cwd(), 'LICENSE'), join(payload, 'LICENSE'))
   cpSync(join(process.cwd(), 'THIRD_PARTY_NOTICES.md'), join(payload, 'THIRD_PARTY_NOTICES.md'))
   for (const file of ['getting-started.md', 'plugin-list.md', 'features.md', 'boundaries.md',
-    'development.md', 'release-format.md', 'host-capabilities.md', 'architecture.md', 'release-v0.9.93.md'])
+    'development.md', 'release-format.md', 'host-capabilities.md', 'architecture.md', 'release-v0.9.94.md'])
     cpSync(join(process.cwd(), 'docs', file), join(payload, 'docs', file))
   cpSync(join(process.cwd(), 'docs', 'demo'), join(payload, 'docs', 'demo'), { recursive: true })
   cpSync(join(process.cwd(), 'docs', 'media'), join(payload, 'docs', 'media'), { recursive: true })

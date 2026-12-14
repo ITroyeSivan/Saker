@@ -15,7 +15,7 @@ Saker 当前包含 10 个独立插件及一个根模式包。运行 `node script
 | 工具 | `dsh-semgrep-audit` | 1.0.13 | 提供本地 Semgrep 扫描能力；代码审计独立模式已退出新任务菜单 |
 | 工具 | `dsh-hunter` | 1.6.3 | 聚合 FOFA、Hunter、Quake 查询，提供资产平台 API 和授权资产写入 |
 | 工具 | `dsh-tool-scope` | 0.3.10 | 按任务场景加载或隐藏工具，缩小模型每轮需要读取的工具列表 |
-| 记录 | `dsh-redteam-results` | 1.4.93 | 管理 Web 安全测试与通用对话、方法/模块/流程、按需知识、工具能力、证据复核、发现与交付；旧案例、比赛和清单记录只读兼容 |
+| 记录 | `dsh-redteam-results` | 1.4.94 | 管理 Web 安全测试与通用对话、方法/模块/流程、按需知识、工具能力、证据复核、发现与交付；旧案例、比赛和清单记录只读兼容 |
 | 记录 | `dsh-trace-vault` | 0.3.12 | 记录工具调用、错误和中断，区分执行失败与目标访问受阻 |
 
 每个插件目录都有独立README，说明配置、边界和验证方式。完整目录见源码仓库的 [`plugins/`](https://github.com/ITroyeSivan/Saker/tree/main/plugins)。

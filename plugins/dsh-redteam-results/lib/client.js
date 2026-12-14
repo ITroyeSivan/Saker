@@ -3400,7 +3400,7 @@ function ChatSetup(props) {
       return;
     }
     readError[1](rawMessage);});}
-  useEffect(function(){mounted.current=true;load(0);return function(){mounted.current=false;request.current++;clearTimeout(retryTimer.current);};},[props.sessionId, props.session]);
+  useEffect(function(){mounted.current=true;load(0);return function(){mounted.current=false;request.current++;clearTimeout(retryTimer.current);};},[props.sessionId]);
   useEffect(function(){
     if(props.embeddedSettings||!props.sessionId)return;
     var current=true;
@@ -3512,8 +3512,8 @@ function ChatSetup(props) {
       if(host.indexOf(current)>=0||previousTexts.indexOf(current)>=0)holder.textContent=text;
     });}
     apply();
-    var observer=new MutationObserver(apply);observer.observe(document.body,{subtree:true,childList:true,characterData:true});
-    return function(){observer.disconnect();};
+    var retry=setTimeout(apply,500);
+    return function(){clearTimeout(retry);};
   },[competitionMode,projectMode,methodChoice[0]&&methodChoice[0].mode]);
   var interaction=settingsEffective.interaction||(policy?policy.interaction:options.interaction)||'auto', workers=Number.isInteger(settingsEffective.workers)?settingsEffective.workers:(policy?policy.workerLimit:options.workers??2), reporting=chatReporting(settingsEffective.interaction?settingsEffective:(policy||options)), cooperation=cooperationValue(interaction);
   var explainValue=settingsEffective.explain===true||(policy?policy.explain===true:options.explain===true);

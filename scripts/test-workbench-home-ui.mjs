@@ -454,5 +454,15 @@ await test('交付面板覆盖权限清除、重复下载、写入失败、截�
   assert.ok(source.includes("preview: true"))
 })
 
+await test('ChatSetup only loads per session and never observes the whole body for placeholder rewrites', () => {
+  assert.ok(!source.includes('[props.sessionId, props.session]'),
+    'a new session object must not retrigger the load effect on every render')
+  assert.ok(!source.includes('observer.observe(document.body,{subtree:true,childList:true,characterData:true})'),
+    'placeholder rewriting must not observe and mutate the entire body')
+  assert.ok(source.includes('var retry=setTimeout(apply,500)'),
+    'placeholder rewrite gets one bounded retry instead of an observer loop')
+  assert.ok(source.includes('return function(){clearTimeout(retry);};'))
+})
+
 console.log(failed ? '\n' + failed + ' workbench home UI checks failed' : '\nworkbench home UI wiring passed')
 process.exitCode = failed ? 1 : 0
