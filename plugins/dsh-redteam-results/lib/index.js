@@ -2187,7 +2187,9 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 		// 宿主可以显式提供交付读取授权钩子；不能让撤销权限后的旧预览继续凭
 		// 历史快照取字节。不能用 sessions.get 是否返回对象来判断——历史轮和
 		// 已归档会话本来就不在活动会话表里，但仍必须允许只读导出。
-		if (typeof ctx?.authorizeDelivery === 'function' && ctx.authorizeDelivery(sessionId) === false)
+		let authorizeDelivery = null;
+		try { authorizeDelivery = typeof ctx?.get === 'function' ? ctx.get('authorizeDelivery') : ctx?.authorizeDelivery; } catch { authorizeDelivery = null; }
+		if (typeof authorizeDelivery === 'function' && authorizeDelivery(sessionId) === false)
 			throw Object.assign(new Error('当前会话不可读取或读取权限已撤销'), { code: 'SCOPE_MISMATCH' });
 		const policy = readTaskPolicy(st, sessionId) || {};
 		const hasRound = Object.prototype.hasOwnProperty.call(p, 'roundId');

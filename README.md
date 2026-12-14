@@ -4,7 +4,7 @@
 
 **DeepSeek Harness Desktop 的安全测试工作台**
 
-![Version](https://img.shields.io/badge/version-0.9.94-6D5DF6)
+![Version](https://img.shields.io/badge/version-0.9.95-6D5DF6)
 ![Host](https://img.shields.io/badge/dsh%20Desktop-0.2.2--rc.5-2563EB)
 ![Platform](https://img.shields.io/badge/platform-Windows-111827)
 ![License](https://img.shields.io/badge/license-MIT-0F766E)
@@ -89,11 +89,11 @@ Saker 是 DeepSeek Harness Desktop 的插件，用来做 Web 安全测试。它�
 
 ## 安装
 
-当前版本 **0.9.94**。
+当前版本 **0.9.95**。
 
 需要 Windows、官方 DeepSeek Harness Desktop **0.2.2-rc.5** 和 Node.js **24.9+**。
 
-1. 下载并解压 `Saker-0.9.94-desktop.zip`。
+1. 下载并解压 `Saker-0.9.95-desktop.zip`。
 2. 打开一次官方 Desktop，完成模型配置，然后完全退出。
 3. 在解压目录执行：
 
@@ -150,7 +150,7 @@ node scripts/pack-desktop-release.mjs
 
 ## 版本
 
-更新日志：[0.9.94](docs/release-v0.9.94.md)
+更新日志：[0.9.95](docs/release-v0.9.95.md)
 
 问题反馈：[GitHub Issues](https://github.com/ITroyeSivan/Saker/issues)
 

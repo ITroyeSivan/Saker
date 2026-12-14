@@ -527,6 +527,26 @@ try {
       assert.equal(current.checkedCount, 0)
     } finally { store.close() }
   })
+  await test('delivery.bundle tolerates a host context proxy without authorizeDelivery injection', async () => {
+    const store = openStore(':memory:')
+    try {
+      startTaskPolicy(store, 'proxy-context', { mode: 'regular', budget: { workers: 0 } }, 11000)
+      const proxy = new Proxy({}, {
+        get(_target, property) {
+          if (property === 'get') return () => undefined
+          throw new Error('cannot get property "' + String(property) + '" without inject')
+        },
+      })
+      const preview = await dispatch(proxy, store, 'delivery.bundle', {
+        sessionId: 'proxy-context', roundId: 'proxy-context:11000', preview: true,
+      })
+      assert.equal(preview.ok, true, preview.error)
+      assert.equal(typeof preview.snapshot, 'string')
+    } finally {
+      store.close()
+    }
+  })
+
 } finally {
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
