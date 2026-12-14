@@ -83,6 +83,20 @@ try {
     assert(sources.includes('rev-1'));
   });
 
+  await test('确认导出只打包预览时的不可变文件集，不重新读取已变化的材料', () => {
+    const { run, checks } = prepare('pd-immutable');
+    const first = buildProjectDeliveryFiles(store, 'pd-immutable', run.runId);
+    const archiveFirst = zipProjectDelivery(store, 'pd-immutable', run.runId, first).archive;
+    assert(!first.files['delivery/project-report.md'].includes('MUTATED_AFTER_PREVIEW'));
+    recordProjectCheck(store, 'pd-immutable', run.runId, checks[0].checkId, {
+      executionState: 'ended', verdict: 'issue', checkedContent: 'MUTATED_AFTER_PREVIEW',
+    });
+    const second = buildProjectDeliveryFiles(store, 'pd-immutable', run.runId);
+    assert(second.files['delivery/project-report.md'].includes('MUTATED_AFTER_PREVIEW'));
+    const archiveAgain = zipProjectDelivery(store, 'pd-immutable', run.runId, first).archive;
+    assert.deepEqual(archiveAgain, archiveFirst);
+  });
+
   await test('导出表格按文本，公式前缀不会在 Excel 中执行', () => {
     const { run } = prepare('pd-tsv');
     const bundle = buildProjectDeliveryFiles(store, 'pd-tsv', run.runId);

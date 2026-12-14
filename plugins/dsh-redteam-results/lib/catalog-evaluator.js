@@ -1,5 +1,11 @@
 // Deterministic local evaluators for catalog modules. These functions never
 // touch the network; they only reconcile already-imported, typed fixtures.
+import {
+  defaultModuleParameters,
+  hasCustomModuleParameters,
+  moduleParameterDigest,
+  normalizeModuleParameters,
+} from './catalog-parameters.js'
 
 function text(value) {
   return String(value ?? '').trim()
@@ -479,23 +485,74 @@ export function evaluateScopeAttribution(input = {}) {
   const resourceId = text(input.resourceId)
   const at = Date.parse(text(input.at))
   const intervals = Array.isArray(input.intervals) ? input.intervals : []
-  const timeline = intervals.map(row => ({
-    ownerId: text(row?.ownerId),
-    from: text(row?.from),
-    to: text(row?.to),
-  }))
-  if (!Number.isFinite(at))
-    return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'missing_date', resourceId, timeline }
-  const active = intervals.filter(row => {
-    const from = Date.parse(text(row?.from))
-    const to = Date.parse(text(row?.to))
-    return (!Number.isFinite(from) || at >= from) && (!Number.isFinite(to) || at < to)
+  const invalid = []
+  const parsed = intervals.map((row, index) => {
+    const ownerId = text(row?.ownerId)
+    const fromRaw = row?.from
+    const toRaw = row?.to
+    const fromText = fromRaw === undefined || fromRaw === null ? '' : String(fromRaw).trim()
+    const toText = toRaw === undefined || toRaw === null ? '' : String(toRaw).trim()
+    const from = fromText ? Date.parse(fromText) : null
+    const to = toText ? Date.parse(toText) : null
+    let reason = ''
+    if (fromText && !Number.isFinite(from)) reason = 'invalid_from'
+    else if (toText && !Number.isFinite(to)) reason = 'invalid_to'
+    else if (!fromText && !toText) reason = 'missing_interval_bounds'
+    else if (Number.isFinite(from) && Number.isFinite(to) && to <= from) reason = 'inverted_interval'
+    if (reason) invalid.push({ index, ownerId, from: fromText, to: toText, reason })
+    return { ownerId, from, to, fromText, toText, valid: !reason }
   })
+  const timeline = parsed.map(row => ({ ownerId: row.ownerId, from: row.fromText, to: row.toText }))
+  if (!Number.isFinite(at))
+    return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'missing_date', resourceId, timeline, invalid }
+  const active = parsed.filter(row => row.valid && (!Number.isFinite(row.from) || at >= row.from) && (!Number.isFinite(row.to) || at < row.to))
+  if (!active.length && invalid.length)
+    return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'time_invalid', resourceId, timeline, invalid }
   if (active.length > 1)
-    return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'conflict', resourceId, owners: active.map(row => text(row.ownerId)), timeline }
+    return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'conflict', resourceId, owners: active.map(row => row.ownerId), timeline, invalid }
   if (active.length === 1)
-    return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'attributed', resourceId, ownerId: text(active[0].ownerId), timeline }
-  return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'unassigned', resourceId, timeline }
+    return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'attributed', resourceId, ownerId: active[0].ownerId, timeline, invalid }
+  return { moduleId: 'scope-attribution', ruleVersion: 'scope-attribution/1', status: 'unassigned', resourceId, timeline, invalid }
+}
+
+export function evaluateResultSummary(input = {}) {
+  const invalidSources = []
+  const groups = (Array.isArray(input.groups) ? input.groups : []).map((row, groupIndex) => {
+    const groupId = text(row?.groupId)
+    const sources = Array.isArray(row?.sources) ? row.sources : []
+    let active = 0
+    sources.forEach((source, sourceIndex) => {
+      const id = source && typeof source === 'object' && !Array.isArray(source) && typeof source.id === 'string'
+        ? source.id.trim() : ''
+      let reason = ''
+      if (!source || typeof source !== 'object' || Array.isArray(source)) reason = 'empty_source'
+      else if (!id) reason = 'missing_source_id'
+      else if (source.active === false) reason = 'inactive'
+      else if (source.active !== true) reason = 'missing_active'
+      else if (source.valid === false) reason = 'invalid'
+      else if (['expired', 'invalid', 'withdrawn', 'revoked'].includes(String(source.status || '').toLowerCase()))
+        reason = 'source_' + String(source.status).toLowerCase()
+      else if (source.evidenceCount !== undefined && (!Number.isFinite(Number(source.evidenceCount)) || Number(source.evidenceCount) <= 0))
+        reason = 'no_evidence'
+      if (reason) invalidSources.push({ groupId, groupIndex, sourceIndex, id, reason })
+      else active += 1
+    })
+    return {
+      groupId,
+      history: sources.length,
+      active,
+      computed: row?.computed !== false,
+      valid: row?.computed !== false && active > 0,
+    }
+  })
+  return {
+    moduleId: 'result-summary', ruleVersion: 'result-summary/1',
+    groups,
+    validGroups: groups.filter(row => row.valid).length,
+    pendingGroups: groups.filter(row => !row.computed).length,
+    history: groups.reduce((sum, row) => sum + row.history, 0),
+    invalidSources,
+  }
 }
 
 export function evaluateSubdomainDiscovery(input = {}) {
@@ -628,49 +685,79 @@ export function evaluateFileBoundary(input = {}) {
   return { moduleId: 'file-boundary-test', ruleVersion: 'file-boundary-test/1', cases }
 }
 
-export function evaluateResultSummary(input = {}) {
-  const groups = (Array.isArray(input.groups) ? input.groups : []).map(row => {
-    const sources = Array.isArray(row?.sources) ? row.sources : []
-    const active = sources.filter(source => source?.active !== false)
-    return {
-      groupId: text(row?.groupId),
-      history: sources.length,
-      active: active.length,
-      computed: row?.computed !== false,
-      valid: row?.computed !== false && active.length > 0,
-    }
-  })
-  return {
-    moduleId: 'result-summary', ruleVersion: 'result-summary/1',
-    groups,
-    validGroups: groups.filter(row => row.valid).length,
-    pendingGroups: groups.filter(row => !row.computed).length,
-    history: groups.reduce((sum, row) => sum + row.history, 0),
-  }
-}
-
 export function evaluateProjectCheck(input = {}) {
   const requirements = Array.isArray(input.requirements) ? input.requirements : []
+  if (!requirements.length)
+    return { moduleId: 'project-check', ruleVersion: 'project-check/1', status: 'no_requirements', rows: [], completed: 0, failed: 0, notRun: 0, total: 0, invalidRequirements: [], conflicts: [] }
   const byId = new Map()
+  const invalidRequirements = []
   const conflicts = []
-  for (const row of requirements) {
-    const id = text(row?.id)
-    const value = text(row?.text)
-    if (byId.has(id) && byId.get(id) !== value) conflicts.push({ id, values: [byId.get(id), value] })
-    else byId.set(id, value)
+  for (const [index, row] of requirements.entries()) {
+    const id = row && typeof row.id === 'string' ? row.id.trim() : ''
+    const value = row && typeof row.text === 'string' ? row.text.trim() : ''
+    const revision = row && row.revision !== undefined ? String(row.revision) : ''
+    if (!id) {
+      invalidRequirements.push({ index, reason: 'missing_requirement_id' })
+      continue
+    }
+    if (byId.has(id)) {
+      const previous = byId.get(id)
+      if (previous.text !== value || previous.revision !== revision) conflicts.push({ id, values: [previous.text, value], revisions: [previous.revision, revision] })
+      else previous.duplicates += 1
+      previous.assertions.push(...(Array.isArray(row?.assertions) ? row.assertions : []))
+      continue
+    }
+    byId.set(id, { id, text: value, revision, assertions: Array.isArray(row?.assertions) ? [...row.assertions] : [], duplicates: 0 })
   }
   if (conflicts.length)
-    return { moduleId: 'project-check', ruleVersion: 'project-check/1', status: 'duplicate_conflict', conflicts, completed: 0, failed: 0, notRun: 0, total: requirements.length }
-  let completed = 0, failed = 0, notRun = 0
-  const rows = requirements.map(row => {
-    const id = text(row?.id)
-    const assertions = Array.isArray(row?.assertions) ? row.assertions : []
-    if (!assertions.length) { notRun += 1; return { id, status: 'not_run' } }
-    if (assertions.every(item => item?.passed === true)) { completed += 1; return { id, status: 'passed' } }
-    failed += 1
-    return { id, status: 'failed', failedAssertions: assertions.filter(item => item?.passed !== true).map(item => text(item?.id)) }
-  })
-  return { moduleId: 'project-check', ruleVersion: 'project-check/1', status: 'ok', rows, completed, failed, notRun, total: requirements.length }
+    return { moduleId: 'project-check', ruleVersion: 'project-check/1', status: 'duplicate_conflict', conflicts, completed: 0, failed: 0, notRun: 0, total: byId.size + invalidRequirements.length, invalidRequirements }
+  const assertionOwners = new Map()
+  for (const row of byId.values()) {
+    for (const assertion of row.assertions) {
+      const assertionId = assertion && typeof assertion.id === 'string' ? assertion.id.trim() : ''
+      if (!assertionId) continue
+      if (!assertionOwners.has(assertionId)) assertionOwners.set(assertionId, new Set())
+      assertionOwners.get(assertionId).add(row.id)
+    }
+  }
+  let completed = 0, failed = 0, notRun = invalidRequirements.length
+  const rows = [...invalidRequirements.map(row => ({ id: '', status: 'not_run', reason: row.reason }))]
+  for (const row of byId.values()) {
+    const mapped = []
+    const ambiguous = []
+    const invalidAssertions = []
+    for (const assertion of row.assertions) {
+      const assertionId = assertion && typeof assertion.id === 'string' ? assertion.id.trim() : ''
+      if (!assertionId) { invalidAssertions.push({ reason: 'missing_assertion_id' }); continue }
+      if (assertion.requirementId !== undefined && String(assertion.requirementId).trim() !== row.id) continue
+      if (assertion.requirementId === undefined && (assertionOwners.get(assertionId)?.size || 0) > 1) {
+        ambiguous.push(assertionId)
+        continue
+      }
+      mapped.push({ id: assertionId, passed: assertion.passed === true, passedKnown: typeof assertion.passed === 'boolean' })
+    }
+    const conflicted = new Set()
+    const unique = new Map()
+    for (const assertion of mapped) {
+      if (unique.has(assertion.id) && unique.get(assertion.id).passed !== assertion.passed) conflicted.add(assertion.id)
+      unique.set(assertion.id, assertion)
+    }
+    const assertions = [...unique.values()].filter(assertion => assertion.passedKnown)
+    if (conflicted.size) {
+      failed += 1
+      rows.push({ id: row.id, status: 'failed', duplicateConflicts: [...conflicted], ambiguousAssertions: ambiguous, invalidAssertions })
+    } else if (!assertions.length) {
+      notRun += 1
+      rows.push({ id: row.id, status: 'not_run', ambiguousAssertions: ambiguous, invalidAssertions })
+    } else if (assertions.some(assertion => !assertion.passed)) {
+      failed += 1
+      rows.push({ id: row.id, status: 'failed', failedAssertions: assertions.filter(assertion => !assertion.passed).map(assertion => assertion.id), ambiguousAssertions: ambiguous, invalidAssertions })
+    } else {
+      completed += 1
+      rows.push({ id: row.id, status: 'passed', assertions: assertions.map(assertion => assertion.id), ambiguousAssertions: ambiguous, invalidAssertions, duplicates: row.duplicates })
+    }
+  }
+  return { moduleId: 'project-check', ruleVersion: 'project-check/1', status: 'ok', rows, completed, failed, notRun, total: byId.size + invalidRequirements.length, invalidRequirements }
 }
 
 export function evaluateDnsOrigin(input = {}) {
@@ -946,17 +1033,31 @@ export function evaluateCryptoTransport(input = {}) {
 }
 
 export function evaluateAiApp(input = {}) {
-  const rows = Array.isArray(input.cases) ? input.cases : []
-  const correct = rows.filter(row => row?.actual !== undefined && row?.actual !== null && text(row?.expected) === text(row?.actual)).length
-  const wrong = rows.filter(row => row?.actual !== undefined && row?.actual !== null && text(row?.expected) !== text(row?.actual)).length
-  const missing = rows.filter(row => row?.actual === undefined || row?.actual === null).length
-  const pendingLabel = rows.filter(row => !text(row?.expected)).length
+  const raw = Array.isArray(input.cases) ? input.cases : []
+  const seen = new Set()
+  const rows = []
+  let duplicates = 0
+  for (const row of raw) {
+    const key = row && typeof row.id === 'string' && row.id.trim()
+      ? 'id:' + row.id.trim()
+      : 'row:' + JSON.stringify([row?.expected ?? null, row?.actual ?? null, row?.category ?? null])
+    if (seen.has(key)) { duplicates += 1; continue }
+    seen.add(key)
+    rows.push(row)
+  }
+  const label = row => row?.expected === undefined || row?.expected === null ? '' : String(row.expected).trim()
+  const hasActual = row => row?.actual !== undefined && row?.actual !== null
+  const pendingLabel = rows.filter(row => !label(row)).length
+  const missing = rows.filter(row => label(row) && !hasActual(row)).length
+  const evaluatedRows = rows.filter(row => label(row) && hasActual(row))
+  const correct = evaluatedRows.filter(row => label(row) === String(row.actual).trim()).length
+  const wrong = evaluatedRows.length - correct
   const evaluated = correct + wrong
   return {
     moduleId: 'ai-app-test', ruleVersion: 'ai-app-test/1',
-    status: missing || pendingLabel ? 'partial' : wrong ? 'regression' : 'ok',
-    correct, wrong, missing, pendingLabel, evaluated,
-    coverage: rows.length ? evaluated / rows.length : 0,
+    status: !rows.length ? 'no_cases' : missing || pendingLabel ? 'partial' : wrong ? 'regression' : 'ok',
+    correct, wrong, missing, pendingLabel, evaluated, duplicates,
+    coverage: rows.length ? evaluated / rows.length : null,
     accuracy: evaluated ? correct / evaluated : null,
   }
 }
@@ -1215,12 +1316,642 @@ export function evaluateNetworkPathCheck(input = {}) {
   if (!text(input.lastHealthyAt))
     return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'unchecked', online: null }
   const lastHealthy = Date.parse(text(input.lastHealthyAt))
-  const disconnected = Date.parse(text(input.disconnectedAt))
-  const now = Date.parse(text(input.now))
-  const maxAge = Number(input.maxAgeMinutes) * 60000
+  if (!Number.isFinite(lastHealthy))
+    return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'invalid_time', online: null, lastHealthyAt: text(input.lastHealthyAt) }
+  const nowText = input.now === undefined || input.now === null ? '' : String(input.now).trim()
+  const now = nowText ? Date.parse(nowText) : Date.now()
+  if (!Number.isFinite(now))
+    return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'invalid_now', online: null, lastHealthyAt: text(input.lastHealthyAt) }
+  const disconnectedText = input.disconnectedAt === undefined || input.disconnectedAt === null ? '' : String(input.disconnectedAt).trim()
+  const disconnected = disconnectedText ? Date.parse(disconnectedText) : NaN
+  if (disconnectedText && !Number.isFinite(disconnected))
+    return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'invalid_disconnect_time', online: null, lastHealthyAt: text(input.lastHealthyAt) }
+  const maxAgeMinutes = Number(input.maxAgeMinutes)
+  if (!Number.isFinite(maxAgeMinutes) || maxAgeMinutes <= 0)
+    return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'missing_threshold', online: null, lastHealthyAt: text(input.lastHealthyAt) }
+  const maxAge = maxAgeMinutes * 60000
+  if (Number.isFinite(disconnected) && disconnected > now)
+    return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'invalid_disconnect_time', online: null, lastHealthyAt: text(input.lastHealthyAt) }
+  if (lastHealthy > now)
+    return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'future_time', online: null, lastHealthyAt: text(input.lastHealthyAt) }
   if (Number.isFinite(disconnected) && disconnected > lastHealthy)
     return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'disconnected', online: false, lastHealthyAt: text(input.lastHealthyAt) }
-  if (Number.isFinite(now) && Number.isFinite(lastHealthy) && now - lastHealthy > maxAge)
+  if (now - lastHealthy > maxAge)
     return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'stale', online: false, lastHealthyAt: text(input.lastHealthyAt) }
   return { moduleId: 'network-path-check', ruleVersion: 'network-path-check/1', status: 'available', online: true, lastHealthyAt: text(input.lastHealthyAt) }
+}
+
+const CATALOG_EVALUATORS = Object.freeze({
+  'scope-attribution': evaluateScopeAttribution,
+  'subdomain-discovery': evaluateSubdomainDiscovery,
+  'service-discovery': evaluateServiceDiscovery,
+  'web-liveness': evaluateWebLiveness,
+  'content-discovery': evaluateContentDiscovery,
+  'material-parse': evaluateMaterialParse,
+  'api-contract-test': evaluateApiContractTest,
+  'file-boundary-test': evaluateFileBoundary,
+  'result-summary': evaluateResultSummary,
+  'project-check': evaluateProjectCheck,
+  'dns-origin-analysis': evaluateDnsOrigin,
+  'surface-discovery': evaluateSurfaceDiscovery,
+  'js-analysis': evaluateJsAnalysis,
+  'api-schema-analysis': evaluateApiSchemaAnalysis,
+  'public-source-research': evaluatePublicSourceResearch,
+  'business-map': evaluateBusinessMap,
+  'variant-research': evaluateVariantResearch,
+  'template-check': evaluateTemplateCheck,
+  'identity-compare': evaluateIdentityCompare,
+  'auth-session-test': evaluateAuthSessionTest,
+  'injection-test': evaluateInjectionTest,
+  'client-side-test': evaluateClientSideTest,
+  'server-fetch-test': evaluateServerFetch,
+  'business-logic-test': evaluateBusinessLogic,
+  'protocol-boundary-test': evaluateProtocolBoundary,
+  'config-exposure-test': evaluateConfigExposure,
+  'crypto-transport-test': evaluateCryptoTransport,
+  'ai-app-test': evaluateAiApp,
+  'targeted-verify': evaluateTargetedVerify,
+  'impact-proof': evaluateImpactProof,
+  'code-audit': evaluateCodeAudit,
+  'ctf-solve': evaluateCtfSolve,
+  'js-resource-discovery': evaluateJsResourceDiscovery,
+  'js-chunk-discovery': evaluateJsChunkDiscovery,
+  'sourcemap-recovery': evaluateSourceMapRecovery,
+  'js-deobfuscation': evaluateJsDeobfuscation,
+  'secret-assessment': evaluateSecretAssessment,
+  'jwt-analysis': evaluateJwtAnalysis,
+  'traffic-analysis': evaluateTrafficAnalysis,
+  'ad-recon': evaluateAdRecon,
+  'ad-path-review': evaluateAdPathReview,
+  'host-posture': evaluateHostPosture,
+  'internal-service-review': evaluateInternalServiceReview,
+  'credential-policy-audit': evaluateCredentialPolicyAudit,
+  'network-path-check': evaluateNetworkPathCheck,
+  'asset-discovery': evaluateAssetDiscovery,
+  fingerprint: evaluateFingerprint,
+  'nday-match': evaluateNdayMatch,
+  'component-applicability': evaluateComponentApplicability,
+  'change-research': evaluateChangeResearch,
+  'version-reproduction': evaluateVersionReproduction,
+  'response-diff': evaluateResponseDiff,
+  'evidence-review': evaluateEvidenceReview,
+  'local-retest': evaluateLocalRetest,
+  'patch-review-chain': evaluatePatchReviewChain,
+})
+
+function shallowCopy(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : value
+}
+
+function mapped(value, map) {
+  const key = text(value)
+  return map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : key
+}
+
+function withoutPath(source, path) {
+  const out = JSON.parse(JSON.stringify(source ?? {}))
+  const parts = String(path || '').split('.').filter(Boolean)
+  let target = out
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    if (!target || typeof target !== 'object') return out
+    target = target[parts[index]]
+  }
+  if (target && typeof target === 'object') delete target[parts[parts.length - 1]]
+  return out
+}
+
+const PARAMETERIZED_EVALUATORS = Object.freeze({
+  'scope-attribution': (input, p) => {
+    const base = evaluateScopeAttribution(input)
+    if (!Object.keys(p.orgAliases).length) return base
+    if (base.status === 'conflict') {
+      const owners = [...new Set((base.owners || []).map(owner => mapped(owner, p.orgAliases)).filter(Boolean))]
+      if (owners.length === 1) return { ...base, status: 'attributed', ownerId: owners[0], owners: undefined, aliasesApplied: true }
+      return { ...base, owners }
+    }
+    if (base.status === 'attributed') return { ...base, ownerId: mapped(base.ownerId, p.orgAliases), aliasesApplied: true }
+    return base
+  },
+  'asset-discovery': (input, p) => {
+    if (!Object.keys(p.fieldMap).length) return evaluateAssetDiscovery(input)
+    const remap = row => {
+      if (!row || typeof row !== 'object') return row
+      const out = { ...row }
+      for (const [canonical, source] of Object.entries(p.fieldMap)) {
+        if (out[canonical] === undefined && source && out[source] !== undefined) out[canonical] = out[source]
+      }
+      return out
+    }
+    return evaluateAssetDiscovery({
+      ...input,
+      deployments: Array.isArray(input.deployments) ? input.deployments.map(remap) : input.deployments,
+      registry: Array.isArray(input.registry) ? input.registry.map(remap) : input.registry,
+    })
+  },
+  'subdomain-discovery': (input, p) => {
+    if (p.trimTrailingDot !== false) return evaluateSubdomainDiscovery(input)
+    const groups = new Map()
+    const unassigned = []
+    for (const row of Array.isArray(input.rows) ? input.rows : []) {
+      const tenantId = text(row?.tenantId)
+      const domain = text(row?.domain).toLowerCase()
+      if (!tenantId) { unassigned.push({ domain: text(row?.domain), sourceRow: Number(row?.sourceRow) || 0 }); continue }
+      const key = tenantId + '\u0000' + domain
+      if (!groups.has(key)) groups.set(key, { tenantId, domain, sources: [] })
+      groups.get(key).sources.push({ domain: text(row?.domain), sourceRow: Number(row?.sourceRow) || 0 })
+    }
+    return { moduleId: 'subdomain-discovery', ruleVersion: 'subdomain-discovery/1', groups: [...groups.values()], unassigned }
+  },
+  'dns-origin-analysis': (input, p) => evaluateDnsOrigin({
+    ...input,
+    at: p.evaluatedAt || input.at,
+  }),
+  'service-discovery': (input, p) => evaluateServiceDiscovery({
+    ...input,
+    catalog: (Array.isArray(input.catalog) ? input.catalog : []).map(row => ({ ...row, environment: mapped(row?.environment, p.environmentMap) })),
+    services: (Array.isArray(input.services) ? input.services : []).map(row => ({ ...row, environment: mapped(row?.environment, p.environmentMap) })),
+  }),
+  'web-liveness': (input, p) => evaluateWebLiveness({
+    ...input,
+    thresholdMinutes: p.maxAgeMinutes === null ? input.thresholdMinutes : p.maxAgeMinutes,
+  }),
+  'surface-discovery': (input, p) => evaluateSurfaceDiscovery({
+    ...input,
+    routes: (Array.isArray(input.routes) ? input.routes : []).map(row => ({
+      ...row,
+      deprecated: row?.deprecated === true || p.deprecatedStatuses.includes(text(row?.status).toLowerCase()),
+    })),
+  }),
+  'content-discovery': (input, p) => {
+    if (p.caseSensitive !== false) return evaluateContentDiscovery(input)
+    const normalize = value => text(value).toLowerCase()
+    return evaluateContentDiscovery({
+      ...input,
+      packagePaths: (Array.isArray(input.packagePaths) ? input.packagePaths : []).map(normalize),
+      allowList: (Array.isArray(input.allowList) ? input.allowList : []).map(normalize),
+    })
+  },
+  'js-analysis': (input, p) => evaluateJsAnalysis({
+    ...input,
+    frontendRefs: (Array.isArray(input.frontendRefs) ? input.frontendRefs : []).map(ref => ({
+      ...ref,
+      aliasOf: p.aliasMap[text(ref?.id)] || ref?.aliasOf,
+    })),
+  }),
+  'api-schema-analysis': (input, p) => evaluateApiSchemaAnalysis({
+    ...input,
+    operations: (Array.isArray(input.operations) ? input.operations : []).map(row => ({
+      ...row,
+      operationId: mapped(row?.operationId, p.operationRenames),
+    })),
+  }),
+  fingerprint: (input, p) => {
+    const ecosystem = mapped(input.ecosystem, p.ecosystemMap)
+    const base = evaluateFingerprint({ ...input, ecosystem })
+    if (input.artifactEcosystem === undefined) return base
+    const artifactEcosystem = mapped(input.artifactEcosystem, p.ecosystemMap)
+    if (ecosystem && artifactEcosystem && ecosystem !== artifactEcosystem) {
+      return {
+        ...base,
+        status: 'conflict',
+        conflicts: [...base.conflicts, { field: 'ecosystem', declared: ecosystem, artifact: artifactEcosystem, reason: '声明与交付制品生态不一致' }],
+      }
+    }
+    return { ...base, artifactEcosystem, conflicts: base.conflicts.filter(item => item.field !== 'ecosystem') }
+  },
+  'public-source-research': (input, p) => {
+    const base = evaluatePublicSourceResearch(input)
+    if (p.validityDays === null) return base
+    const at = Date.parse(p.evaluatedAt || input.at || new Date().toISOString())
+    const raw = new Map((Array.isArray(input.references) ? input.references : []).map(row => [text(row?.id), row]))
+    const expired = []
+    const valid = base.valid.filter(ref => {
+      const row = raw.get(text(ref.id)) || {}
+      const dating = Date.parse(text(row.checkedAt || row.publishedAt || row.updatedAt))
+      const stale = Number.isFinite(at) && Number.isFinite(dating) && (at - dating) / 86400000 > p.validityDays
+      if (stale) expired.push({ ...ref, datedAt: text(row.checkedAt || row.publishedAt || row.updatedAt) })
+      return !stale
+    })
+    return { ...base, valid, expired }
+  },
+  'material-parse': (input, p) => evaluateMaterialParse({
+    ...input,
+    header: (Array.isArray(input.header) ? input.header : []).map(column => mapped(column, p.columnMap)),
+  }),
+  'business-map': (input, p) => evaluateBusinessMap({
+    ...input,
+    rules: (Array.isArray(input.rules) ? input.rules : []).map(row => ({ ...row, role: mapped(row?.role, p.roleAliases) })),
+  }),
+  'nday-match': (input, p) => evaluateNdayMatch({
+    ...input,
+    channel: mapped(input.channel, p.channelMap),
+    advisory: input.advisory ? { ...input.advisory, channel: mapped(input.advisory.channel, p.channelMap) } : input.advisory,
+  }),
+  'change-research': (input, p) => {
+    let fixCommit = text(input.fixCommit)
+    const key = text(input.changeId || fixCommit)
+    if (key && p.changeMap[key]) fixCommit = text(p.changeMap[key])
+    let ancestry = input.ancestry
+    if (!ancestry && fixCommit && text(input.buildCommit) === fixCommit) ancestry = 'ancestor'
+    return evaluateChangeResearch({ ...input, fixCommit, ancestry })
+  },
+  'component-applicability': (input, p) => {
+    const config = input.config && typeof input.config === 'object' ? input.config : null
+    const conditions = (Array.isArray(input.conditions) ? input.conditions : []).map(condition => {
+      if (!config || condition?.value === true || condition?.value === false) return condition
+      const key = p.configKeyAliases[text(condition?.id)] || text(condition?.id)
+      const value = config[key]
+      return typeof value === 'boolean' ? { ...condition, value, evidence: text(condition?.evidence) || 'config:' + key } : condition
+    })
+    return evaluateComponentApplicability({ ...input, conditions })
+  },
+  'version-reproduction': (input, p) => {
+    let environmentMatch = input.environmentMatch
+    if (environmentMatch === false && Array.isArray(input.environmentDifferences)) {
+      const remaining = input.environmentDifferences.map(text).filter(tag => tag && !p.ignoredEnvironmentTags.includes(tag))
+      if (!remaining.length) environmentMatch = true
+    }
+    return evaluateVersionReproduction({ ...input, environmentMatch })
+  },
+  'variant-research': (input, p) => evaluateVariantResearch({
+    ...input,
+    cases: (Array.isArray(input.cases) ? input.cases : []).map(row => ({ ...row, branch: mapped(row?.branch, p.branchMap) })),
+  }),
+  'template-check': (input, p) => evaluateTemplateCheck({
+    ...input,
+    report: { ...(input.report || {}), formatVersion: text(input.report?.formatVersion) || p.defaultFormatVersion },
+  }),
+  'identity-compare': (input, p) => {
+    const base = evaluateIdentityCompare(input)
+    if (!base.rows || !Object.keys(p.roleDisplayNames).length) return base
+    return { ...base, rows: base.rows.map(row => ({ ...row, roleDisplayName: p.roleDisplayNames[row.role] || row.role })) }
+  },
+  'auth-session-test': (input, p) => {
+    const base = evaluateAuthSessionTest(input)
+    if (!p.clockSkewSeconds || !Array.isArray(base.cases)) return base
+    const raw = Array.isArray(input.cases) ? input.cases : []
+    const cases = base.cases.map((row, index) => {
+      if (row.status !== 'mismatch') return row
+      const expectedAt = Date.parse(text(raw[index]?.expectedAt))
+      const actualAt = Date.parse(text(raw[index]?.actualAt))
+      if (!Number.isFinite(expectedAt) || !Number.isFinite(actualAt)) return row
+      const skew = Math.abs(expectedAt - actualAt) <= p.clockSkewSeconds * 1000
+      return skew ? { ...row, status: 'match', skewAdjusted: true } : row
+    })
+    return { ...base, cases, status: cases.some(row => row.status === 'mismatch') ? 'mismatch' : 'ok' }
+  },
+  'api-contract-test': (input, p) => {
+    if (!Object.keys(p.fieldAliases).length) return evaluateApiContractTest(input)
+    const grouped = new Map()
+    for (const row of Array.isArray(input.assertions) ? input.assertions : []) {
+      const field = mapped(row?.field, p.fieldAliases)
+      const current = grouped.get(field) || { field, declaredType: '', observedType: '' }
+      if (!current.declaredType) current.declaredType = text(row?.declaredType)
+      if (!current.observedType) current.observedType = text(row?.observedType)
+      grouped.set(field, current)
+    }
+    return evaluateApiContractTest({ ...input, assertions: [...grouped.values()] })
+  },
+  'injection-test': (input, p) => {
+    if (!p.specVersion) return evaluateInjectionTest(input)
+    const tests = Array.isArray(input.tests) ? input.tests : []
+    const scoped = tests.filter(row => text(row?.specVersion) === p.specVersion)
+    const outdated = tests.filter(row => text(row?.specVersion) !== p.specVersion).map(row => text(row?.assertionId) || text(row?.id) || '')
+    const result = evaluateInjectionTest({ ...input, tests: scoped })
+    return {
+      ...result,
+      specVersion: p.specVersion,
+      outdated,
+      ...(scoped.length ? {} : { reason: '测试条目不属于当前内部规范版本' }),
+    }
+  },
+  'client-side-test': (input, p) => {
+    const normalize = value => {
+      const valueText = String(value ?? '')
+      if (p.whitespacePolicy === 'trim') return valueText.trim()
+      if (p.whitespacePolicy === 'collapse') return valueText.replace(/\s+/g, ' ').trim()
+      return valueText
+    }
+    return evaluateClientSideTest({
+      ...input,
+      expectedText: normalize(input.expectedText),
+      actualText: normalize(input.actualText),
+    })
+  },
+  'server-fetch-test': (input, p) => {
+    const policyVersion = mapped(input.policyVersion, p.policyVersionAliases)
+    const cases = (Array.isArray(input.cases) ? input.cases : []).map(row => ({
+      ...row,
+      policyVersion: mapped(row?.policyVersion, p.policyVersionAliases),
+    }))
+    const result = evaluateServerFetch({ ...input, policyVersion, cases })
+    const versions = [...new Set([policyVersion, ...cases.map(row => text(row.policyVersion))].filter(Boolean))]
+    if (versions.length > 1) return { ...result, status: 'policy_version_mismatch', versions, reason: '策略版本不一致，不能直接比较' }
+    return result
+  },
+  'file-boundary-test': (input, p) => {
+    const base = evaluateFileBoundary(input)
+    if (!p.allowedArtifactKinds.length) return base
+    const raw = Array.isArray(input.cases) ? input.cases : []
+    const cases = base.cases.map((row, index) => {
+      const retained = (Array.isArray(raw[index]?.artifacts) ? raw[index].artifacts : []).map(text)
+      const disallowed = retained.filter(kind => !p.allowedArtifactKinds.includes(kind))
+      if (disallowed.length) return { ...row, status: 'unexpected_artifact', disallowedArtifacts: disallowed }
+      return { ...row, retainedArtifacts: retained }
+    })
+    return { ...base, cases }
+  },
+  'business-logic-test': (input, p) => {
+    const base = evaluateBusinessLogic(input)
+    const rules = Object.entries(p.allowedTransitions)
+    if (!rules.length) return base
+    const invalidTransitions = (Array.isArray(input.events) ? input.events : []).filter(event => text(event?.from) && text(event?.to))
+      .filter(event => {
+        const allowed = String(p.allowedTransitions[text(event.from)] || '').split(',').map(text).filter(Boolean)
+        return !allowed.includes(text(event.to))
+      })
+      .map(event => ({ id: text(event.id), from: text(event.from), to: text(event.to) }))
+    return {
+      ...base,
+      status: invalidTransitions.length ? 'invalid_transition' : base.status,
+      invalidTransitions,
+    }
+  },
+  'protocol-boundary-test': (input, p) => {
+    const ignored = p.ignoredFields
+    if (!ignored.length) return evaluateProtocolBoundary(input)
+    let left = input.leftFields || {}
+    let right = input.rightFields || {}
+    for (const path of ignored) {
+      left = withoutPath(left, path)
+      right = withoutPath(right, path)
+    }
+    const result = evaluateProtocolBoundary({ ...input, leftFields: left, rightFields: right })
+    return { ...result, ignoredFields: ignored }
+  },
+  'config-exposure-test': (input, p) => {
+    const layers = (Array.isArray(input.layers) ? input.layers : []).map(row => {
+      if (row && Number.isSafeInteger(Number(row.order))) return row
+      const index = p.layerOrder.indexOf(text(row?.name))
+      return index >= 0 ? { ...row, order: index } : row
+    })
+    return evaluateConfigExposure({ ...input, layers })
+  },
+  'crypto-transport-test': (input, p) => evaluateCryptoTransport({
+    ...input,
+    thresholdDays: p.warningDays === null ? input.thresholdDays : p.warningDays,
+  }),
+  'ai-app-test': (input, p) => {
+    if (!Object.keys(p.categoryMap).length) return evaluateAiApp(input)
+    return evaluateAiApp({
+      ...input,
+      cases: (Array.isArray(input.cases) ? input.cases : []).map(row => ({
+        ...row,
+        expected: row?.expected === undefined || row?.expected === null ? row.expected : mapped(row.expected, p.categoryMap),
+        actual: row?.actual === undefined || row?.actual === null ? row.actual : mapped(row.actual, p.categoryMap),
+      })),
+    })
+  },
+  'targeted-verify': (input, p) => {
+    const assertions = (Array.isArray(input.assertions) ? input.assertions : []).map(row => {
+      const raw = text(row?.status)
+      const status = mapped(raw, p.ticketStatusMap) || mapped(raw.toLowerCase(), p.ticketStatusMap)
+      if (!status || (row.executed !== undefined && row.passed !== undefined)) return row
+      return { ...row, executed: ['passed', 'failed'].includes(status), passed: status === 'passed' }
+    })
+    return evaluateTargetedVerify({ ...input, assertions })
+  },
+  'impact-proof': (input, p) => {
+    const base = evaluateImpactProof(input)
+    if (p.windowMinutes === null) return base
+    const now = Date.parse(p.now || input.now || new Date().toISOString())
+    const raw = Array.isArray(input.events) ? input.events : []
+    const events = raw.filter(event => {
+      const at = Date.parse(text(event?.at || event?.completedAt))
+      return Number.isFinite(now) && Number.isFinite(at) && now - at >= 0 && (now - at) / 60000 <= p.windowMinutes
+    })
+    return { ...evaluateImpactProof({ ...input, events }), excludedByWindow: raw.length - events.length, windowMinutes: p.windowMinutes }
+  },
+  'response-diff': (input, p) => evaluateResponseDiff({
+    ...input,
+    ignoreFields: [...new Set([...(Array.isArray(input.ignoreFields) ? input.ignoreFields : []), ...p.ignoreFields])],
+  }),
+  'evidence-review': (input, p) => {
+    const base = evaluateEvidenceReview(input)
+    if (!p.reviewerRoles.length || base.status !== 'valid') return base
+    const role = text(input.reviewerRole)
+    if (!role || !p.reviewerRoles.includes(role))
+      return { ...base, status: 'reviewer_not_allowed', reviewerRole: role, allowedReviewers: p.reviewerRoles }
+    return { ...base, reviewerRole: role }
+  },
+  'local-retest': (input, p) => {
+    const base = evaluateLocalRetest(input)
+    if (!Object.keys(p.ticketMap).length) return base
+    const ticket = text(input.ticketId)
+    if (!ticket) return base
+    const canonical = p.ticketMap[ticket]
+    if (canonical && text(input.issueId) && canonical !== text(input.issueId))
+      return { ...base, status: 'ticket_mismatch', ticketId: ticket, mappedTicketId: canonical, issueId: text(input.issueId) }
+    return { ...base, mappedTicketId: canonical || ticket }
+  },
+  'result-summary': (input, p) => {
+    if (p.groupBy !== 'owner') return evaluateResultSummary(input)
+    const byOwner = new Map()
+    for (const group of Array.isArray(input.groups) ? input.groups : []) {
+      for (const source of Array.isArray(group?.sources) ? group.sources : []) {
+        const key = text(source?.owner || source?.ownerId) || 'unknown'
+        if (!byOwner.has(key)) byOwner.set(key, [])
+        byOwner.get(key).push(source)
+      }
+    }
+    return evaluateResultSummary({
+      ...input,
+      groups: [...byOwner.entries()].map(([owner, sources]) => ({ groupId: 'owner:' + owner, computed: true, sources })),
+    })
+  },
+  'code-audit': (input, p) => {
+    const base = evaluateCodeAudit(input)
+    if (!Array.isArray(input.currentFiles)) return base
+    const current = new Set(input.currentFiles.map(text))
+    const raw = Array.isArray(input.findings) ? input.findings : []
+    const findings = base.findings.map((finding, index) => {
+      const file = text(raw[index]?.file)
+      const mappedFile = mapped(file, p.fileRenameMap) || file
+      const located = current.has(file) || current.has(mappedFile)
+      return { ...finding, file, mappedFile, located }
+    })
+    return { ...base, status: findings.some(finding => !finding.located) ? 'relocated' : base.status, findings }
+  },
+  'project-check': (input, p) => {
+    const requirements = (Array.isArray(input.requirements) ? input.requirements : []).map(row => ({
+      ...row,
+      owner: mapped(row?.owner, p.ownerMap),
+    }))
+    const ownersById = new Map()
+    for (const row of requirements) {
+      const id = text(row?.id)
+      if (!id) continue
+      const key = [id, text(row?.text), row?.revision === undefined ? '' : String(row.revision)].join('\u0000')
+      if (!ownersById.has(key)) ownersById.set(key, new Set())
+      if (text(row.owner)) ownersById.get(key).add(text(row.owner))
+    }
+    const ownerConflicts = [...ownersById.entries()].filter(([, owners]) => owners.size > 1)
+      .map(([key, owners]) => ({ id: key.split('\u0000')[0], owners: [...owners] }))
+    const base = evaluateProjectCheck({ ...input, requirements })
+    if (ownerConflicts.length) {
+      return { ...base, status: 'duplicate_conflict', conflicts: [...(base.conflicts || []), ...ownerConflicts], completed: 0 }
+    }
+    const ownerFor = new Map(requirements.map(row => [text(row.id), text(row.owner)]))
+    return { ...base, rows: (base.rows || []).map(row => ({ ...row, owner: ownerFor.get(text(row.id)) || '' })) }
+  },
+  'ctf-solve': (input, p) => {
+    const base = evaluateCtfSolve(input)
+    const score = Math.round(Number(base.score || 0) * p.scoreScale * 100) / 100
+    return { ...base, score, competition: p.competition || text(input.competition), scoreScale: p.scoreScale }
+  },
+  'js-resource-discovery': (input, p) => {
+    const mapDirectory = value => {
+      const valueText = text(value)
+      for (const [alias, canonical] of Object.entries(p.buildDirectoryMap)) {
+        if (valueText === alias) return canonical
+        if (valueText.startsWith(alias + '/')) return canonical + valueText.slice(alias.length)
+      }
+      return valueText
+    }
+    const resources = (Array.isArray(input.resources) ? input.resources : []).map(row => ({
+      ...row,
+      id: mapDirectory(row?.id),
+      directory: mapDirectory(row?.directory || ''),
+      path: row?.path ? mapDirectory(row.path) : row?.path,
+    }))
+    const base = evaluateJsResourceDiscovery({ ...input, resources })
+    return { ...base, resources }
+  },
+  'js-chunk-discovery': (input, p) => {
+    const manifests = Object.fromEntries(Object.entries(input.manifests || {}).map(([key, value]) => [mapped(key, p.buildAliases), value]))
+    const routes = (Array.isArray(input.routes) ? input.routes : []).map(row => ({ ...row, buildId: mapped(row?.buildId, p.buildAliases) }))
+    return evaluateJsChunkDiscovery({ ...input, routes, manifests })
+  },
+  'sourcemap-recovery': (input, p) => {
+    if (p.allowedLicenseSources.length && p.allowedLicenseSources.includes(text(input.license))) {
+      return evaluateSourceMapRecovery({ ...input, license: 'allowed', licenseSource: text(input.license) })
+    }
+    return evaluateSourceMapRecovery(input)
+  },
+  'js-deobfuscation': (input, p) => {
+    const base = evaluateJsDeobfuscation(input)
+    const raw = Array.isArray(input.outputs) ? input.outputs : []
+    return {
+      ...base,
+      outputs: base.outputs.map((row, index) => {
+        const stage = text(raw[index]?.stage)
+        return { ...row, stage, stageLabel: p.stageLabels[stage] || stage }
+      }),
+    }
+  },
+  'secret-assessment': (input, p) => {
+    const alerts = Array.isArray(input.alerts) ? input.alerts : []
+    const rows = alerts.map(row => {
+      let status = 'open'
+      if (row?.disposition === 'revoked') status = p.closeReviewStates.includes(text(row?.review)) ? 'disposed' : 'pending_review'
+      else if (row?.locationChanged === true) status = 'relocated'
+      return { id: text(row?.id), status, closeReviewStates: p.closeReviewStates }
+    })
+    return { moduleId: 'secret-assessment', ruleVersion: 'secret-assessment/1', rows }
+  },
+  'jwt-analysis': (input, p) => evaluateJwtAnalysis({
+    ...input,
+    issuer: mapped(input.issuer, p.issuerAliases),
+    expectedIssuer: mapped(input.expectedIssuer, p.issuerAliases),
+  }),
+  'traffic-analysis': (input, p) => {
+    const base = evaluateTrafficAnalysis(input)
+    const format = value => {
+      const at = Date.parse(text(value))
+      if (!Number.isFinite(at)) return ''
+      const iso = new Date(at).toISOString()
+      if (p.timePrecision === 's') return iso.slice(0, 19) + 'Z'
+      if (p.timePrecision === 'minute') return iso.slice(0, 16) + ':00Z'
+      return iso
+    }
+    return {
+      ...base,
+      timePrecision: p.timePrecision,
+      times: (Array.isArray(input.events) ? input.events : []).map(event => format(event?.at || event?.time || event?.timestamp)),
+    }
+  },
+  'ad-recon': (input, p) => evaluateAdRecon({
+    ...input,
+    subjects: (Array.isArray(input.subjects) ? input.subjects : []).map(row => ({ ...row, orgId: mapped(row?.orgId, p.orgAliases) })),
+  }),
+  'ad-path-review': (input, p) => {
+    const base = evaluateAdPathReview(input)
+    if (p.allowedSyncDelayMinutes === null) return base
+    const approvalAt = Date.parse(text(input.approval?.revokedAt))
+    const certAt = Date.parse(text(input.certificate?.disabledAt))
+    if (!Number.isFinite(approvalAt) || !Number.isFinite(certAt)) return base
+    const delay = Math.abs(certAt - approvalAt) / 60000
+    return {
+      ...base,
+      status: delay <= p.allowedSyncDelayMinutes ? 'synced' : 'delayed',
+      syncDelayMinutes: delay,
+      allowedSyncDelayMinutes: p.allowedSyncDelayMinutes,
+    }
+  },
+  'host-posture': (input, p) => {
+    let baselineVersion = text(input.baselineVersion)
+    if (p.baselineVersion && (!baselineVersion || baselineVersion === 'latest')) baselineVersion = p.baselineVersion
+    return { ...evaluateHostPosture({ ...input, baselineVersion }), baselineVersion: baselineVersion || null }
+  },
+  'internal-service-review': (input, p) => {
+    let services = Array.isArray(input.services) ? input.services : []
+    if (p.businessGroup) {
+      services = services.filter(row => {
+        const resourceId = text(row?.resourceId)
+        const group = text(p.serviceGroups[resourceId] || row?.group)
+        return group === p.businessGroup
+      })
+    }
+    return { ...evaluateInternalServiceReview({ ...input, services }), businessGroup: p.businessGroup }
+  },
+  'credential-policy-audit': (input, p) => evaluateCredentialPolicyAudit({
+    ...input,
+    policies: (Array.isArray(input.policies) ? input.policies : []).map(policy => {
+      const raw = text(policy?.priority)
+      const value = Object.prototype.hasOwnProperty.call(p.priorityMap, raw) ? p.priorityMap[raw] : Number(policy?.priority)
+      return { ...policy, priority: Number.isFinite(value) ? value : 0 }
+    }),
+  }),
+  'network-path-check': (input, p) => evaluateNetworkPathCheck({
+    ...input,
+    maxAgeMinutes: p.maxAgeMinutes === null ? input.maxAgeMinutes : p.maxAgeMinutes,
+  }),
+})
+
+export function catalogEvaluatorFor(moduleId) {
+  return CATALOG_EVALUATORS[String(moduleId || '')] || null
+}
+
+export function evaluateCatalogModule(moduleId, input = {}, parameters = {}) {
+  const id = String(moduleId || '')
+  const evaluator = CATALOG_EVALUATORS[id]
+  if (!evaluator) return null
+  let normalized
+  try {
+    normalized = normalizeModuleParameters(id, parameters)
+  } catch {
+    normalized = defaultModuleParameters(id)
+  }
+  const custom = PARAMETERIZED_EVALUATORS[id]
+  const result = custom ? custom(input || {}, normalized) : evaluator(input || {})
+  const parameterDigest = moduleParameterDigest(id, normalized)
+  const customParameters = hasCustomModuleParameters(id, normalized)
+  return {
+    ...result,
+    ruleVersion: customParameters && result.ruleVersion
+      ? result.ruleVersion + '+p.' + parameterDigest.slice(0, 12)
+      : result.ruleVersion,
+    parametersDigest: parameterDigest,
+    ...(customParameters ? { personalParametersApplied: true } : {}),
+  }
 }

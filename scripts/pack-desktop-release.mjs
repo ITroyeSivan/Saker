@@ -47,9 +47,11 @@ const shippedScriptLib = [
   'scripts/lib/desktop-rollback.mjs',
   'scripts/lib/desktop-shortcut.mjs',
   'scripts/lib/desktop-shortcut-policy.mjs',
+  'scripts/lib/host-compat.mjs',
   'scripts/lib/desktop-process.mjs',
   'scripts/lib/desktop-launch.ps1',
   'scripts/lib/desktop-prune-auth-cookies.mjs',
+  'scripts/lib/offline-closure.mjs',
 ]
 for (const file of ['scripts/install-desktop.mjs', 'scripts/restore-desktop.mjs', 'scripts/update-desktop-shortcut.mjs', ...shippedScriptLib,
   'docs/getting-started.md', 'docs/plugin-list.md', 'docs/features.md', 'docs/boundaries.md', 'docs/development.md',

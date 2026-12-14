@@ -9,7 +9,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { preserveDesktopArtifact } from './lib/desktop-artifacts.mjs'
 import { backupDesktopProfile, dataPathsFor } from './lib/desktop-backup.mjs'
-import { assertHostNode } from './lib/host-compat.mjs'
+import { assertHostNode, assertSupportedHost } from './lib/host-compat.mjs'
 import {
   finishDesktopInstallTransaction, prepareDesktopInstallTransaction, readInterruptedInstallTransaction,
   recoverInterruptedDesktopInstall, rollbackDesktopInstall,
@@ -17,6 +17,7 @@ import {
 import { preflightDesktopShortcut, refreshDesktopShortcut } from './lib/desktop-shortcut.mjs'
 import { shouldRefreshDailyShortcut } from './lib/desktop-shortcut-policy.mjs'
 import { productPluginDirectories, retireInstalledPlugins } from './lib/product-plugins.mjs'
+import { assertOfflineDependencyClosure } from './lib/offline-closure.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
@@ -27,10 +28,11 @@ const profileName = profileIndex < 0 ? 'desktop' : String(argv[profileIndex + 1]
 const checkOnly = argv.includes('--check')
 const refreshRequested = argv.includes('--refresh-shortcut')
 const backupData = argv.includes('--backup-data')
+const offline = argv.includes('--offline')
 const skipBackup = argv.includes('--no-backup')
 const backupIndex = argv.indexOf('--backup-dir')
 const backupRoot = backupIndex < 0 ? undefined : resolve(argv[backupIndex + 1])
-const known = new Set(['--check', '--desktop-dir', '--profile', '--refresh-shortcut', '--backup-data', '--no-backup', '--backup-dir'])
+const known = new Set(['--check', '--desktop-dir', '--profile', '--refresh-shortcut', '--backup-data', '--no-backup', '--backup-dir', '--offline'])
 for (let i = 0; i < argv.length; i++) {
   if (!known.has(argv[i])) throw new Error(`Unknown argument: ${argv[i]}`)
   if (argv[i] === '--desktop-dir') i++
@@ -38,7 +40,7 @@ for (let i = 0; i < argv.length; i++) {
   if (argv[i] === '--backup-dir') i++
 }
 if (!directory || directory.startsWith('--') || !profileName) {
-  console.error('Usage: node scripts/install-desktop.mjs --desktop-dir "C:/path/to/DeepSeek Harness" [--profile desktop|web] [--check]')
+  console.error('Usage: node scripts/install-desktop.mjs --desktop-dir "C:/path/to/DeepSeek Harness" [--profile desktop|web] [--check] [--offline]')
   process.exit(1)
 }
 if (!/^[a-zA-Z0-9_-]+$/.test(profileName)) throw new Error(`Invalid Desktop profile name: ${profileName}`)
@@ -74,10 +76,7 @@ function invoke(args) {
   return result.stdout.trim()
 }
 const version = invoke(['--version'])
-const VERIFIED_DESKTOP_VERSIONS = new Set(['0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.5', '0.3.0-rc.1'])
-if (!VERIFIED_DESKTOP_VERSIONS.has(version)) {
-  throw new Error(`Desktop ${version} has not been verified by this installer; expected one of ${[...VERIFIED_DESKTOP_VERSIONS].join(', ')}.`)
-}
+assertSupportedHost(version)
 // Tests replace the executable with a text fixture. They may provide the
 // runtime value explicitly; a real installation always probes the binary.
 let embeddedNode = String(process.env.SAKER_EMBEDDED_NODE_VERSION || '').trim()
@@ -124,8 +123,12 @@ const packages = [root, ...directories.map(name => join(root, 'plugins', name))]
   const filename = `${pkg.name.replace(/^@/, '').replaceAll('/', '-')}-${pkg.version}.tgz`
   const artifact = join(dir, filename)
   if (!existsSync(artifact)) throw new Error(`Missing ${artifact}; run node scripts/pack-all.mjs first.`)
-  return { name: pkg.name, version: pkg.version, artifact, dir, files: pkg.files ?? [] }
+  return { name: pkg.name, version: pkg.version, artifact, dir, files: pkg.files ?? [], dependencies: pkg.dependencies ?? {} }
 })
+if (offline) {
+  const closure = assertOfflineDependencyClosure(packages)
+  console.log('Offline dependency closure verified: ' + packages.length + ' packages, 0 external runtime downloads.')
+}
 const rootVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
 const packagedRelease = join(root, 'dist', 'releases', `Saker-${rootVersion}-desktop`)
 // Installing directly from the repository still has to report the same build
@@ -192,6 +195,7 @@ console.log(`Pre-update backup: ${backup.directory}`
   + `${backupData ? '，已整体复制' : '，未整体复制'}）`)
 let stage = 'package-remove'
 let transaction
+let manifest
 try {
   stage = 'prepare-transaction'
   transaction = prepareDesktopInstallTransaction({ directory: backup.directory, profileName })
@@ -199,8 +203,10 @@ try {
   const retired = retireInstalledPlugins(manifestPath, invoke, profileName)
   if (retired.length) console.log('Retired plugin packages removed: ' + retired.join(', '))
   stage = 'package-add'
-  invoke(['plugin', '--profile', profileName, 'add', ...artifacts.map(artifact => `file:${artifact.replaceAll('\\', '/')}`)])
+  invoke(['plugin', '--profile', profileName, 'add', ...artifacts.map(artifact => `file:${artifact.replaceAll('\\', '/')}`),
+    ...(offline ? ['--offline'] : [])])
   stage = 'installed-byte-verification'
+  manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 } catch (error) {
   console.error(`Desktop package transaction failed during ${stage}: ${error.message}`)
   if (!transaction) throw error
@@ -217,7 +223,6 @@ try {
   }
   throw error
 }
-const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 function verifyTree(source, destination) {
   if (!existsSync(source)) throw new Error(`Release package is missing declared file: ${source}`)
   if (statSync(source).isDirectory()) {

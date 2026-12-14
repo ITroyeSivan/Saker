@@ -4,7 +4,7 @@
 
 **DeepSeek Harness Desktop 的安全测试工作台**
 
-![Version](https://img.shields.io/badge/version-0.9.96-6D5DF6)
+![Version](https://img.shields.io/badge/version-0.9.98-6D5DF6)
 ![Host](https://img.shields.io/badge/dsh%20Desktop-0.2.2--rc.5-2563EB)
 ![Platform](https://img.shields.io/badge/platform-Windows-111827)
 ![License](https://img.shields.io/badge/license-MIT-0F766E)
@@ -58,11 +58,11 @@ Saker 是 DeepSeek Harness Desktop 的插件，用来做 Web 安全测试。它�
 
 模块给出具体测试合同：输入、前置能力、正常对照、测试矩阵、证据、误报排除和完成条件。方法不写 payload，模块不重复流程。两者都有版本，旧引用按 ID 和版本回读。
 
-当前目录有 54 个模块，按当前事实选择，不一次加载全部正文。
+当前目录有 54 个模块，按当前事实选择，不一次加载全部正文。个人副本保留来源模块，可以调整各自的字段映射、时间阈值、渠道表或关闭规则等参数；重算由本地判定器完成，旧版本和内置版本保持不变。
 
 ## 知识库
 
-知识库保存个人笔记、导入文档和只读内置资料。模型按需查询，引用保留来源、修订、日期和适用条件。
+知识库分开显示随包资料、本机历史资料、公共导入和当前项目。模型按需查询，引用保留来源、修订、日期和适用条件。
 
 命中公告、复核记录或内置资料，只说明存在相关材料；漏洞是否成立仍要看当前轮的原件和复现。知识与证据分开保存。
 
@@ -89,11 +89,11 @@ Saker 是 DeepSeek Harness Desktop 的插件，用来做 Web 安全测试。它�
 
 ## 安装
 
-当前版本 **0.9.96**。
+当前版本 **0.9.98**。
 
 需要 Windows、官方 DeepSeek Harness Desktop **0.2.2-rc.5** 和 Node.js **24.9+**。
 
-1. 下载并解压 `Saker-0.9.96-desktop.zip`。
+1. 下载并解压 `Saker-0.9.98-desktop.zip`。
 2. 打开一次官方 Desktop，完成模型配置，然后完全退出。
 3. 在解压目录执行：
 
@@ -101,6 +101,8 @@ Saker 是 DeepSeek Harness Desktop 的插件，用来做 Web 安全测试。它�
 node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek Harness" --check
 node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek Harness"
 ```
+
+内网环境可在命令后加 `--offline`。安装器会先核对 11 个包是否包含全部运行时依赖，确认无外部下载后再调用官方桌面命令；缺项会在改动 profile 前直接报出。
 
 安装完成后，从桌面快捷方式 **Saker (dsh Desktop)** 启动。
 
@@ -150,7 +152,7 @@ node scripts/pack-desktop-release.mjs
 
 ## 版本
 
-更新日志：[0.9.96](docs/release-v0.9.96.md)
+更新日志：[0.9.98](docs/release-v0.9.98.md)
 
 问题反馈：[GitHub Issues](https://github.com/ITroyeSivan/Saker/issues)
 

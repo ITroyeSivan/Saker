@@ -23,12 +23,13 @@ try {
       'reading the offline demo must not create a daily results database')
   } finally { rmSync(isolatedHome, { recursive: true, force: true }) }
   mkdirSync(join(payload, 'docs'), { recursive: true })
+  const packageVersion = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')).version
   cpSync(join(process.cwd(), 'README.md'), join(payload, 'README.md'))
   cpSync(join(process.cwd(), 'LICENSE'), join(payload, 'LICENSE'))
   cpSync(join(process.cwd(), 'THIRD_PARTY_NOTICES.md'), join(payload, 'THIRD_PARTY_NOTICES.md'))
-  for (const file of ['getting-started.md', 'plugin-list.md', 'features.md', 'boundaries.md',
+  for (const file of new Set(['getting-started.md', 'plugin-list.md', 'features.md', 'boundaries.md',
     'development.md', 'release-format.md', 'host-capabilities.md', 'architecture.md',
-    'release-v0.9.95.md', 'release-v0.9.96.md'])
+    'release-v0.9.95.md', 'release-v0.9.96.md', `release-v${packageVersion}.md`]))
     cpSync(join(process.cwd(), 'docs', file), join(payload, 'docs', file))
   cpSync(join(process.cwd(), 'docs', 'demo'), join(payload, 'docs', 'demo'), { recursive: true })
   cpSync(join(process.cwd(), 'docs', 'media'), join(payload, 'docs', 'media'), { recursive: true })

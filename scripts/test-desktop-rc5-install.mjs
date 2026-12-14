@@ -46,7 +46,8 @@ try {
   for (const dir of ['scripts/lib', 'plugins']) mkdirSync(join(fixture, dir), { recursive: true })
   for (const rel of ['scripts/install-desktop.mjs', 'scripts/lib/product-plugins.mjs', 'scripts/lib/desktop-artifacts.mjs',
     'scripts/lib/desktop-backup.mjs', 'scripts/lib/desktop-rollback.mjs', 'scripts/lib/desktop-shortcut.mjs',
-    'scripts/lib/desktop-shortcut-policy.mjs', 'scripts/lib/desktop-process.mjs', 'scripts/lib/host-compat.mjs']) {
+    'scripts/lib/desktop-shortcut-policy.mjs', 'scripts/lib/desktop-process.mjs', 'scripts/lib/host-compat.mjs',
+    'scripts/lib/offline-closure.mjs']) {
     mkdirSync(dirname(join(fixture, rel)), { recursive: true })
     cpSync(join(root, rel), join(fixture, rel))
   }
@@ -109,6 +110,8 @@ if (command === 'add') {
   save(value)
   writeFileSync(join(profile, 'pnpm-lock.yaml'), files.map(file => basename(file)).join('\\n') + '\\n')
   if (process.env.FAIL_ADD === '1') { console.error('simulated add failure'); process.exit(1) }
+  if (process.env.FAULT_MANIFEST === 'missing') rmSync(manifestPath, { force: true })
+  if (process.env.FAULT_MANIFEST === 'corrupt') writeFileSync(manifestPath, '{"broken":')
   process.exit(0)
 }
 if (command === 'install') {
@@ -165,7 +168,14 @@ process.exit(2)
   test('a future runtime remains outside the allow-list and performs no package operation', () => {
     const result = run({ TEST_VERSION: '0.2.2-rc.6' })
     assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /0\.2\.2-rc\.6 has not been verified/)
+    assert.match(result.stderr, /0\.2\.2-rc\.6 尚未列入已验证宿主清单/)
+    assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+  })
+
+  test('final 0.3.0 is not treated as the verified 0.3.0-rc.1', () => {
+    const result = run({ TEST_VERSION: '0.3.0', TEST_EMBEDDED_NODE: '24.22.3' }, ['--check'])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /0\.3\.0 尚未列入已验证宿主清单/)
     assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
   })
 
@@ -196,6 +206,19 @@ process.exit(2)
     assert.equal(readFileSync(join(profile, 'node_modules', '@dsh-external', 'dsh-trace-vault', 'build-marker.txt'), 'utf8'), 'old')
     assert.equal(existsSync(join(profile, 'node_modules', 'dsh-saker', 'build-marker.txt')), true)
   })
+
+  for (const mode of ['missing', 'corrupt']) {
+    test(`manifest ${mode} after package add enters transaction recovery`, () => {
+      const result = run({ FAULT_MANIFEST: mode })
+      assert.notEqual(result.status, 0, result.stdout + result.stderr)
+      assert.match(result.stderr, /Desktop package transaction failed during installed-byte-verification/)
+      assert.match(result.stderr, /Restored the pre-update profile and dependency tree/)
+      assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+      assert.equal(readFileSync(join(profile, 'pnpm-lock.yaml'), 'utf8'), 'old-lock\n')
+      assert.equal(readFileSync(join(profile, 'cordis.patch.yml'), 'utf8'), 'mcp:\n  fixture: true\n')
+      assert.equal(readFileSync(join(profile, 'node_modules', '@dsh-external', 'dsh-trace-vault', 'build-marker.txt'), 'utf8'), 'old')
+    })
+  }
 
   test('a successful rc.5 install preserves a previously disabled package selection', () => {
     const result = run()

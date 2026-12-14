@@ -324,7 +324,7 @@ export function buildProjectDeliveryFiles(store, sessionId, runId) {
   };
 }
 
-export function zipProjectDelivery(store, sessionId, runId) {
-  const bundle = buildProjectDeliveryFiles(store, sessionId, runId);
+export function zipProjectDelivery(store, sessionId, runId, immutableBundle = null) {
+  const bundle = immutableBundle || buildProjectDeliveryFiles(store, sessionId, runId);
   return { ...bundle, archive: zipDelivery(bundle.files) };
 }

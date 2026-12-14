@@ -210,6 +210,11 @@ for (const [suite, file] of [
   ['catalog-evidence-chain', 'test-catalog-evidence-chain.mjs'],
   ['catalog-evaluate-endpoint', 'test-catalog-evaluate-endpoint.mjs'],
   ['catalog-cases', 'test-catalog-cases.mjs'],
+  ['catalog-personal-parameters', 'test-catalog-personal-parameters.mjs'],
+  ['module-tool-actions', 'test-module-tool-actions.mjs'],
+  ['knowledge-settings-render', 'test-knowledge-settings-render.mjs'],
+  ['knowledge-package-scope', 'test-knowledge-package-scope.mjs'],
+  ['offline-closure', 'test-offline-closure.mjs'],
   ['plan3-r1-r3', 'test-plan3-r1-r3.mjs'],
 ]) {
   const runner = join(root, 'scripts', file)
@@ -368,6 +373,8 @@ if (existsSync(modePromptRunner)) {
 for (const [suiteName, runner] of [
   ['host-compat', join(root, 'scripts', 'test-host-compat.mjs')],
   ['module-personalization', join(root, 'scripts', 'test-module-personalization.mjs')],
+  ['catalog-release-repair', join(root, 'scripts', 'test-catalog-release-repair.mjs')],
+  ['legacy-knowledge-ref', join(root, 'scripts', 'test-legacy-knowledge-ref.mjs')],
   ['desktop-install-boundary', join(root, 'scripts', 'test-desktop-install-boundary.mjs')],
   ['desktop-rc5-install', join(root, 'scripts', 'test-desktop-rc5-install.mjs')],
   ['test-home-isolation', join(root, 'scripts', 'test-test-home-isolation.mjs')],

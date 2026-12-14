@@ -4,6 +4,7 @@
 // deep-compare the structured fields that the old UI payload dropped.
 import './test-home-isolation.mjs'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
@@ -12,6 +13,7 @@ import { dispatch } from '../plugins/dsh-redteam-results/lib/index.js'
 import {
   detailModuleDefinition,
   readModuleDefinition,
+  resolveModuleSnapshot,
   saveModulePersonal,
 } from '../plugins/dsh-redteam-results/lib/test-module-registry.js'
 
@@ -146,6 +148,19 @@ try {
     assert.equal(matrixModules, 54, 'every builtin module must expose a concrete A/B/C/D matrix')
   })
 
+  await test('R3 personal copy keeps caller name separate from stable module id', async () => {
+    const source = detailModuleDefinition(store, { ref: { ownerKey: 'builtin', id: 'result-summary' } })
+    const copy = saveModulePersonal(store, {
+      moduleSnapshotRef: { id: 'result-summary', version: source.version, digest: source.digest, ownerKey: 'builtin' },
+      moduleId: 'summary-copy-name',
+      name: '独立试算副本',
+      rootId: '',
+    })
+    assert.equal(copy.id, 'summary-copy-name')
+    assert.equal(copy.title, '独立试算副本')
+    assert.equal(readModuleDefinition(store, 'personal', 'summary-copy-name', 1).title, '独立试算副本')
+  })
+
   await test('R3 client copy handler delegates to module.save with the source snapshot', async () => {
     const client = fs.readFileSync(path.join(repo, 'src/client/index.js'), 'utf8')
     const start = client.indexOf('复制为我的模块')
@@ -159,6 +174,25 @@ try {
     assert.doesNotMatch(block, /module\.define/)
     assert.doesNotMatch(block, /inputs:\s*detail\.inputs/)
     assert.doesNotMatch(block, /testMatrix/)
+    assert.match(client, /function moduleOwnerKey\(detailValue\)/)
+    assert.match(client, /destination: moduleOwnerKey\(detail\) === "personal" \? "personal" : "session"/)
+  })
+
+  await test('R3 old builtin snapshot digests remain readable after personal parameter fields were added', async () => {
+    const source = readModuleDefinition(store, 'builtin', 'nday-match', 1)
+    const legacy = { ...source }
+    delete legacy.digest
+    delete legacy.ownerKey
+    delete legacy.sourceModuleId
+    delete legacy.parameters
+    const legacyDigest = createHash('sha256').update(JSON.stringify(legacy)).digest('hex')
+    // This is the digest shipped by 0.9.96 before personal parameters were added.
+    assert.equal(legacyDigest, '3e8867bb9deb5e33f7e50b17af38aa8683d0cca3f5c67feea00649f5e7ac5ac0')
+    const resolved = resolveModuleSnapshot(store, {
+      id: 'nday-match', version: 1, digest: legacyDigest, ownerKey: 'builtin',
+    })
+    assert.equal(resolved.id, 'nday-match')
+    assert.equal(resolved.version, 1)
   })
 } finally {
   store.close()

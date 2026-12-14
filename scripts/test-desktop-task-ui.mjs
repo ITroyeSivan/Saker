@@ -150,7 +150,7 @@ try {
         .map(child => child.children.map(part => typeof part === 'string' ? part : part?.children?.join('') || '').join(''));
     }
     assert.deepEqual(labels(blankBar), ['提示词模板']);
-    const workMode = ui.find(n => n.type === 'button' && n.props && n.props['aria-haspopup'] === 'listbox' && n.props['aria-label'] === '下一条消息工作方式');
+    const workMode = ui.find(n => n.type === 'button' && n.props && n.props['aria-haspopup'] === 'listbox' && n.props['aria-label'] === '本次参考方法');
     assert(workMode, 'work mode must use the compact Saker dropdown');
     assert(!ui.find(n=>String(n.props.className||'').includes('dsh-chat-status-chip')));
     assert(!ui.button('更多'), 'removed Saker session-settings menu must not return');
@@ -1671,7 +1671,7 @@ try {
     assert(source.includes('var compact = props.compact === true;'),'narrow evidence table must switch layout from measured width');
     assert(source.includes('label: "发现", className: "saker-col-finding"'),'narrow evidence table keeps the finding as its primary column');
     assert(source.includes('saker-findings-mobile-scope'),'narrow evidence table keeps target and environment in the finding subline');
-    assert(source.includes('.saker-findings-table .saker-col-target'),'narrow evidence table hides the standalone target column');
+    assert(source.includes('.saker-findings-table:not(.is-compact) .saker-col-target'),'narrow evidence table hides the standalone target column');
     assert(source.includes('.saker-wb-task-table .saker-col-project'),'narrow task table hides the standalone project column');
     assert(source.includes('.saker-wb-task-table .saker-col-updated'),'narrow task table moves update time into the task subline');
     assert(source.includes('var compactRows = containerWidth > 0 && containerWidth < 700'),'the page passes the measured compact state');
@@ -2113,7 +2113,7 @@ try {
     await new Promise(setImmediate);
     ui.render();
     const trigger = ui.find(node => node.type === 'button'
-      && node.props?.['aria-label'] === '下一条消息工作方式');
+      && node.props?.['aria-label'] === '本次参考方法');
     assert(trigger, 'work mode trigger must exist');
     assert.equal(trigger.props.disabled, false, 'work mode trigger must be enabled after method catalog loads');
     await trigger.props.onClick();
@@ -2122,9 +2122,10 @@ try {
     const option = label => ui.find(node => node.type === 'button'
       && String(node.props?.className || '').includes('dsh-chat-method-option')
       && JSON.stringify(node.children || []).includes(label));
-    const chatOption = option('只使用 dsh 原生能力');
-    const webOption = option('注入 Web 安全测试');
-    assert(chatOption && webOption, 'both work mode options must be visible');
+    const chatOption = option('原生一次');
+    const webOption = option('Web 安全测试 · v1');
+    const recommendOption = option('智能判断');
+    assert(chatOption && webOption && recommendOption, 'recommend, native and concrete method options must be visible');
     chatOption.props.onClick();
     webOption.props.onClick();
     await new Promise(resolve => setTimeout(resolve, 20));
@@ -2136,16 +2137,16 @@ try {
     assert.equal(pending.length, 2, 'the queued choice must be sent after the first settles');
     assert.equal(pending[1].payload.payload.mode, 'reference');
     assert.equal(pending[1].payload.payload.expectedRevision, 1, 'the queued choice must use the newer revision');
-    pending[1].resolve({ ok: true, result: { selection: { mode: 'reference' }, selectionRevision: 2 } });
+    pending[1].resolve({ ok: true, result: { selection: { mode: 'reference', methodRef: { ownerKey: 'builtin', id: 'wish-review', version: '1', digest: 'fixture' }, method: { id: 'wish-review', title: 'Web 安全测试', version: '1' } }, selectionRevision: 2 } });
     await new Promise(setImmediate);
     ui.render();
     const current = ui.find(node => node.type === 'button'
-      && node.props?.['aria-label'] === '下一条消息工作方式');
+      && node.props?.['aria-label'] === '本次参考方法');
     assert(JSON.stringify(current.children || []).includes('Web 安全测试'),
       'the later valid selection must win; an older late response must not overwrite it');
 
     await current.props.onClick();
-    const chatAgain = option('只使用 dsh 原生能力');
+    const chatAgain = option('原生一次');
     assert(chatAgain, 'work mode menu must reopen for the failure path');
     chatAgain.props.onClick();
     await new Promise(resolve => setTimeout(resolve, 20));
@@ -2154,7 +2155,7 @@ try {
     await new Promise(setImmediate);
     ui.render();
     const afterFailure = ui.find(node => node.type === 'button'
-      && node.props?.['aria-label'] === '下一条消息工作方式');
+      && node.props?.['aria-label'] === '本次参考方法');
     assert(JSON.stringify(afterFailure.children || []).includes('Web 安全测试'),
       'a failed save must restore the last confirmed mode instead of leaving the rejected choice visible');
   });

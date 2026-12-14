@@ -228,7 +228,15 @@ await test('findings: 43-row page rows open a detail identity and the return con
   const bodyRows = walk(tree, node => node.type === 'tr').slice(1)
   assert.equal(bodyRows.length, 43)
   const headers = walk(tree, node => node.type === 'th').map(text)
-  for (const label of ['发现', '原判断', '依据', '人工复核', '交付']) assert(headers.includes(label), label)
+  for (const label of ['发现', '等级', '原判断', '依据', '人工复核', '交付', '目标／环境']) assert(headers.includes(label), label)
+  assert.equal(walk(bodyRows[0], node => node.type === 'td').length, headers.length,
+    'table headers and data cells must stay one-to-one (no implicit squeezed column)')
+  const compactTree = ctx.SakerFindingsTable({ rows: rows.slice(0, 1), showRoot: true, compact: true })
+  const compactHeaders = walk(compactTree, node => node.type === 'th').map(text)
+  const compactRow = walk(compactTree, node => node.type === 'tr')[1]
+  assert.equal(walk(compactRow, node => node.type === 'td').length, compactHeaders.length,
+    'compact table headers and data cells must stay one-to-one')
+  for (const label of ['发现', '等级', '交付']) assert(compactHeaders.includes(label), label)
   bodyRows[0].props.onClick()
   assert.deepEqual(opened, ['F0', 'ROOT', 'R1'])
   let closed = false

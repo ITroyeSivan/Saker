@@ -162,7 +162,7 @@ await test('另存个人库：新 owner 可跨 root 读取，源版本不变', (
   const saved = saveModulePersonal(store, { moduleSnapshotRef: { id: source.id, version: source.version, digest: source.digest, ownerKey: 'session:' + rootA }, name: 'personal-check', rootId: rootA })
   assert.equal(saved.ownerKey, 'personal')
   const readBack = detailModuleDefinition(store, { rootId: rootB, ref: { id: 'personal-check', ownerKey: 'personal' } })
-  assert.equal(readBack.title, source.title)
+  assert.equal(readBack.title, 'personal-check')
   assert.equal(source.version, 1)
 })
 

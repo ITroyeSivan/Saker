@@ -198,7 +198,7 @@ export function evaluateModuleCapabilities(definition = {}, snapshot) {
   const declared = Array.isArray(definition.requiredCapabilities) && definition.requiredCapabilities.length
     ? definition.requiredCapabilities
     : null
-  const groups = declared || MODULE_REQUIREMENTS[definition.id] || [['http', 'material', 'research']]
+  const groups = declared || MODULE_REQUIREMENTS[definition.sourceModuleId || definition.id] || [['http', 'material', 'research']]
   const capabilityMap = snapshot?.capabilities || {}
   if (!snapshot || !Array.isArray(snapshot.visible) || snapshot.visible.length === 0) {
     return {

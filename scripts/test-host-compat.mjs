@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { assertHostNode, compareVersions, hostNodeRequirement } from './lib/host-compat.mjs'
+import { assertHostNode, assertSupportedHost, compareVersions, hostNodeRequirement } from './lib/host-compat.mjs'
 
 let failed = 0
 function test(name, fn) {
@@ -37,4 +37,9 @@ test('0.3.0-rc.1 拒绝 24.20.0、24.22.2 和 26.12.0', () => {
 test('0.2.x 保留 24.9.0 下限', () => {
   assert.equal(assertHostNode('0.2.2-rc.5', '24.20.0').nodeVersion, '24.20.0')
   assert.throws(() => assertHostNode('0.2.2-rc.5', '24.8.0'), /低于/)
+})
+
+test('0.3.0-rc.1 已验证，正式 0.3.0 不按 RC 推断为已支持', () => {
+  assert.equal(assertSupportedHost('0.3.0-rc.1'), '0.3.0-rc.1')
+  assert.throws(() => assertSupportedHost('0.3.0'), error => error.code === 'HOST_VERSION_UNVERIFIED')
 })

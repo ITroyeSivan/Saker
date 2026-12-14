@@ -4,6 +4,22 @@
 // describes the repository toolchain, not the runtime embedded in a particular
 // Desktop build, so the installer checks both values before touching a profile.
 
+export const VERIFIED_DSH_VERSIONS = Object.freeze([
+  '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5',
+  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.5', '0.3.0-rc.1',
+])
+
+export function assertSupportedHost(hostVersion) {
+  const host = String(hostVersion || '').trim()
+  if (!VERIFIED_DSH_VERSIONS.includes(host)) {
+    throw Object.assign(new Error(
+      `Desktop ${host || '未知'} 尚未列入已验证宿主清单；不要按相近版本推断已支持`), {
+      code: 'HOST_VERSION_UNVERIFIED',
+    })
+  }
+  return host
+}
+
 function parseVersion(value) {
   const raw = String(value || '').trim().replace(/^v/, '')
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(raw)

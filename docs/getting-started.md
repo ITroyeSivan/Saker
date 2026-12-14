@@ -1,18 +1,26 @@
 # 桌面端安装与首次配置
 
-当前版本：Saker **0.9.96**。本轮实际可见验收宿主：Windows 官方 stable 渠道 DeepSeek Harness Desktop **0.2.2-rc.5**。安装器同时接受 0.2.2-rc.2、0.2.2-rc.1、0.2.1-rc.5、0.2.1-rc.2、0.2.0-rc.2 与 0.3.0-rc.1；0.3.0 及以上会先核对内嵌 Node 是否达到 24.22.3 或 26.13.1 支持线。0.3.0-rc.1 已在隔离 profile 完成 11 包安装和 web 运行时验证，尚未作为日常安装基线。
+当前版本：Saker **0.9.98**。安装器同时接受 0.2.2-rc.2、0.2.2-rc.1、0.2.1-rc.5、0.2.1-rc.2、0.2.0-rc.2 与 0.3.0-rc.1；0.3.0 与 0.3.0-rc.1 分开判定，正式 0.3.0 尚未列入已验证清单。
 
 [官方 Desktop](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.5) · [源码仓库](https://github.com/ITroyeSivan/Saker)
 
 ## 使用发布包安装
 
-从 [Releases](https://github.com/ITroyeSivan/Saker/releases/latest) 下载并解压 `Saker-0.9.96-desktop.zip`。
+从 [Releases](https://github.com/ITroyeSivan/Saker/releases/latest) 下载并解压 `Saker-0.9.98-desktop.zip`。
 完成官方 Desktop 的初始化与模型配置，完全退出应用，在解压目录打开 PowerShell：
 
 ```powershell
 node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek Harness" --check
 node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek Harness"
 ```
+
+内网或无法访问包源的电脑使用离线模式：
+
+```powershell
+node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek Harness" --offline
+```
+
+离线模式先核对 11 个包的运行时依赖闭包。发现外部依赖或闭包外的 `file:` 依赖时会直接停止，不写入 profile；通过后才调用官方桌面命令并附带 `--offline`。
 
 安装完成后使用桌面的 **Saker (dsh Desktop)** 快捷方式。
 
@@ -57,7 +65,7 @@ node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek H
 
 从旧版升级请优先使用安装器：它先保留一份精确的依赖树和配置快照，再通过官方命令移除已退役插件、安装当前 11 个包，不删除历史数据库、项目材料或用户配置。
 
-官方包操作、安装后字节核验任一阶段失败时，安装器会恢复升级前的依赖树、profile 清单、锁文件、启用选择和配置，不刷新快捷方式。进程在事务中被中断时，下次运行安装器会先恢复同一份快照。若恢复本身不完整，脚本会报告失败阶段与未恢复项，不把部分安装当作成功。
+官方包操作、安装后字节核验任一阶段失败时，安装器会恢复升级前的依赖树、profile 清单、锁文件、启用选择和配置，不刷新快捷方式。进程在事务中被中断时，下次运行安装器会先恢复同一份快照。若恢复本身不完整，脚本会报告失败阶段与未恢复项，不把部分安装当作成功。成功安装并核验后事务快照会删除；需要保留到其他位置时可用 `--backup-dir` 指定目录。
 
 安装器会把 11 个 tgz 按内容寻址保存到持久目录，再把 profile 依赖指向这些文件；新安装的持久目录固定在
 `<DSH_HOME>\saker-desktop-artifacts\<profile>`，隔离 profile 的包也留在各自的 home 内。安装完成后可清理
@@ -105,7 +113,7 @@ MCP 配置存在与服务在线是两件事：Burp/Yakit 没启动时会显示�
 
 会话的模型、权限和运行默认值使用 dsh 原生设置。Saker 不再提供第二套会话设置页；方法与资料分别集中在「dsh 设置 → Saker 方法库」和「dsh 设置 → Saker 知识库」。会话上方的「测试结果」页包含执行记录、发现的问题和测试资料，可查看、翻页和导出已有记录。
 
-知识由模型在需要时自行检索，不再要求会话级开关。浏览、搜索、新增、编辑和导入集中在「dsh 设置 → Saker 知识库」；首屏是“我的知识”清单，可同时浏览本机内置资料。管理页只做本地查询，导入、浏览和搜索不会自动发送给模型或打开会话。
+知识由模型在需要时自行检索，不再要求会话级开关。浏览、搜索、新增、编辑和导入集中在「dsh 设置 → Saker 知识库」；首屏分为“随包资料 / 本机历史资料 / 公共导入 / 当前项目”，当前项目跟随打开的测试会话。管理页只做本地查询，导入、浏览和搜索不会自动发送给模型或打开会话。
 
 回答或发现旁的“整理为知识”只在点击后发送选定正文及必要证据。它可以取消、稍后继续或放弃；结果先进入待检查草稿，保存前必须确认来源和适用条件。独立整理不续接测试，也不消耗主任务工具额度；若桌面宿主缺少一次生成的隔离契约，界面会退回手动编辑而不会启动一个会触发主任务 follow-up 的替代实现。
 

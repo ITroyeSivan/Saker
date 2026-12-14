@@ -152,8 +152,14 @@ export function rollbackDesktopInstall({ directory, profileName, invoke, transac
           // Keep the failed dependency tree on the profile volume. The backup
           // directory may be on another drive; rename() across volumes throws
           // EXDEV and leaves the rollback half-finished.
-          const failed = join(profileDirectory, '.saker-install-failed-node_modules');
-          if (existsSync(failed)) throw new Error(`失败安装的依赖树归档已存在：${failed}`);
+          const baseFailed = join(profileDirectory, '.saker-install-failed-node_modules');
+          let failed = baseFailed;
+          if (existsSync(failed)) {
+            const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+            failed = baseFailed + '-' + stamp;
+            let suffix = 1;
+            while (existsSync(failed)) failed = baseFailed + '-' + stamp + '-' + (++suffix);
+          }
           renameSync(current, failed);
         }
         renameSync(stashed, current);

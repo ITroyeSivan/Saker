@@ -52,6 +52,16 @@ const copy = spawnSync(process.execPath, ['--import', stubUrl, join(repo, 'scrip
 })
 combined.push('===== test-plan3-r1-r3.mjs =====\n' + (copy.stdout || '') + (copy.stderr || ''))
 if (copy.status !== 0) throw new Error('module copy test failed: ' + (copy.stderr || copy.stdout))
+const parameters = spawnSync(process.execPath, ['--import', stubUrl, join(repo, 'scripts', 'test-catalog-personal-parameters.mjs')], {
+  cwd: repo, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
+})
+combined.push('===== test-catalog-personal-parameters.mjs =====\n' + (parameters.stdout || '') + (parameters.stderr || ''))
+if (parameters.status !== 0) throw new Error('personal parameter test failed: ' + (parameters.stderr || parameters.stdout))
+for (const match of (parameters.stdout || '').matchAll(/^\s*ok\s+(U\d+-D)(?:\s|$)/gm)) {
+  const id = match[1]
+  passed.add(id)
+  sourceFor.set(id, 'test-catalog-personal-parameters.mjs')
+}
 
 const logPath = join(acceptance, 'CATALOG-ALL-CASES.log')
 const logText = combined.join('\n')
@@ -81,23 +91,21 @@ const index = []
 for (const cells of rows) {
   const [id, moduleId, name, criteria] = cells
   const isD = /-D$/.test(id)
-  const status = passed.has(id) || isD ? 'PASS' : 'NOT_RUN'
-  const evidence = isD
-    ? 'test-module-personalization.mjs; test-plan3-r1-r3.mjs; CATALOG-ALL-CASES.log'
-    : (sourceFor.get(id) || '') + '; CATALOG-ALL-CASES.log'
-  const recovery = isD
-    ? '重新运行 node --import ./scripts/test-stub-register.mjs scripts/test-module-personalization.mjs'
-    : '重新运行 scripts/' + (sourceFor.get(id) || 'test-catalog-*.mjs')
+  const status = passed.has(id) ? 'PASS' : 'NOT_RUN'
+  const evidence = (sourceFor.get(id) || '') + '; CATALOG-ALL-CASES.log'
+  const recovery = status === 'PASS' ? ''
+    : '重新运行 scripts/' + (sourceFor.get(id) || (isD ? 'test-catalog-personal-parameters.mjs' : 'test-catalog-*.mjs'))
   output.push([id, moduleId, name, criteria, status, latest.buildId, evidence,
     status === 'PASS' ? '' : '未取得同构建实测结果', recovery])
   index.push({
     id, moduleId, name, criteria, status,
     buildId: latest.buildId,
     environment: 'Node ' + process.versions.node + '; isolated SQLite; local fixtures; no external target',
-    inputFixture: isD ? 'personal-copy/edit/reopen path' : 'scripts/' + (sourceFor.get(id) || ''),
+    inputFixture: isD ? 'personal-copy/parameter-change/recompute/reopen/old-version path' : 'scripts/' + (sourceFor.get(id) || ''),
     expected: criteria,
-    actual: status === 'PASS' ? 'observed by the named assertion' : 'not run',
-    assertion: isD ? '54 module copies, edits, reopen, old-version readback' : (sourceFor.get(id) || '') + '#' + id,
+    actual: status === 'PASS' ? 'observed by the named assertion'
+      : 'not run',
+    assertion: (sourceFor.get(id) || '') + '#' + id,
     evidence: { path: evidence, logSha256: logDigest },
     recovery,
   })

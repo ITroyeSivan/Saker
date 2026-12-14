@@ -11,11 +11,21 @@ import { readCompetitionChallenge } from './competition-store.js'
 import { readExecutionReceipt } from './execution-receipts.js'
 import { ARTIFACT_KINDS, executionIdentity, matchesTarget } from './workflow/completion.js'
 import { readWorkItem, updateWorkItem } from './role-orchestration.js'
+import { defaultModuleParameters, moduleParameterSpecs, normalizeModuleParameters } from './catalog-parameters.js'
+import { catalogEvaluatorFor } from './catalog-evaluator.js'
 
 const CATALOG = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'test-modules', 'catalog.json'), 'utf8'))
 const MODULES = Array.isArray(CATALOG.modules) ? CATALOG.modules : []
 const TAXONOMY = CATALOG.taxonomy || { primaryCategories: [] }
 const digest = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex')
+function legacyBuiltinDigest(definition) {
+  const legacy = { ...(definition || {}) }
+  delete legacy.digest
+  delete legacy.ownerKey
+  delete legacy.sourceModuleId
+  delete legacy.parameters
+  return digest(legacy)
+}
 const now = () => Date.now()
 const clamp = (value, max) => String(value ?? '').slice(0, max)
 
@@ -457,6 +467,8 @@ function builtinDefinition(module) {
     sourceRefs: guide.sourceRefs,
     workflowRefs: guide.workflowRefs,
     source: 'builtin',
+    sourceModuleId: module.id,
+    parameters: defaultModuleParameters(module.id),
   }
 }
 
@@ -559,7 +571,9 @@ function normalizeDefinition(input = {}, { allowVersion = false } = {}) {
     })).filter(row => row.label || row.url),
     workflowRefs: (Array.isArray(input.workflowRefs) ? input.workflowRefs : []).map(row => clamp(row, 120)).filter(Boolean).slice(0, 12),
     source: String(input.source || 'custom').slice(0, 40),
+    sourceModuleId: String(input.sourceModuleId || input.baseModuleId || id).trim().slice(0, 80),
   }
+  definition.parameters = normalizeModuleParameters(definition.sourceModuleId, input.parameters)
   if (definition.categoryId && !(TAXONOMY.primaryCategories || []).some(category => category.id === definition.categoryId))
     fail('INVALID_DEFINITION', 'categoryId 不属于已注册的 7 个分类')
   if (definition.subcategoryId && definition.categoryId) {
@@ -599,7 +613,8 @@ export function resolveModuleSnapshot(store, ref, rootId = '') {
   const owners = [String(ref.ownerKey || ''), String(ref.source || ''), rootId ? 'session:' + rootId : '', 'personal', 'builtin'].filter(Boolean)
   for (const owner of [...new Set(owners)]) {
     const found = readModuleDefinition(store, owner, ref.id, ref.version)
-    if (found && (!ref.digest || ref.digest === found.digest)) return found
+    if (found && (!ref.digest || ref.digest === found.digest
+      || (owner === 'builtin' && ref.digest === legacyBuiltinDigest(found)))) return found
   }
   fail('MISSING_PREREQUISITE', 'module snapshot 不存在或 digest 不匹配')
 }
@@ -654,6 +669,7 @@ function summary(definition, archived, capability = null) {
   return {
     moduleRef: { id: definition.id, version: definition.version, digest: definition.digest, ownerKey: definition.ownerKey },
     id: definition.id,
+    ownerKey: definition.ownerKey,
     title: definition.title,
     version: definition.version,
     digest: definition.digest,
@@ -676,6 +692,9 @@ function summary(definition, archived, capability = null) {
     sourceRefs: definition.sourceRefs || [],
     operations: definition.operations,
     source: definition.source,
+    sourceModuleId: definition.sourceModuleId || definition.id,
+    parameterCount: moduleParameterSpecs(definition.sourceModuleId || definition.id).length,
+    localEvaluationAvailable: Boolean(catalogEvaluatorFor(definition.sourceModuleId || definition.id)),
     archived: Boolean(archived),
     metadataRevision: Number(archived?.metadata_revision || 0),
     ...(capability ? {
@@ -785,7 +804,8 @@ export function detailModuleDefinition(store, { rootId = '', ref = {}, capabilit
   const owners = [String(ref.ownerKey || ''), rootId ? 'session:' + rootId : '', 'personal', 'builtin'].filter(Boolean)
   for (const owner of [...new Set(owners)]) {
     const found = readModuleDefinition(store, owner, ref.id, ref.version)
-    if (found && (!ref.digest || found.digest === ref.digest)) {
+    if (found && (!ref.digest || found.digest === ref.digest
+      || (owner === 'builtin' && ref.digest === legacyBuiltinDigest(found)))) {
       const archived = archivedMap(store, [owner]).get(owner + '/' + found.id)
       const capability = capabilityResolver ? capabilityResolver(found) : null
       return { ...summary(found, archived, capability), purpose: found.purpose, instructions: found.instructions,
@@ -794,7 +814,13 @@ export function detailModuleDefinition(store, { rootId = '', ref = {}, capabilit
         guide: found.guide, testMatrix: found.testMatrix || [], evidence: found.evidence || { required: [], completion: '' },
         normalControl: found.normalControl || '', handoff: found.handoff || '', safetyBoundary: found.safetyBoundary || '',
         falsePositives: found.falsePositives || [], knowledgeNeeds: found.knowledgeNeeds || [],
-        requiredCapabilities: found.requiredCapabilities || null }
+        requiredCapabilities: found.requiredCapabilities || null,
+        parameters: found.parameters || {},
+        parameterSchema: moduleParameterSpecs(found.sourceModuleId || found.id),
+        localEvaluation: {
+          available: Boolean(catalogEvaluatorFor(found.sourceModuleId || found.id)),
+          ruleScope: found.sourceModuleId || found.id,
+        } }
     }
   }
   fail('MISSING_PREREQUISITE', 'module not found')
@@ -869,9 +895,12 @@ export function beginModuleInvocation(store, {
       operation: op,
       taskPack: {
         moduleRef: { id: definition.id, version: definition.version, digest: definition.digest, ownerKey: definition.ownerKey },
+        sourceModuleId: definition.sourceModuleId || definition.id,
         title: definition.title,
         purpose: definition.purpose,
         instructions: definition.instructions,
+        parameters: definition.parameters || {},
+        parameterSchema: moduleParameterSpecs(definition.sourceModuleId || definition.id),
         operation: op,
         inputs: definition.inputs,
         inputRefs,
@@ -893,9 +922,12 @@ export function beginModuleInvocation(store, {
   const invocationId = 'module-invocation-' + randomUUID()
   const taskPack = {
     moduleRef: { id: definition.id, version: definition.version, digest: definition.digest, ownerKey: definition.ownerKey },
+    sourceModuleId: definition.sourceModuleId || definition.id,
     title: definition.title,
     purpose: definition.purpose,
     instructions: definition.instructions,
+    parameters: definition.parameters || {},
+    parameterSchema: moduleParameterSpecs(definition.sourceModuleId || definition.id),
     operation: op,
     inputs: definition.inputs,
     inputRefs,
@@ -1473,6 +1505,16 @@ export function saveModulePersonal(store, { moduleSnapshotRef, moduleId = '', na
   delete base.updatedAt
   delete base.archived
   delete base.metadataRevision
-  const definition = { ...base, id, source: 'personal', version: previousVersion ? Number(previousVersion) : 1 }
+  const title = String(name || '').trim() || source.title
+  const sourceModuleId = source.sourceModuleId || source.id
+  const definition = {
+    ...base,
+    id,
+    title,
+    source: 'personal',
+    sourceModuleId,
+    parameters: normalizeModuleParameters(sourceModuleId, source.parameters ?? defaultModuleParameters(sourceModuleId)),
+    version: previousVersion ? Number(previousVersion) : 1,
+  }
   return saveModuleVersion(store, definition, ownerKey, { createNew: Boolean(previousVersion) })
 }

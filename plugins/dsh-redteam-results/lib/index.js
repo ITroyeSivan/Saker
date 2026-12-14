@@ -43,7 +43,9 @@ import { evaluateAssetDiscovery, evaluateFingerprint, evaluateNdayMatch, evaluat
   evaluateCodeAudit, evaluateCtfSolve, evaluateJsResourceDiscovery, evaluateJsChunkDiscovery,
   evaluateSourceMapRecovery, evaluateJsDeobfuscation, evaluateSecretAssessment, evaluateJwtAnalysis,
   evaluateTrafficAnalysis, evaluateAdRecon, evaluateAdPathReview, evaluateHostPosture,
-  evaluateInternalServiceReview, evaluateCredentialPolicyAudit, evaluateNetworkPathCheck } from './catalog-evaluator.js';
+  evaluateInternalServiceReview, evaluateCredentialPolicyAudit, evaluateNetworkPathCheck,
+  evaluateCatalogModule } from './catalog-evaluator.js';
+import { readModuleDefinition, resolveModuleSnapshot } from './test-module-registry.js';
 import { saveCatalogCase, listCatalogCases, readCatalogCase, deleteCatalogCase } from './catalog-cases.js';
 import { resolveTaskIdentity, identityDenial, taskIdentityRevision } from './identity-binding.js';
 import { recordRetest, listRetests, retestSummary, RETEST_VERDICTS, markVerifyStarted, clearVerifyStarted, listVerifyStarted } from './retest.js';
@@ -109,13 +111,15 @@ import {
   indexKnowledgeEntry,
   knowledgeEntryIdentity,
   knowledgeIndexStatus,
+  getKnowledgePackageBatch,
+  listKnowledgePackageBatches,
   listKnowledgeEntries,
   migrateKnowledgeProject,
   readKnowledgeIndexRef,
   readKnowledgeSource,
   searchKnowledgeIndex,
 } from './knowledge-index.js';
-import { importKnowledgePackage, knowledgePackageImports, previewKnowledgePackage } from './knowledge-packages.js';
+import { importKnowledgePackage, knowledgePackageImports, previewKnowledgePackage, rollbackKnowledgePackageBatch } from './knowledge-packages.js';
 import { readWebReference, runReferenceSearch, decodeWebRef } from './reference-router.js';
 import { legacyKnowledgeStatus, listLegacyKnowledge, mergeKnowledgeSearch, readLegacyKnowledgeRef, searchLegacyKnowledge } from './legacy-knowledge.js';
 import {
@@ -1270,20 +1274,54 @@ function catalogEvaluatorFor(moduleId) {
   return CATALOG_EVALUATORS[String(moduleId || '')] || null;
 }
 
+function catalogEvaluation(st, payload = {}) {
+  const moduleId = String(payload.moduleId || payload.moduleSnapshotRef?.id || '')
+  const rootId = String(payload.rootId || '')
+  let definition = null
+  if (payload.moduleSnapshotRef && payload.moduleSnapshotRef.id) {
+    definition = resolveModuleSnapshot(st, payload.moduleSnapshotRef, rootId)
+  } else if ((payload.moduleOwnerKey || (payload.ownerKey && payload.ownerKey !== 'personal' ? payload.ownerKey : ''))
+    && (payload.moduleOwnerKey || payload.ownerKey) !== 'builtin') {
+    const ownerKey = payload.moduleOwnerKey || payload.ownerKey
+    definition = resolveModuleSnapshot(st, {
+      id: moduleId,
+      ownerKey,
+      version: payload.version || undefined,
+      digest: payload.digest || undefined,
+    }, rootId)
+  } else if (!catalogEvaluatorFor(moduleId) && st?.db) {
+    const personal = readModuleDefinition(st, 'personal', moduleId, payload.version || undefined)
+    if (personal) definition = personal
+  }
+  if (definition) {
+    const sourceModuleId = String(definition.sourceModuleId || definition.id)
+    if (!catalogEvaluatorFor(sourceModuleId))
+      throw Object.assign(new Error('该个人副本没有对应的本地判定能力：' + moduleId), { code: 'MISSING_PREREQUISITE' })
+    const result = evaluateCatalogModule(sourceModuleId, payload.input || {}, definition.parameters || {})
+    return {
+      ...result,
+      moduleId: definition.id,
+      sourceModuleId,
+      moduleRef: { id: definition.id, version: definition.version, digest: definition.digest, ownerKey: definition.ownerKey },
+    }
+  }
+  if (!catalogEvaluatorFor(moduleId))
+    throw Object.assign(new Error('该模块还没有本地判定器：' + moduleId), { code: 'MISSING_PREREQUISITE' })
+  const result = evaluateCatalogModule(moduleId, payload.input || {}, {})
+  return { ...result, moduleId, sourceModuleId: moduleId }
+}
+
 /** 通道端点分发（纯逻辑，供路由与测试复用）。 */
 export async function dispatch(ctx, st, endpoint, payload) {
   const p = payload ?? {};
   if (endpoint === 'catalog.evaluate') {
     const moduleId = String(p.moduleId || '');
-    const evaluator = catalogEvaluatorFor(moduleId);
-    if (!evaluator) throw Object.assign(new Error('该模块还没有本地判定器：' + moduleId), { code: 'MISSING_PREREQUISITE' });
-    return { ok: true, moduleId, result: evaluator(p.input || {}) };
+    const result = catalogEvaluation(st, p);
+    return { ok: true, moduleId: result.moduleId || moduleId, result };
   }
   if (endpoint === 'catalog.case-save') {
-    const moduleId = String(p.moduleId || '');
-    const evaluator = catalogEvaluatorFor(moduleId);
-    if (!evaluator) throw Object.assign(new Error('该模块还没有本地判定器：' + moduleId), { code: 'MISSING_PREREQUISITE' });
-    const result = evaluator(p.input || {});
+    const moduleId = String(p.moduleId || p.moduleSnapshotRef?.id || '');
+    const result = catalogEvaluation(st, p);
     const saved = saveCatalogCase(st, {
       ownerKey: p.ownerKey || 'personal', moduleId, name: p.name, input: p.input || {},
       result, ruleVersion: result.ruleVersion, id: p.id, expectedRevision: p.expectedRevision,
@@ -1293,16 +1331,24 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (endpoint === 'catalog.case-list') {
     const cases = listCatalogCases(st, { ownerKey: p.ownerKey || 'personal', moduleId: p.moduleId || '' })
       .map(row => {
-        const evaluator = catalogEvaluatorFor(row.moduleId);
-        const currentRuleVersion = evaluator ? evaluator(row.input || {}).ruleVersion : '';
+        let currentRuleVersion = '';
+        try {
+          currentRuleVersion = catalogEvaluation(st, {
+            moduleId: row.moduleId, moduleOwnerKey: p.moduleOwnerKey || p.ownerKey || '', input: row.input || {},
+          }).ruleVersion || '';
+        } catch { currentRuleVersion = '' }
         return { ...row, currentRuleVersion, stale: Boolean(currentRuleVersion && row.ruleVersion !== currentRuleVersion) };
       });
     return { ok: true, cases };
   }
   if (endpoint === 'catalog.case-get') {
     const stored = readCatalogCase(st, { ownerKey: p.ownerKey || 'personal', id: p.id });
-    const evaluator = catalogEvaluatorFor(stored.moduleId);
-    const recomputed = evaluator ? evaluator(stored.input || {}) : null;
+    let recomputed = null
+    try {
+      recomputed = catalogEvaluation(st, {
+        moduleId: stored.moduleId, moduleOwnerKey: p.moduleOwnerKey || p.ownerKey || '', input: stored.input || {},
+      })
+    } catch { recomputed = null }
     const currentRuleVersion = recomputed?.ruleVersion || '';
     return { ok: true, case: { ...stored, currentRuleVersion,
       stale: Boolean(currentRuleVersion && stored.ruleVersion !== currentRuleVersion) }, recomputed };
@@ -1462,6 +1508,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
     if (!session && !publicKnowledgeDelete && !['knowledge.list', 'knowledge.search', 'knowledge.read', 'knowledge.status', 'knowledge.legacy-list',
       'knowledge.import-text', 'knowledge.import-base64',
       'knowledge.package-preview', 'knowledge.package-import', 'knowledge.package-history',
+      'knowledge.package-batches', 'knowledge.package-rollback',
       'knowledge.pending'].includes(endpoint))
       throw new Error('请选择当前可用的 Saker 会话');
     const scene = session ? readSceneContext(st, sessionId, presetOfSession(session)) : null;
@@ -1578,7 +1625,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
         { strategy: 'management' });
       let legacy = null;
       try { legacy = searchLegacyKnowledge(p.query, p); } catch { legacy = null; }
-      return { ok: true, ...mergeKnowledgeSearch(current, legacy) };
+      return { ok: true, ...mergeKnowledgeSearch(current, legacy, 3072, p.limit) };
     }
     if (endpoint === 'knowledge.read') {
       const projectKey = scope.projectKey;
@@ -1646,6 +1693,20 @@ export async function dispatch(ctx, st, endpoint, payload) {
       }) };
     }
     if (endpoint === 'knowledge.package-history') return { ok: true, rows: knowledgePackageImports({ limit: 5 }) };
+    if (endpoint === 'knowledge.package-batches') {
+      const visibility = p.visibility === 'project' || p.scope === 'project' ? 'project' : 'global';
+      if (visibility === 'project' && !session) throw new Error('请选择当前可用的 Saker 会话');
+      return { ok: true, rows: listKnowledgePackageBatches(scope.projectKey, { visibility, limit: 20 }) };
+    }
+    if (endpoint === 'knowledge.package-rollback') {
+      const batch = getKnowledgePackageBatch(String(p.batchId || ''));
+      if (!batch) throw Object.assign(new Error('资料包批次不存在'), { code: 'batch_not_found' });
+      const expectedProjectKey = batch.visibility === 'global' ? '__public__' : scope.projectKey;
+      if (batch.projectKey !== expectedProjectKey) throw new Error('资料包批次不属于当前范围');
+      if (batch.visibility === 'project' && !session) throw new Error('请选择当前可用的 Saker 会话');
+      if (scopedVisibility && batch.visibility !== scopedVisibility) throw new Error('资料包批次不属于当前范围');
+      return { ok: true, ...rollbackKnowledgePackageBatch(batch.batchId) };
+    }
     if (endpoint === 'knowledge.pending') {
       if (!session) return { ok: true, rows: [] };
       const rows = st.db.prepare(`SELECT request_id,state,draft_title,draft_body,draft_conditions,draft_sources,
@@ -2791,7 +2852,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
         ok: true, filename, archive: null, snapshot, fileIndex,
         files: fileIndex.map(item => item.path), counts: files.counts, missing: files.missing,
       };
-      const bundle = zipProjectDelivery(st, sessionId, run.runId);
+      const bundle = zipProjectDelivery(st, sessionId, run.runId, files);
       return { ok: true, filename, archive: bundle.archive.toString('base64'), counts: bundle.counts,
         snapshot, fileIndex };
     }
@@ -4018,9 +4079,9 @@ function apply(ctx) {
 
 	ctx.tools.register(defineTool({
 		name: 'saker_test_module',
-		description: '输入、矩阵、证据与误报。',
+		description: '模块说明、矩阵与本地试算。',
 		parameters: {
-			action: { type: 'string', required: true, enum: ['list', 'describe', 'define', 'revise', 'begin', 'status', 'finish', 'cancel'] },
+			action: { type: 'string', required: true, enum: ['list', 'describe', 'define', 'revise', 'begin', 'status', 'finish', 'cancel', 'evaluate', 'save_case', 'list_cases', 'get_case'] },
 			document: { type: 'string', description: 'JSON 参数。' },
 		},
 		output: {
@@ -4061,6 +4122,19 @@ function apply(ctx) {
 					const response = workbenchQuery(ctx, st, { kind: 'modules.invocations.list', context,
 						filter: input.filter || {}, page: input.page || {} });
 					return { ok: true, invocations: response.data.items, page: response.data.page };
+				}
+				if (args.action === 'evaluate') {
+					const response = await dispatch(ctx, st, 'catalog.evaluate', { ...input, rootId: session.id });
+					return { ok: true, moduleId: response.moduleId, result: response.result };
+				}
+				if (args.action === 'save_case') {
+					return await dispatch(ctx, st, 'catalog.case-save', { ...input, ownerKey: input.ownerKey || 'personal', rootId: session.id });
+				}
+				if (args.action === 'list_cases') {
+					return await dispatch(ctx, st, 'catalog.case-list', { ...input, ownerKey: input.ownerKey || 'personal', rootId: session.id });
+				}
+				if (args.action === 'get_case') {
+					return await dispatch(ctx, st, 'catalog.case-get', { ...input, ownerKey: input.ownerKey || 'personal', rootId: session.id });
 				}
 				const kinds = { define: 'module.define', revise: 'module.revise', begin: 'module.begin', finish: 'module.finish', cancel: 'module.cancel' };
 				const kind = kinds[args.action];

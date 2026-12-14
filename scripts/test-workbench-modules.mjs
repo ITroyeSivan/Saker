@@ -154,6 +154,36 @@ await test('命令：module.prefer 在没有 root 的会话也能保存下一项
   assert.equal(row.state, 'pending')
 })
 
+await test('命令：个人模块修订保持个人归属，不落成会话草稿', async () => {
+  const saved = await workbenchCommand(ctx, store, {
+    commandId: 'cmd-personal-save', kind: 'module.save', context,
+    payload: {
+      moduleSnapshotRef: { id: 'nday-match', version: 1, ownerKey: 'builtin' },
+      moduleId: 'wb-personal-owner',
+      name: '个人归属验证',
+    },
+  })
+  assert.equal(saved.result.moduleSnapshotRef.ownerKey, 'personal')
+  const detail = workbenchQuery(ctx, store, {
+    kind: 'modules.detail', context, moduleRef: saved.result.moduleSnapshotRef,
+  }).data
+  assert.equal(detail.ownerKey, 'personal')
+  assert.equal(detail.moduleRef.ownerKey, 'personal')
+  const revised = await workbenchCommand(ctx, store, {
+    commandId: 'cmd-personal-revise', kind: 'module.revise', context,
+    payload: {
+      baseSnapshotRef: detail.moduleRef,
+      changes: { parameters: { channelMap: { lts: 'L-line' } } },
+      destination: detail.ownerKey === 'personal' ? 'personal' : 'session',
+    },
+  })
+  assert.equal(revised.result.moduleSnapshotRef.ownerKey, 'personal')
+  assert.equal(revised.result.moduleSnapshotRef.version, 2)
+  assert.equal(store.db.prepare(
+    "SELECT COUNT(*) AS n FROM saker_test_module_versions WHERE module_id=? AND owner_key LIKE 'session:%'",
+  ).get('wb-personal-owner').n, 0)
+})
+
 await test('命令：begin 未显式指定模块时消费下一项偏好并绑定', async () => {
   writeModulePreference(store, {
     hostSession: rootId, workspaceKey: 'w', projectKey: 'p',
