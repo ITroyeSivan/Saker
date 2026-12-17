@@ -84,6 +84,20 @@ test('生产接线把整页构建函数放进边界内部', () => {
   assert(!source.includes('h(SakerRenderBoundary, {') || !source.includes('}, pageContent)'))
 })
 
+test('任务子视图切换不重建滚动容器，错误只按显式路由键复位', () => {
+  const start = source.indexOf('h(SakerRenderBoundary, {')
+  const wiring = source.slice(start, start + 900)
+  assert.match(wiring, /key: page \+ ":" \+ rootId \+ ":" \+ selectedRoundId/)
+  assert.match(wiring, /resetKey: page \+ ":" \+ homeTab/)
+  assert.equal(/key:[\s\S]{0,180}?taskTab/.test(wiring.slice(0, wiring.indexOf('resetKey'))), false)
+  assert.equal(/key:[\s\S]{0,180}?selectedStack/.test(wiring.slice(0, wiring.indexOf('resetKey'))), false)
+  assert.ok(source.includes('previousProps.resetKey !== this.props.resetKey'))
+  assert.ok(source.includes('var scrollTop = contentRef.current ? contentRef.current.scrollTop : 0;'))
+  assert.ok(source.includes('pendingTabScrollRef.current = scrollTop;'))
+  assert.ok(source.includes('node.scrollTop = Math.min(target, max);'))
+  assert.ok(source.includes('target > 0 && max === 0'))
+})
+
 test('查询层更新提示进入可见页面状态，而不是只留在响应对象', () => {
   assert(source.includes('function wbQueryNotices(states)'))
   assert(source.includes('queryNotices.length ? h("div", { className: "saker-wb-notice", role: "status" }'))

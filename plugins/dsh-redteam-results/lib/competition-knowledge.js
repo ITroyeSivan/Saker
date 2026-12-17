@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { parseDocumentIsolated } from './project-document-parser.js'
-import { indexKnowledgeEntry } from './knowledge-index.js'
+import { indexKnowledgeEntry, knowledgeDocumentSnapshot } from './knowledge-index.js'
 
 const nowIso = () => new Date().toISOString()
 const parse = row => { try { return row ? JSON.parse(row.record) : null } catch { return null } }
@@ -37,7 +37,11 @@ export function importKnowledgePath(store, sessionId, input = {}) {
 export async function importKnowledgeText(store, sessionId, input = {}) {
   const text = safeText(input.text)
   if (!text) throw new Error('knowledge text required')
-  return importKnowledgeBuffer(store, sessionId, { ...input, title: input.title || '未命名知识', path: '', buffer: Buffer.from(text) })
+  const explicitTitle = Object.prototype.hasOwnProperty.call(input, 'title') && input.title !== undefined && input.title !== null
+  return importKnowledgeBuffer(store, sessionId, {
+    ...input, title: explicitTitle ? input.title : '未命名知识', path: '', buffer: Buffer.from(text),
+    defaultSourceKind: input.defaultSourceKind || 'manual',
+  })
 }
 
 export async function importKnowledgeBuffer(store, sessionId, input) {
@@ -65,8 +69,20 @@ export async function importKnowledgeBuffer(store, sessionId, input) {
   const projectKey = String(input.projectKey || sessionId)
   const sourceId = String(input.sourceId || 'knowledge-' + digest.slice(0, 16))
   const visibility = input.visibility === 'global' ? 'global' : 'project'
-  const sourceKind = String(input.sourceKind || 'local')
-  const sourceLabel = String(input.sourceLabel || (sourceKind === 'manual' ? '手动录入' : input.path || '本机文件'))
+  const explicitTitle = Object.prototype.hasOwnProperty.call(input, 'title') && input.title !== undefined && input.title !== null
+  if (explicitTitle && !String(input.title).trim()) throw new Error('标题不能为空')
+  let existingIndex = null
+  try {
+    existingIndex = knowledgeDocumentSnapshot(projectKey, sourceId, { visibility })
+  } catch { /* the index may not exist yet for a legacy-only store */ }
+  const existingFound = existingIndex && existingIndex.found === true
+  const sourceKind = String(input.sourceKind
+    || (existingFound ? existingIndex.sourceKind : (input.defaultSourceKind || 'local')) || 'local')
+  const sourceLabel = String(input.sourceLabel
+    || (existingFound ? existingIndex.sourceLabel
+      : (input.defaultSourceLabel
+        || (sourceKind === 'manual' ? '手动录入' : input.path || '本机文件')))
+    || '')
   const previous = store.db.prepare('SELECT record FROM competition_knowledge WHERE session_id=? AND source_id=? ORDER BY revision DESC LIMIT 1').get(sessionId, sourceId)
   const current = parse(previous)
   const revision = current?.digest === digest && current?.hidden !== true ? current.revision : (current?.revision || 0) + 1
@@ -81,7 +97,9 @@ export async function importKnowledgeBuffer(store, sessionId, input) {
     + 'ON CONFLICT(session_id,id) DO UPDATE SET record=excluded.record,digest=excluded.digest')
     .run(sessionId, materialId, String(input.path || ''), digest, JSON.stringify(material))
   const record = {
-    sourceId, revision, title: String(input.title || input.path || sourceId), path: String(input.path || ''),
+    sourceId, revision,
+    title: explicitTitle ? String(input.title) : String(input.title || input.path || sourceId),
+    path: String(input.path || ''),
     digest, bytes: buffer.length, materialId, parseState, parseError: String(input.parseError || ''),
     license: String(input.license || ''), sourceUrl: String(input.sourceUrl || ''),
     sourceKind, sourceLabel, visibility, sectionCount: sections.length, text, hidden: false,
@@ -93,19 +111,42 @@ export async function importKnowledgeBuffer(store, sessionId, input) {
   let indexState = 'pending-index'
   let indexError = ''
   try {
+    const existingMetadata = existingIndex && existingIndex.metadata
+      && typeof existingIndex.metadata === 'object' && !Array.isArray(existingIndex.metadata)
+      ? existingIndex.metadata : {}
+    const metadata = {
+      ...existingMetadata,
+      ...(input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+        ? input.metadata : {}),
+      digest, bytes: buffer.length, revision, parseState,
+      ...(input.license !== undefined ? { license: String(input.license) } : {}),
+    }
     indexKnowledgeEntry({
       projectKey, sourceId, sourceKind,
       visibility,
       scope: visibility === 'global' ? 'public' : projectKey,
-      sourceLabel, sourceUrl: record.sourceUrl, title: record.title,
+      sourceLabel, sourceUrl: input.sourceUrl !== undefined
+        ? record.sourceUrl : (existingFound ? existingIndex.sourceUrl : record.sourceUrl),
+      title: record.title,
       location: record.path, text, product: input.product, version: input.version,
-      applicability: input.applicability || 'unknown', sourceDate: input.sourceDate,
-      status: parseState === 'ready' ? 'ready' : parseState === 'empty' ? 'empty' : 'pending-index',
-      metadata: { digest, bytes: buffer.length, revision, parseState, license: record.license },
+      applicability: input.applicability, sourceDate: input.sourceDate,
+      status: input.status || (parseState === 'ready' ? 'ready' : parseState === 'empty' ? 'empty' : 'pending-index'),
+      metadata,
     })
     indexState = parseState === 'ready' ? 'ready' : parseState === 'empty' ? 'empty' : 'pending-index'
   } catch (error) {
     indexError = String(error.message || error)
+    if (input.rollbackOnIndexError === true) {
+      try {
+        store.db.prepare('DELETE FROM competition_knowledge WHERE session_id=? AND source_id=? AND revision=?')
+          .run(sessionId, sourceId, revision)
+        const referenced = store.db.prepare(`SELECT 1 FROM competition_knowledge
+          WHERE session_id=? AND json_extract(record,'$.materialId')=? LIMIT 1`).get(sessionId, materialId)
+        if (!referenced) store.db.prepare('DELETE FROM business_materials WHERE session_id=? AND id=?')
+          .run(sessionId, materialId)
+      } catch { /* the visible error remains the indexing failure */ }
+      throw error
+    }
   }
   const { text: _text, ...view } = record
   return { ...view, indexState, ...(indexError ? { indexError } : {}) }

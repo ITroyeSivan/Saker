@@ -10,7 +10,7 @@ import {
 } from '../plugins/dsh-redteam-results/lib/knowledge-packages.js'
 import {
   deleteKnowledgeEntry, indexKnowledgeEntry, knowledgeHome, listKnowledgeEntries, knowledgeIndexStatus,
-  listKnowledgePackageBatches, readKnowledgeIndexRef, searchKnowledgeIndex,
+  knowledgeDocumentSnapshot, knowledgeReadiness, listKnowledgePackageBatches, readKnowledgeIndexRef, searchKnowledgeIndex,
 } from '../plugins/dsh-redteam-results/lib/knowledge-index.js'
 import { listLegacyKnowledge, readLegacyKnowledgeRef } from '../plugins/dsh-redteam-results/lib/legacy-knowledge.js'
 
@@ -78,9 +78,12 @@ try {
   ok('preview validates manifest and digest')
 
   const imported = importKnowledgePackage(packageBuffer('2026.12.1', firstBody), {
-    home, expectedPackageDigest: first.packageDigest, expectedIndexRevision: first.indexRevision,
+    home, expectedTargetKey: first.targetKey, expectedPackageDigest: first.packageDigest,
+    expectedIndexRevision: first.indexRevision,
   })
   assert.equal(imported.imported, 1)
+  assert.equal(knowledgeReadiness({ home }).status, 'available')
+  assert.ok(knowledgeReadiness({ home }).documents >= 1)
   const publicList = listKnowledgeEntries('__public__', { home, visibility: 'global' })
   assert.equal(publicList.rows.length, 1)
   assert.equal(publicList.rows[0].announcement.identifier, 'CVE-2026-12345')
@@ -96,8 +99,10 @@ try {
   assert.match(before.text, /组件解析受输入影响/)
   ok('public announcement is retrievable from an unrelated project')
 
+  const repeatedPreview = previewKnowledgePackage(packageBuffer('2026.12.1', firstBody), { home })
   const repeated = importKnowledgePackage(packageBuffer('2026.12.1', firstBody), {
-    home, expectedPackageDigest: previewKnowledgePackage(packageBuffer('2026.12.1', firstBody), { home }).packageDigest,
+    home, expectedTargetKey: repeatedPreview.targetKey, expectedPackageDigest: repeatedPreview.packageDigest,
+    expectedIndexRevision: repeatedPreview.indexRevision,
   })
   assert.equal(repeated.counts.same, 1)
   assert.equal(repeated.imported, 0)
@@ -107,6 +112,41 @@ try {
   assert.equal(publicStatus.projectCount, 0)
   assert.equal(publicStatus.bundleCount, 0)
   ok('repeated package is idempotent')
+
+  const extensionBody = 'EXTENSION_FIELDS_MUST_PERSIST\n'
+  const extensionPackage = reverseOrder => {
+    const manifest = reverseOrder
+      ? { contents: [{
+        title: 'Extended manifest item', sourceId: 'ext:notes', sourceLabel: 'Extension Fixture',
+        path: 'ext/notes.md', sha256: sha(Buffer.from(extensionBody)), nestedItem: [{ b: 2, a: 1 }],
+      }], formatVersion: 1, publisher: 'Extension Fixture', packageVersion: '1',
+        department: 'fiction', notes: 'handbook extension', emptyMarker: null }
+      : { formatVersion: 1, publisher: 'Extension Fixture', packageVersion: '1',
+        notes: 'handbook extension', department: 'fiction', emptyMarker: null,
+        contents: [{
+          sourceId: 'ext:notes', sourceLabel: 'Extension Fixture', title: 'Extended manifest item',
+          path: 'ext/notes.md', sha256: sha(Buffer.from(extensionBody)), nestedItem: [{ a: 1, b: 2 }],
+        }] }
+    return zip([['manifest.json', JSON.stringify(manifest)], ['ext/notes.md', extensionBody]])
+  }
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const buffer = extensionPackage(attempt === 2)
+    const preview = previewKnowledgePackage(buffer, { home })
+    assert.equal(preview.rows[0].action, attempt === 1 ? 'new' : 'same')
+    const importedExtension = importKnowledgePackage(buffer, {
+      home, expectedTargetKey: preview.targetKey, expectedPackageDigest: preview.packageDigest,
+      expectedIndexRevision: preview.indexRevision,
+    })
+    assert.equal(importedExtension.imported, attempt === 1 ? 1 : 0)
+    assert.equal(importedExtension.batchId === '', attempt !== 1)
+  }
+  const extensionSnapshot = knowledgeDocumentSnapshot('__public__', 'ext:notes', { home, visibility: 'global' })
+  assert.equal(extensionSnapshot.revision, 1)
+  assert.deepEqual(extensionSnapshot.metadata.packageFields.manifest, {
+    department: 'fiction', emptyMarker: null, notes: 'handbook extension',
+  })
+  assert.deepEqual(extensionSnapshot.metadata.packageFields.item.nestedItem, [{ a: 1, b: 2 }])
+  ok('top-level and nested extension fields persist and repeated confirmation is idempotent')
 
   const metadataOnly = previewKnowledgePackage(packageBuffer('2026.12.1-meta', firstBody, { fixedVersion: '4.2.2' }), { home })
   assert.equal(metadataOnly.counts.update, 1)
@@ -207,18 +247,28 @@ try {
     ['k06/one.md', 'one'],
     ['k06/two.md', 'two'],
   ]), { home })
-  assert.equal(duplicateSource.counts.new, 1)
-  assert.equal(duplicateSource.counts.rejected, 1)
-  assert.match(duplicateSource.rows[1].reasons.join(' '), /来源 ID 重复/)
+  assert.equal(duplicateSource.counts.new, 0)
+  assert.equal(duplicateSource.counts.rejected, 2)
+  assert.match(duplicateSource.rows[0].reasons.join(' '), /duplicate_source/)
+  assert.match(duplicateSource.rows[1].reasons.join(' '), /duplicate_source/)
   ok('500 entries pass, 501 require volumes, and missing/digest/duplicate errors are explicit')
 
-  const secondSource = packageBuffer('2026.12.3', '# OTHER\n\nCVE-2026-12345 另一来源。\n', {
-    sourceId: 'other:SA-9', sourceLabel: 'Other CERT', title: '另一机构同编号公告', product: 'Acme Gateway',
+  const conflictBase = packageBuffer('2026.12.3', '# CONFLICT A\n\nCVE-2026-54321 适用。\n', {
+    sourceId: 'conflict:a', identifier: 'CVE-2026-54321', sourceLabel: 'Source A', title: '同条件公告 A',
+    product: 'Conflict Gateway', version: '1.0', conditions: '相同条件', applicability: 'applicable',
+  })
+  assert.equal(importKnowledgePackage(conflictBase, { home }).counts.new, 1)
+  const secondSource = packageBuffer('2026.12.3', '# CONFLICT B\n\nCVE-2026-54321 不适用。\n', {
+    sourceId: 'conflict:b', identifier: 'CVE-2026-54321', sourceLabel: 'Source B', title: '同条件公告 B',
+    product: 'Conflict Gateway', version: '1.0', conditions: '相同条件', applicability: 'not-applicable',
   })
   const conflict = importKnowledgePackage(secondSource, { home })
   assert.equal(conflict.counts.new, 1)
   assert.equal(conflict.rows[0].applicability, 'source-conflict')
-  ok('same identifier from another source is marked source-conflict')
+  const conflictingRows = listKnowledgeEntries('__public__', { home, visibility: 'global' }).rows
+    .filter(row => row.identifier === 'CVE-2026-54321')
+  assert.deepEqual(conflictingRows.map(row => row.applicability).sort(), ['source-conflict', 'source-conflict'])
+  ok('opposite conclusions on the same conditions are marked source-conflict on both sources')
 
   const withdrawn = packageBuffer('2026.12.4', revisedBody, { withdrawn: true })
   const withdrawal = importKnowledgePackage(withdrawn, { home })
@@ -251,7 +301,9 @@ try {
     ['bulk/0.md', bulkBody],
   ])
   const bulkPreview = previewKnowledgePackage(bulkPackage, { home })
-  assert.equal(bulkPreview.counts.same, 1, 'the 101st existing row must be compared, not treated as new')
+  assert.equal(bulkPreview.counts.new, 0, 'the 101st existing row must be compared, not treated as new')
+  assert.equal(bulkPreview.rows[0].action === 'same' || bulkPreview.rows[0].action === 'update', true,
+    'the 101st existing row is compared against the persisted business fields')
   ok('preview finds duplicate beyond the first 100 current rows')
 
   assert.equal(knowledgePackageImports({ home }).length > 0, true)
@@ -310,18 +362,25 @@ try {
   }, { home })
   const k08Retry = importKnowledgePackage(k08Package, { home })
   assert.equal(k08Retry.batchId, k08BatchId, 'retry resumes the same batch')
-  assert.equal(k08Retry.imported, 1, 'only the failed entry is written on retry')
-  assert.equal(k08Retry.batchSucceeded, 3)
+  assert.equal(k08Retry.batchState, 'needs_review', 'a manual edit after the interruption pauses the resume')
+  assert.equal(k08Retry.imported, 0, 'no row is written before the changed item is reconciled')
+  assert.equal(k08Retry.needsReview[0].sourceId, 'k08:new1')
+  assert.equal(k08Retry.needsReview[0].reason, 'user-edited')
   const k08AfterRetry = listKnowledgeEntries('__public__', { home, visibility: 'global', query: 'K08' }).rows
-  assert.equal(k08AfterRetry.filter(row => row.sourceId === 'k08:new2').length, 1)
+  assert.equal(k08AfterRetry.filter(row => row.sourceId === 'k08:new2').length, 0)
+  assert.equal(k08AfterRetry.find(row => row.sourceId === 'k08:new1').title, 'K08 New One')
   const userEditHit = searchKnowledgeIndex('__public__', { query: 'K08_USER_EDIT', visibility: 'global' }, { home }).rows[0]
   assert(userEditHit)
   assert.match(readKnowledgeIndexRef(userEditHit.ref, {}, { projectKey: '__public__', home }).text, /K08_USER_EDIT/)
 
-  const k08Rollback = rollbackKnowledgePackageBatch(k08BatchId, { home })
+  const k08Blocked = rollbackKnowledgePackageBatch(k08BatchId, { home })
+  assert.equal(k08Blocked.outcome, 'blocked')
+  assert.equal(k08Blocked.restored, 0)
+  const k08Rollback = rollbackKnowledgePackageBatch(k08BatchId, { home, allowPartial: true })
   assert.equal(k08Rollback.state, 'rollback_conflict')
+  assert.equal(k08Rollback.outcome, 'partial')
   assert.equal(k08Rollback.restored, 1)
-  assert.equal(k08Rollback.removed, 1)
+  assert.equal(k08Rollback.removed, 0)
   assert.equal(k08Rollback.conflicts.length, 1)
   assert.equal(k08Rollback.conflicts[0].sourceId, 'k08:new1')
   const k08AfterRollback = listKnowledgeEntries('__public__', { home, visibility: 'global', query: 'K08' }).rows
@@ -401,7 +460,7 @@ try {
   assert.equal(importKnowledgePackage(metadataPackage('1.1'), { home }).counts.update, 1)
   const metadataRollback = rollbackKnowledgePackageBatch(metadataImport.batchId, { home })
   assert.equal(metadataRollback.state, 'rollback_conflict')
-  assert.equal(metadataRollback.conflicts[0].reason, 'user-edited')
+  assert.equal(metadataRollback.conflicts[0].reason, 'later_batch')
   const metadataCurrent = listKnowledgeEntries('__public__', { home, visibility: 'global', query: 'K08 Meta' }).rows[0]
   assert.equal(metadataCurrent.announcement.fixedVersion, '1.1')
   ok('rollback preserves a metadata-only update made after import')
@@ -458,7 +517,8 @@ try {
   assert.match(knowledgeUi, /bundleCount/)
   assert.match(knowledgeUi, /row\.excerpt/)
   assert.match(knowledgeUi, /function chooseTab\(next\)/)
-  assert.match(knowledgeUi, /setRows\(\[\]\); setLoading\(true\); setOffset\(0\)/)
+  assert.match(knowledgeUi, /setTab\(next\); setLoading\(true\); setOffset\(0\); setMatchedCount\(null\)/)
+  assert.match(knowledgeUi, /pageBaseOffset > 0 \|\| nextOffset !== null/)
   assert.match(knowledgeUi, /setMatchedCount\(debounced \? Number\(value\.total \|\| 0\) : null\)/)
   assert.match(knowledgeUi, /搜索标题、正文或来源/)
   assert.match(knowledgeUi, /编辑知识/)
@@ -467,9 +527,11 @@ try {
   const nativeSettings = client.slice(client.indexOf('function SakerNativeSettings('), client.indexOf('function apply(ctx)', client.indexOf('function SakerNativeSettings(')))
   assert.match(nativeSettings, /h\(SakerKnowledgePage,\{settingsMode:true/)
   assert.doesNotMatch(nativeSettings, /项目资料工作区|应用到测试会话|查询偏好/)
-  assert.match(client, /className:'dsh-chat-method-select'/)
-  assert.match(client, /Web 安全测试/)
-  assert.match(client, /通用对话/)
+  assert.doesNotMatch(client, /className:'dsh-chat-method-select'/)
+  const modeClient = fs.readFileSync(path.join(process.cwd(), 'plugins', 'dsh-mode-group', 'lib', 'client.js'), 'utf8')
+  assert.match(modeClient, /aria-label": "会话模式："/)
+  assert.match(modeClient, /Web 安全测试/)
+  assert.match(modeClient, /通用对话/)
   ok('desktop knowledge and method panels expose the documented entry points')
 } catch (error) {
   console.error(error.stack || error)

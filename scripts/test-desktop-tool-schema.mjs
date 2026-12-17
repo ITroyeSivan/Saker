@@ -9,13 +9,14 @@ import { productPluginDirectories } from './lib/product-plugins.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const desktopCandidates = [
   process.env.DSH_DESKTOP_DIR,
+  resolve(root, '../_ref/DeepSeekHarness'),
   resolve(root, '../_ref/dsh-src-0.2.2-rc.1'),
   resolve(root, '../_ref/dsh-src-0.2.1-rc.5'),
   resolve(root, '../_ref/dsh-src-0.2.1-rc.2/desktop-runtime'),
   resolve(root, '../_ref/dsh-src-0.2.0-rc.2/desktop-runtime'),
 ].filter(Boolean);
 const desktop = desktopCandidates.find(candidate => existsSync(join(candidate, 'DeepSeek Harness.exe')))
-  || resolve(root, '../_ref/dsh-src-0.2.2-rc.1');
+  || resolve(root, '../_ref/DeepSeekHarness');
 const executable = join(desktop, 'DeepSeek Harness.exe');
 if (process.platform !== 'win32' || !existsSync(executable)) {
   console.log('skip official Windows Desktop unavailable; schema compilation was not tested');

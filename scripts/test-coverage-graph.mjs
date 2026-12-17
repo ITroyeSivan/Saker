@@ -169,5 +169,51 @@ await test('覆盖图只连接真实来源、身份及请求版本', () => {
   } finally { store.db.close() }
 })
 
+await test('资产图查询随新增、状态修订、撤回更新并保持同类引用唯一', () => {
+  const store = openStore(':memory:')
+  try {
+    const rootId = 'asset-map-update'
+    startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://a.test', budget: { workers: 0 } })
+    const save = second => saveTaskContext(store, rootId, {
+      assets: [{ id: 'a', url: 'https://a.test', inScope: true }, ...(second ? [{ id: 'b', url: 'https://b.test', inScope: true }] : [])],
+      requests: second ? [{ id: 'rb', revision: 'r1', endpoint: 'https://b.test/x', authContext: 'anonymous', valid: false }] : [],
+      checks: [], methods: [],
+    })
+    const query = () => workbenchQuery({}, store, { kind: 'assets.map', context: { rootId } })
+    save(false)
+    const initial = query()
+    assert.equal(initial.summary.assets, 1)
+    assert.equal(initial.data.assets[0].origin, 'https://a.test')
+    assert.equal(initial.data.graph.nodes[0].sourceRefs[0].id, 'a')
+    save(true)
+    const added = query()
+    assert.equal(added.summary.assets, 2)
+    assert.ok(added.data.assets.some(row => row.origin === 'https://b.test'))
+    const bNode = added.data.graph.nodes.find(node => node.kind === 'endpoint')
+    assert.equal(bNode.state, 'recorded')
+    assert.deepEqual(bNode.sourceRefs.map(ref => [ref.kind, ref.id, ref.revision]), [['request', 'rb', 'r1']])
+    const beforeRevision = added.data.graph.nodes.length
+    store.db.prepare('INSERT INTO execution_receipts(session_id,id,record) VALUES(?,?,?)').run(
+      rootId, 'rb-receipt', JSON.stringify({ requestId: 'rb', requestRevision: 'r1',
+        request: 'GET https://b.test/x HTTP/1.1', status: 500, completedAt: '2026-12-16T00:00:00.000Z', outcome: 'response' }),
+    )
+    const revised = query()
+    assert.equal(revised.data.graph.nodes.length, beforeRevision, 'same-count revision keeps node count stable')
+    const revisedEndpoint = revised.data.graph.nodes.find(node => node.kind === 'endpoint')
+    assert.equal(revisedEndpoint.state, 'HTTP 500')
+    assert.equal(revisedEndpoint.sourceRefs.filter(ref => ref.kind === 'receipt').length, 1)
+    save(true)
+    const repeated = query()
+    assert.equal(repeated.data.graph.nodes.find(node => node.kind === 'asset').sourceCount, 1,
+      'repeated identical source snapshots do not duplicate asset counts')
+    assert.equal(repeated.data.graph.nodes.find(node => node.kind === 'endpoint').sourceRefs.filter(ref => ref.id === 'rb').length, 1)
+    save(false)
+    const withdrawn = query()
+    assert.equal(withdrawn.summary.assets, 1)
+    assert.ok(!withdrawn.data.assets.some(row => row.origin === 'https://b.test'))
+    assert.ok(!withdrawn.data.graph.nodes.some(node => node.sourceRefs.some(ref => ref.id === 'rb')))
+  } finally { store.db.close() }
+})
+
 console.log(failed ? `\n${failed} failed` : '\nall coverage graph tests passed')
 process.exit(failed ? 1 : 0)

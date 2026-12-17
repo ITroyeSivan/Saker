@@ -45,6 +45,7 @@ if (!directory || directory.startsWith('--') || !profileName) {
 }
 if (!/^[a-zA-Z0-9_-]+$/.test(profileName)) throw new Error(`Invalid Desktop profile name: ${profileName}`)
 if (process.platform !== 'win32') throw new Error('This installer currently supports the verified Windows desktop runtime only.')
+if (process.arch !== 'x64') throw new Error(`This installer currently supports the verified Windows x64 desktop runtime only; detected ${process.arch}.`)
 const desktop = resolve(directory)
 const executable = join(desktop, 'DeepSeek Harness.exe')
 const dshCommand = join(desktop, 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd')

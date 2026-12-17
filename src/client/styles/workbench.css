@@ -393,8 +393,11 @@ button.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1)
 .saker-kb-preview-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 8px;min-width:0;padding:6px 0;border-top:1px solid var(--saker-border-subtle,rgba(127,127,127,.12))}
 .saker-kb-preview-row small{grid-column:2;color:var(--saker-muted);overflow-wrap:anywhere}
 .saker-kb-batches{display:grid;gap:8px;margin:0 0 12px;padding:12px 14px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.22));border-radius:10px;min-width:0}
+.saker-kb-batchhead{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;min-width:0}
+.saker-kb-batchhead select{height:32px;padding:0 8px;border:1px solid var(--saker-border,rgba(127,127,127,.28));border-radius:8px;background:var(--saker-surface,#fff);color:inherit;font:inherit;font-size:var(--dsh-content-font-size-secondary,13px)}
 .saker-kb-batch-list{display:grid;gap:6px;min-width:0}
-.saker-kb-batch-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;min-width:0;font-size:var(--dsh-content-font-size-secondary,13px)}
+.saker-kb-batch-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0;font-size:var(--dsh-content-font-size-secondary,13px)}
+.saker-kb-batch-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;min-width:0}
 .saker-kb-batch-row>span{min-width:0;overflow-wrap:anywhere}
 .saker-kb-batch-row>button{flex:none}
 .saker-kb-detailbody{display:grid;gap:12px;min-width:0}
@@ -407,6 +410,7 @@ button.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1)
   .saker-kb-preview{padding:12px}
   .saker-kb-batch-row{grid-template-columns:minmax(0,1fr) auto}
   .saker-kb-batch-row>span:nth-child(2){grid-column:1 / -1}
+  .saker-kb-batch-actions{justify-content:flex-start;grid-column:1 / -1}
   .saker-kb-import{align-items:stretch}
 }
 .saker-method-mode{border:1px solid var(--dsh-border,rgba(127,127,127,.3));border-radius:999px;background:transparent;color:inherit;padding:4px 8px;cursor:pointer;font:inherit}
@@ -2779,4 +2783,32 @@ html[data-ds-theme-source="dark"] .saker-wb{
 .saker-wb-v2 .saker-wb-linkrow .saker-wb-cell-sub{
   min-width:0;max-width:100%;white-space:normal;overflow:visible;text-overflow:clip;
   overflow-wrap:anywhere;word-break:break-word;user-select:text;-webkit-user-select:text
+}
+.saker-wb-v2 .saker-wb-inspector-head h2:focus{outline:none}
+
+/* 离线与运行能力分区：每格只陈述可观察状态，不把未验证服务写成可用。 */
+.saker-ov-runtime{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;min-width:0}
+.saker-ov-runtime-item{display:grid;gap:2px;min-width:0;padding:10px 12px;border:1px solid var(--sk-line,var(--dsh-border,rgba(127,127,127,.24)));border-radius:10px;background:var(--sk-surface,Canvas)}
+.saker-ov-runtime-item strong{min-width:0;font-size:var(--dsh-content-font-size,14px);line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.saker-ov-runtime-item small{min-width:0;color:var(--sk-muted,var(--saker-muted));font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@container (max-width:860px){.saker-ov-runtime{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container (max-width:520px){.saker-ov-runtime{grid-template-columns:minmax(0,1fr)}}
+
+/* 任务概览只回答三件事：发现了什么、依据是什么、如何利用。 */
+.saker-wb-v2 .saker-task-keyfindings-body{padding:14px}
+.saker-task-finding-list{display:grid;gap:10px;min-width:0}
+.saker-task-finding-card{display:grid;gap:8px;min-width:0;padding:14px;border:1px solid var(--sk-line,var(--dsh-border,rgba(127,127,127,.24)));border-radius:12px;background:color-mix(in srgb,var(--sk-subtle,transparent) 34%,var(--sk-surface,Canvas))}
+.saker-task-finding-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-width:0}
+.saker-task-finding-titlewrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.saker-task-finding-title{min-width:0;max-width:100%;padding:0;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;font-weight:680;line-height:1.5;text-align:left;overflow-wrap:anywhere}
+.saker-task-finding-title:hover{color:var(--sk-accent,var(--saker-accent))}
+.saker-task-finding-target{min-width:0;color:var(--sk-muted,var(--saker-muted));font-size:var(--dsh-content-font-size-secondary,13px);overflow-wrap:anywhere;line-height:1.5}
+.saker-task-finding-answers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;margin:0;min-width:0}
+.saker-task-finding-answers>div{min-width:0;padding:9px 10px;border-radius:8px;background:color-mix(in srgb,var(--sk-surface,Canvas) 90%,var(--sk-line,var(--dsh-border)))}
+.saker-task-finding-answers dt{margin:0 0 3px;color:var(--sk-muted,var(--saker-muted));font-size:calc(var(--dsh-content-font-size-secondary,13px) * .88);font-weight:650;line-height:1.5}
+.saker-task-finding-answers dd{margin:0;color:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere}
+@media (max-width:760px){
+  .saker-task-finding-top{flex-direction:column;align-items:stretch}
+  .saker-task-finding-top>.saker-wb-btn{width:max-content;max-width:100%}
+  .saker-task-finding-answers{grid-template-columns:minmax(0,1fr)}
 }

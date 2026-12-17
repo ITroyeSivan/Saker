@@ -65,9 +65,10 @@ import { recordProjectDocumentRead } from './project-progress.js';
 import { taskStartInput, taskProgressInput } from './task-inputs.js';
 import { chatDefaults, saveChatDefaults, promptDraft, promptTemplates } from './chat-setup.js';
 import { listAccounts, saveAccount, removeAccount, ACCOUNT_STATUSES } from './accounts.js';
-import { builtinTemplates, promptFields, searchTemplates, renderTemplate, missingRequired, importTemplates, validateTemplate } from './prompt-templates.js';
-import { listUserTemplates, readUserTemplate, upsertUserTemplate, archiveUserTemplate, deleteUserTemplate,
-  saveAsTemplate, readDraft, listDrafts, saveDraft } from './prompt-store.js';
+import { builtinTemplates, promptFields, searchTemplates, renderTemplate, missingRequired } from './prompt-templates.js';
+import { listUserTemplates, searchUserTemplates, readUserTemplate, upsertUserTemplate, upsertUserTemplateWithDraftSync, archiveUserTemplate,
+  deleteUserTemplate, saveAsTemplate, importUserTemplates, exportUserTemplates, readDraft, listDrafts,
+  saveDraft } from './prompt-store.js';
 import { materialsList, materialsDetail, searchMaterials, readMaterialExcerpt, removeMaterial } from './materials-view.js';
 import { importPastedMaterial } from './materials-import.js';
 import { deriveRequest, importRequestMaterial } from './request-import.js';
@@ -111,15 +112,21 @@ import {
   indexKnowledgeEntry,
   knowledgeEntryIdentity,
   knowledgeIndexStatus,
+  knowledgeOperationReceipt,
+  knowledgeSchemaAudit,
   getKnowledgePackageBatch,
   listKnowledgePackageBatches,
+  listKnowledgePackageBatchesPage,
   listKnowledgeEntries,
   migrateKnowledgeProject,
   readKnowledgeIndexRef,
   readKnowledgeSource,
   searchKnowledgeIndex,
 } from './knowledge-index.js';
-import { importKnowledgePackage, knowledgePackageImports, previewKnowledgePackage, rollbackKnowledgePackageBatch } from './knowledge-packages.js';
+import {
+  importKnowledgePackage, knowledgePackageImports, previewKnowledgePackage,
+  previewKnowledgePackageRollback, resolveKnowledgePackageBatch, rollbackKnowledgePackageBatch,
+} from './knowledge-packages.js';
 import { readWebReference, runReferenceSearch, decodeWebRef } from './reference-router.js';
 import { legacyKnowledgeStatus, listLegacyKnowledge, mergeKnowledgeSearch, readLegacyKnowledgeRef, searchLegacyKnowledge } from './legacy-knowledge.js';
 import {
@@ -1508,14 +1515,22 @@ export async function dispatch(ctx, st, endpoint, payload) {
     if (!session && !publicKnowledgeDelete && !['knowledge.list', 'knowledge.search', 'knowledge.read', 'knowledge.status', 'knowledge.legacy-list',
       'knowledge.import-text', 'knowledge.import-base64',
       'knowledge.package-preview', 'knowledge.package-import', 'knowledge.package-history',
-      'knowledge.package-batches', 'knowledge.package-rollback',
+      'knowledge.package-batches', 'knowledge.package-rollback-preview', 'knowledge.package-rollback',
+      'knowledge.package-batch-resolve', 'knowledge.operation-status',
       'knowledge.pending'].includes(endpoint))
       throw new Error('请选择当前可用的 Saker 会话');
     const scene = session ? readSceneContext(st, sessionId, presetOfSession(session)) : null;
     if (!knowledgeEndpoint && scene?.sceneId !== 'competition') throw new Error('competition scene context required');
     const scope = session ? knowledgeScope(st, sessionId, ctx, { migrate: true }) : { rootSession: '', projectKey: '__public__' };
-    const scopedVisibility = p.scope === 'project' || p.visibility === 'project' ? 'project'
-      : p.scope === 'public' || p.visibility === 'global' ? 'global' : '';
+    const requestsProject = p.scope === 'project' || p.visibility === 'project' || p.packageScope === 'project';
+    const requestsPublic = p.scope === 'public' || p.visibility === 'global' || p.packageScope === 'public';
+    if (requestsProject && requestsPublic) {
+      throw Object.assign(new Error('资料范围与可见性互相矛盾，请重新选择范围'), { code: 'scope_conflict' });
+    }
+    const scopedVisibility = requestsProject ? 'project' : requestsPublic ? 'global' : '';
+    if (scopedVisibility === 'project' && !session) {
+      throw Object.assign(new Error('项目资料必须由当前有效会话解析'), { code: 'scope_session_required' });
+    }
     if (endpoint === 'competition.status') {
       const currentChallenge = readCurrentCompetitionChallenge(st, sessionId)
       return { ok: true, scene, summary: competitionSummary(st, sessionId),
@@ -1602,8 +1617,8 @@ export async function dispatch(ctx, st, endpoint, payload) {
     if (endpoint === 'knowledge.import-text') {
       const visibility = !session || p.visibility === 'global' || p.scope === 'public' ? 'global' : 'project'
       return { ok: true, source: await importKnowledgeText(st, sessionId, { ...p,
-        visibility, sourceKind: p.sourceKind || 'manual',
-        sourceLabel: p.sourceLabel || (visibility === 'global' ? 'Saker 知识库' : '项目资料'),
+        visibility,
+        defaultSourceLabel: p.sourceLabel || (visibility === 'global' ? 'Saker 知识库' : '项目资料'),
         projectKey: visibility === 'global' ? '__public__' : knowledgeProjectKey(st, sessionId, ctx) }) };
     }
     if (endpoint === 'knowledge.import-base64') {
@@ -1612,8 +1627,8 @@ export async function dispatch(ctx, st, endpoint, payload) {
       const visibility = !session || p.visibility === 'global' || p.scope === 'public' ? 'global' : 'project'
       return { ok: true, source: await importKnowledgeBuffer(st, sessionId, { ...p,
         buffer, path: String(p.name || ''), title: p.title || p.name || '未命名文档', visibility,
-        sourceKind: p.sourceKind || 'local',
-        sourceLabel: p.sourceLabel || p.name || '本机文件',
+        defaultSourceKind: p.sourceKind || 'local',
+        defaultSourceLabel: p.sourceLabel || p.name || '本机文件',
         projectKey: visibility === 'global' ? '__public__' : knowledgeProjectKey(st, sessionId, ctx) }) };
     }
     if (endpoint === 'knowledge.list') {
@@ -1678,34 +1693,72 @@ export async function dispatch(ctx, st, endpoint, payload) {
     if (endpoint === 'knowledge.package-import') {
       const buffer = p.base64 ? Buffer.from(String(p.base64), 'base64')
         : p.path ? fs.readFileSync(path.resolve(String(p.path))) : Buffer.alloc(0);
-      const confirmingPreview = p.expectedPackageDigest !== undefined || p.expectedIndexRevision !== undefined
-        || p.confirmPreview === true;
-      if (confirmingPreview && !p.expectedTargetKey)
-        throw Object.assign(new Error('资料包预览缺少目标范围，请重新预览'), { code: 'package_target_required' });
       return { ok: true, ...importKnowledgePackage(buffer, {
         scope: p.packageScope === 'project' ? 'project' : 'public',
         projectKey: scope.projectKey,
-        confirmPreview: confirmingPreview,
+        requireConfirmation: true,
         expectedTargetKey: p.expectedTargetKey,
         expectedPackageDigest: p.expectedPackageDigest,
         expectedIndexRevision: p.expectedIndexRevision,
         acknowledgeRejected: p.acknowledgeRejected === true,
+        confirmRestoreDeleted: p.confirmRestoreDeleted === true,
       }) };
     }
-    if (endpoint === 'knowledge.package-history') return { ok: true, rows: knowledgePackageImports({ limit: 5 }) };
-    if (endpoint === 'knowledge.package-batches') {
-      const visibility = p.visibility === 'project' || p.scope === 'project' ? 'project' : 'global';
+    if (endpoint === 'knowledge.package-history') {
+      const visibility = scopedVisibility === 'project' ? 'project' : 'global';
       if (visibility === 'project' && !session) throw new Error('请选择当前可用的 Saker 会话');
-      return { ok: true, rows: listKnowledgePackageBatches(scope.projectKey, { visibility, limit: 20 }) };
+      const rows = knowledgePackageImports({
+        limit: 5,
+        visibility,
+        ...(visibility === 'project' ? { projectKey: scope.projectKey } : {}),
+      });
+      return { ok: true, rows: visibility === 'global' ? rows.map(row => ({
+        packageDigest: row.packageDigest, publisher: row.publisher, packageVersion: row.packageVersion,
+        generatedAt: row.generatedAt, status: row.status, counts: row.counts,
+        importedAt: row.importedAt, lastSuccessAt: row.lastSuccessAt, lastAttemptAt: row.lastAttemptAt,
+      })) : rows };
     }
-    if (endpoint === 'knowledge.package-rollback') {
+    if (endpoint === 'knowledge.package-batches') {
+      const visibility = scopedVisibility === 'project' ? 'project' : 'global';
+      if (visibility === 'project' && !session) throw new Error('请选择当前可用的 Saker 会话');
+      return { ok: true, ...listKnowledgePackageBatchesPage(scope.projectKey, {
+        visibility, limit: 20, cursor: p.cursor, state: p.state,
+      }) };
+    }
+    if (endpoint === 'knowledge.package-rollback-preview' || endpoint === 'knowledge.package-rollback'
+      || endpoint === 'knowledge.package-batch-resolve') {
       const batch = getKnowledgePackageBatch(String(p.batchId || ''));
       if (!batch) throw Object.assign(new Error('资料包批次不存在'), { code: 'batch_not_found' });
       const expectedProjectKey = batch.visibility === 'global' ? '__public__' : scope.projectKey;
       if (batch.projectKey !== expectedProjectKey) throw new Error('资料包批次不属于当前范围');
       if (batch.visibility === 'project' && !session) throw new Error('请选择当前可用的 Saker 会话');
       if (scopedVisibility && batch.visibility !== scopedVisibility) throw new Error('资料包批次不属于当前范围');
-      return { ok: true, ...rollbackKnowledgePackageBatch(batch.batchId) };
+      if (endpoint === 'knowledge.package-rollback-preview') {
+        return { ok: true, ...previewKnowledgePackageRollback(batch.batchId) };
+      }
+      if (endpoint === 'knowledge.package-batch-resolve') {
+        return { ok: true, ...resolveKnowledgePackageBatch(batch.batchId, {
+          action: p.action, operationId: p.operationId,
+        }) };
+      }
+      return { ok: true, ...rollbackKnowledgePackageBatch(batch.batchId, {
+        previewId: p.previewId,
+        operationId: p.operationId,
+        allowPartial: p.allowPartial === true,
+        requirePreview: true,
+      }) };
+    }
+    if (endpoint === 'knowledge.operation-status') {
+      const batch = getKnowledgePackageBatch(String(p.batchId || ''), {});
+      if (!batch) throw Object.assign(new Error('资料包批次不存在'), { code: 'batch_not_found' });
+      const expectedProjectKey = batch.visibility === 'global' ? '__public__' : scope.projectKey;
+      if (batch.projectKey !== expectedProjectKey) throw new Error('资料包批次不属于当前范围');
+      if (batch.visibility === 'project' && !session) throw new Error('请选择当前可用的 Saker 会话');
+      return { ok: true, receipt: knowledgeOperationReceipt(batch.projectKey, batch.visibility,
+        String(p.operationId || '')) };
+    }
+    if (endpoint === 'knowledge.schema-audit') {
+      return { ok: true, audit: knowledgeSchemaAudit() };
     }
     if (endpoint === 'knowledge.pending') {
       if (!session) return { ok: true, rows: [] };
@@ -1938,26 +1991,62 @@ export async function dispatch(ctx, st, endpoint, payload) {
     const sessionId = String(p.sessionId || '');
     if (endpoint !== 'prompt.render' && !sessionId) throw new Error('sessionId required');
     const promptSession = sessionId ? (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId) : null
-    if (sessionId && (!promptSession || !isSakerPreset(presetOfSession(promptSession)))) throw new Error('请选择当前可用的 Saker 会话')
-    const sceneId = sessionId ? readSceneContext(st, sessionId, presetOfSession(promptSession))?.sceneId || '' : String(p.scene || '')
     const action = p.action || 'list';
+    const validPromptSession = !sessionId || !!(promptSession && isSakerPreset(presetOfSession(promptSession)));
+    if (!validPromptSession) {
+      // A brand-new Desktop session may not have a persisted Saker session yet.
+      // Built-in templates and read-only draft lists stay usable in the composer;
+      // mutations that need a real session are still rejected.
+      if (endpoint === 'prompt.draft' && ['list', 'read'].includes(action)) {
+        const reason = '当前会话尚未持久化，草稿仅本次窗口保留';
+        return action === 'list'
+          ? { ok: true, drafts: [], persistent: false, reason }
+          : { ok: true, draft: null, template: null, templateState: 'unavailable', persistent: false, reason };
+      }
+      if (!(endpoint === 'prompt.library' && ['list', 'search'].includes(action))
+        && endpoint !== 'prompt.render') {
+        throw new Error('请选择当前可用的 Saker 会话');
+      }
+    }
+    const sceneId = validPromptSession && sessionId
+      ? readSceneContext(st, sessionId, presetOfSession(promptSession))?.sceneId || ''
+      : String(p.scene || '');
     if (endpoint === 'prompt.library') {
-      const user = listUserTemplates(st, { offset: p.offset, limit: p.limit });
-      const userForScene = {
-        ...user,
-        templates: user.templates.filter(t => !t.scene?.length || t.scene.includes('all') || t.scene.includes(sceneId)),
+      if (action === 'list') {
+        const user = listUserTemplates(st, {
+          offset: p.offset, limit: p.limit, cursor: p.cursor, scene: sceneId,
+          query: p.query, scope: p.scope, favoriteIds: p.favoriteIds,
+        });
+        return { ok: true, scene: sceneId, builtin: builtinTemplates({ scene: sceneId }), fields: promptFields(), user };
       }
-      if (action === 'list') return { ok: true, scene: sceneId, builtin: builtinTemplates({ scene: sceneId }), fields: promptFields(), user: userForScene };
       if (action === 'search') {
-        const all = [...builtinTemplates({ scene: sceneId }), ...userForScene.templates];
-        return { ok: true, query: String(p.query ?? ''), results: searchTemplates(p.query, all) };
+        const user = searchUserTemplates(st, {
+          scene: sceneId, query: p.query, scope: p.scope, favoriteIds: p.favoriteIds,
+        });
+        let builtins = builtinTemplates({ scene: sceneId });
+        if (String(p.scope || '') === 'common') {
+          const favorites = new Set(Array.isArray(p.favoriteIds) ? p.favoriteIds : []);
+          builtins = builtins.filter(template => template.common === true || favorites.has(template.id));
+        }
+        const results = [...searchTemplates(p.query ?? '', builtins), ...user.templates];
+        return { ok: true, query: String(p.query ?? ''), scene: sceneId,
+          results, total: results.length, user: { total: user.total, libraryTotal: user.libraryTotal } };
       }
-      if (action === 'upsert') return { ok: true, template: upsertUserTemplate(st, p.template) };
+      if (action === 'get') {
+        const template = readUserTemplate(st, String(p.id ?? ''));
+        return { ok: true, template: template || null, state: template ? (template.archived ? 'archived' : 'active') : 'missing' };
+      }
+      if (action === 'upsert') {
+        const saved = upsertUserTemplateWithDraftSync(st, { ...p.template, draftSync: p.draftSync });
+        return { ok: true, template: saved.template, draftSync: saved.draftSync };
+      }
       if (action === 'archive') return { ok: true, ...archiveUserTemplate(st, p.id, p.expectedRevision) };
       if (action === 'delete') return { ok: true, ...deleteUserTemplate(st, p.id, p.expectedRevision) };
-      if (action === 'save-as') return { ok: true, template: saveAsTemplate(st, validateTemplate(p.template), p.newId) };
-      if (action === 'import') return { ok: true, ...importTemplates(p.document, new Set(user.templates.map(t => t.id))) };
-      if (action === 'export') return { ok: true, document: { schemaVersion: 1, templates: user.templates.filter(t => !t.builtin) } };
+      if (action === 'save-as') return { ok: true, template: saveAsTemplate(st, p.template, p.newId) };
+      if (action === 'import') return { ok: true, ...importUserTemplates(st, p.document, {
+        operationId: p.operationId, scene: sceneId,
+      }) };
+      if (action === 'export') return { ok: true, ...exportUserTemplates(st) };
       throw new Error('未知 prompt.library 动作：' + action);
     }
     if (endpoint === 'prompt.render') {
@@ -1967,9 +2056,30 @@ export async function dispatch(ctx, st, endpoint, payload) {
       return { ok: true, ...renderTemplate(template, values), missing: missingRequired(template, values) };
     }
     // prompt.draft
-    if (action === 'read') return { ok: true, draft: readDraft(st, sessionId, String(p.templateId ?? '')) };
-    if (action === 'list') return { ok: true, drafts: listDrafts(st, sessionId) };
-    if (action === 'save') return { ok: true, draft: saveDraft(st, sessionId, { ...p, templateId: p.templateId }) };
+    if (action === 'read') {
+      const templateId = String(p.templateId ?? '');
+      const draft = readDraft(st, sessionId, templateId);
+      let templateState = 'missing';
+      let template = null;
+      if (templateId === '__new_prompt__' || /^(?:__new_prompt__:|prompt-new:|draft:)/.test(templateId)) {
+        templateState = 'draft_only';
+      } else if (templateId) {
+        const builtin = builtinTemplates().find(item => item.id === templateId);
+        if (builtin) {
+          templateState = 'active';
+          template = { ...builtin, scene: [...(builtin.scene || [])] };
+        } else {
+          const stored = readUserTemplate(st, templateId);
+          if (stored) {
+            templateState = stored.archived ? 'archived' : 'active';
+            if (!stored.archived) template = stored;
+          }
+        }
+      }
+      return { ok: true, draft, template, templateState, persistent: true };
+    }
+    if (action === 'list') return { ok: true, drafts: listDrafts(st, sessionId), persistent: true };
+    if (action === 'save') return { ok: true, draft: saveDraft(st, sessionId, { ...p, templateId: p.templateId }), persistent: true };
     throw new Error('未知 prompt.draft 动作：' + action);
   }
   if (endpoint === 'materials.list') {

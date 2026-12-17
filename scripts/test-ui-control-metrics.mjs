@@ -28,7 +28,7 @@ function rulesOf(rel) {
   return rulesCache.get(rel);
 }
 const hasRule = (rel, fragment, declaration) => rulesOf(rel).some((r) => r.selector.includes(fragment) && r.body.includes(declaration));
-const hasFixedHeight = (rel, fragment) => rulesOf(rel).some((r) => r.selector.includes(fragment) && /height\s*:\s*\d+px/.test(r.body));
+const hasFixedHeight = (rel, fragment) => rulesOf(rel).some((r) => r.selector.includes(fragment) && /(?:^|;|\s)height\s*:\s*\d+px/.test(r.body));
 const hasSource = (rel, snippet) => fs.readFileSync(path.join(root, rel), 'utf8').includes(snippet);
 
 const REDTEAM = 'plugins/dsh-redteam-results/lib/client.js';

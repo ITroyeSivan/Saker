@@ -186,6 +186,7 @@ function createExecutionRing(max = 200) {
   };
 }
 function asToolsViewHandle(view) {
+  if (view instanceof Map) return { visible: view };
   if (typeof view !== "object" || view === null) return void 0;
   const visible = view.visible;
   if (!(visible instanceof Map)) return void 0;
@@ -194,7 +195,8 @@ function asToolsViewHandle(view) {
 function createStatusHandler(section, viewOf, tracker, executions, proxy) {
   return async () => {
     const current = section();
-    const view = asToolsViewHandle(viewOf());
+    let view;
+    try { view = asToolsViewHandle(viewOf()); } catch { view = void 0; }
     const servers = [];
     let connected = 0;
     let totalTools = 0;
@@ -1464,7 +1466,13 @@ async function apply(ctx, config) {
     };
     const status = createStatusHandler(
       () => current(),
-      () => ctx.get("tools")?.view(void 0),
+      () => {
+        const toolsSvc = ctx.get("tools");
+        if (toolsSvc === void 0 || toolsSvc === null) return void 0;
+        if (typeof toolsSvc.visible === "function") return { visible: toolsSvc.visible(void 0) };
+        if (typeof toolsSvc.view === "function") return toolsSvc.view(void 0);
+        return void 0;
+      },
       tracker,
       executions,
       { view: proxyView, exposureOf: (server) => decide(server) === "proxy" ? "proxy" : "direct" }
@@ -1481,14 +1489,14 @@ async function apply(ctx, config) {
       const toolsSvc = ctx.get("tools");
       let view;
       try {
-        view = toolsSvc?.view?.(void 0);
+        view = typeof toolsSvc?.visible === "function" ? { visible: toolsSvc.visible(void 0) } : (typeof toolsSvc?.view === "function" ? toolsSvc.view(void 0) : void 0);
       } catch {
         view = "threw";
       }
       const names = view !== "threw" && typeof view === "object" && view !== null && view.visible instanceof Map ? [...view.visible.keys()] : null;
       return {
         hasToolsService: Boolean(toolsSvc),
-        hasViewMethod: typeof toolsSvc?.view === "function",
+        hasViewMethod: typeof toolsSvc?.view === "function" || typeof toolsSvc?.visible === "function",
         viewKind: view === void 0 ? "undefined" : view === "threw" ? "threw" : typeof view,
         globalViewSize: names === null ? null : names.length,
         mcpPrefixed: names === null ? null : names.filter((name2) => name2.startsWith("mcp__")).slice(0, 12),

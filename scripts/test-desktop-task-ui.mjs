@@ -12,7 +12,8 @@ import { resolveTaskIdentity, identityDenial } from '../plugins/dsh-redteam-resu
 import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js';
 import { siteWorkerView } from '../plugins/dsh-redteam-results/lib/site-workers.js';
 import { createResearch } from '../plugins/dsh-redteam-results/lib/research.js';
-import { readDraft, listDrafts } from '../plugins/dsh-redteam-results/lib/prompt-store.js';
+import { readDraft, listDrafts, upsertUserTemplate, readUserTemplate, archiveUserTemplate, deleteUserTemplate, saveDraft } from '../plugins/dsh-redteam-results/lib/prompt-store.js';
+import { writeSceneContext } from '../plugins/dsh-redteam-results/lib/scene-context.js';
 import { captureTaskCost, taskCostOverview } from '../plugins/dsh-redteam-results/lib/task-cost.js';
 import { competitionPromptState } from '../plugins/dsh-redteam-results/lib/competition-store.js';
 import { importPastedMaterial } from '../plugins/dsh-redteam-results/lib/materials-import.js';
@@ -41,7 +42,7 @@ const componentSource = source.slice(source.indexOf('function exampleTemplates('
 function harness(name, sessionId, props = {}, extras = {}) {
   const state = [], calls = [], effects = [], timers = []; let cursor = 0;
   const sandbox = { useState: value => { const index = cursor++; if (!(index in state)) state[index] = value; return [state[index], next => { state[index] = typeof next === 'function' ? next(state[index]) : next; }]; },
-    useEffect: effect => effects.push(effect), setInterval: fn => { timers.push(fn); return timers.length; }, clearInterval: () => {}, setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout: () => {}, useRef: initial => { const index=cursor++; if (!(index in state))state[index]={current:initial};return state[index]; }, Btn: 'button', Detail: 'finding-detail', MODE_META: {pentest:{}}, React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) },
+    useEffect: effect => effects.push(effect), setInterval: fn => { timers.push(fn); return timers.length; }, clearInterval: () => {}, setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout: () => {}, useRef: initial => { const index=cursor++; if (!(index in state))state[index]={current:initial};return state[index]; }, Btn: 'button', Detail: 'finding-detail', MODE_META: {pentest:{}}, React: { Fragment: 'fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }) },
     scopeContextFor: async () => ({}),
     api: async (endpoint, payload) => { calls.push([endpoint, payload]); try { return await results.dispatch(ctx, store, endpoint, payload); } catch (error) { return { ok: false, error: error.message }; } } };
   Object.assign(sandbox, extras);
@@ -70,6 +71,32 @@ function harness(name, sessionId, props = {}, extras = {}) {
     const buttonText = node => (node.children || []).map(child => typeof child === 'string' ? child : (child && typeof child === 'object' ? buttonText(child) : '')).join('');
     return nodes(render()).find(node => node.type === 'button' && canonical(buttonText(node)).includes(wanted));
   } };
+}
+function promptItem(ui, title) {
+  return ui.find(node => node.type === 'button' && (node.children || []).some(child =>
+    child && child.props && child.props.className === 'dsh-prompt-item-title'
+    && (child.children || []).includes(title)));
+}
+function promptTitles(ui) {
+  const out = [];
+  const walk = node => {
+    if (Array.isArray(node)) { for (const child of node) walk(child); return; }
+    if (!node || typeof node !== 'object') return;
+    if (node.props && node.props.className === 'dsh-prompt-item-title') out.push((node.children || []).join(''));
+    for (const child of node.children || []) walk(child);
+  };
+  walk(ui.render());
+  return out;
+}
+function isolatedPromptApi(localStore, intercept) {
+  return async (endpoint, payload) => {
+    if (intercept) {
+      const handled = await intercept(endpoint, payload);
+      if (handled !== undefined) return handled;
+    }
+    try { return await results.dispatch(ctx, localStore, endpoint, payload); }
+    catch (error) { return { ok: false, error: error.message, code: error.code, details: error.details }; }
+  };
 }
 let failed = 0;
 const retiredSettingsTests = new Map([
@@ -143,15 +170,21 @@ try {
   await test('composer uses one compact status bar and moves full usage into task details', async () => {
     const id='compact-bar';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
     const ui=harness('ChatSetup',id,{blank:true});await ui.mount();
-    const blankBar=ui.find(n=>n.props&&String(n.props.className||'').includes('dsh-chat-compact-bar'));
-    assert(blankBar,'one compact bar must be present');
-    function labels(node) {
-      return node.children.filter(child => child?.type === 'button')
-        .map(child => child.children.map(part => typeof part === 'string' ? part : part?.children?.join('') || '').join(''));
-    }
-    assert.deepEqual(labels(blankBar), ['提示词模板']);
-    const workMode = ui.find(n => n.type === 'button' && n.props && n.props['aria-haspopup'] === 'listbox' && n.props['aria-label'] === '本次参考方法');
-    assert(workMode, 'work mode must use the compact Saker dropdown');
+    assert(!ui.find(n=>n.props&&String(n.props.className||'').includes('dsh-chat-compact-bar')),
+      'blank hero must not mount an empty dock row above the composer');
+    assert(!ui.find(n => n.props && n.props['aria-label'] === '本次参考方法'),
+      'Saker composer must not keep a second mode selector');
+    const hero=harness('ChatHeroPromptEntry',id,{blank:true,session:{id,blank:true,agentPreset:'pentest'},
+      useProjection:()=> 'pentest',inputActions:{captureInsertion:()=>({start:0,end:0,revision:1})}});
+    await hero.mount();
+    const promptButton=hero.button('提示词模板');
+    assert(promptButton,'hero options must expose the prompt-template entry on the two-control row');
+    await promptButton.props.onClick();
+    const heroEditor=hero.find(n=>typeof n.type==='function'&&n.type.name==='ChatPromptEditor');
+    assert(heroEditor&&heroEditor.props.open===true,'hero prompt entry opens the shared prompt editor');
+    assert(source.includes("conversation.hero.options"),'prompt-template entry is registered in the hero options slot');
+    assert(source.includes('@media(max-width:560px){.dsh-hero-prompt-label{display:none}}'),
+      'narrow hero keeps the icon-only prompt button on the same row');
     assert(!ui.find(n=>String(n.props.className||'').includes('dsh-chat-status-chip')));
     assert(!ui.button('更多'), 'removed Saker session-settings menu must not return');
     assert(!ui.find(n=>typeof n.type==='function'&&n.type.name==='UsageRow'),'idle bar must not mount UsageRow');
@@ -201,13 +234,14 @@ try {
   });
   await test('blank Saker session has no starter cards or guide banner', async () => {
     const id='starter-cards';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
-    const ui=harness('ChatSetup',id,{blank:true});
+    const ui=harness('ChatHeroPromptEntry',id,{blank:true,session:{id,blank:true,agentPreset:'pentest'},
+      useProjection:()=> 'pentest',inputActions:{captureInsertion:()=>({start:0,end:0,revision:1})}});
     await ui.mount();
     assert(!ui.button('测一个网站'),'web starter card must be removed');
     assert(!ui.button('审查一段代码'),'code starter card must be removed');
     assert(!ui.button('解一道比赛题'),'ctf starter card must be removed');
     assert(!ui.find(node=>node.props&&node.props['aria-label']==='Saker 新手指引'),'guide banner must be removed');
-    assert(ui.button('指令模板'),'the compact action bar remains available');
+    assert(ui.button('提示词模板'),'the prompt-template action remains available');
   });
   await test('test-flow panel opens from the composer and carries the session id', async () => {
     const id = 'workflow-panel';
@@ -233,9 +267,10 @@ try {
     assert(methodUi.button('测网站与接口'), 'legacy workflow rows must expose real title and step count');
   });
   await test('scene menu hides unnamed internal presets instead of rendering an empty item', () => {
-    assert(modeSource.includes('item && item.id === "standard"'),'new session menu must only keep the standard preset as 通用对话');
+    assert(modeSource.includes('PRESET_META.standard'),'the standard host preset must map to 通用对话');
     assert(modeSource.includes('PRESET_META'),'standard preset must display the reviewed product name');
     assert(modeSource.includes('通用对话'),'the second mode must be labeled 通用对话');
+    assert(modeSource.includes('智能判断') && modeSource.includes('Web 安全测试'), 'the same menu must expose the two Saker primary modes');
     assert(!modeSource.includes('extras.length ?'),'legacy preset drawer must be removed from the new entry');
   });
   await test('chat prompt and settings panels overlay without reflowing the composer and stay mutually exclusive', async () => {
@@ -1265,7 +1300,7 @@ try {
     admit=false;await ui.button('插入输入框').props.onClick();assert.equal(inserted,clipboard);
     assert(JSON.stringify(ui.render()).includes('正在变化'),'a rejected insert keeps the edit and shows the reason');
     // 另存为我的模板。
-    ui.find(n=>n.props['aria-label']==='另存为名称').props.onChange({target:{value:'My fixture prompt'}});
+    ui.find(n=>n.props['aria-label']==='新副本名称').props.onChange({target:{value:'My fixture prompt'}});
     await ui.button('另存').props.onClick();
     const list=await results.dispatch(ctx,store,'prompt.library',{sessionId:'hero',action:'list'});
     assert(list.user.templates.some(row=>row.title==='My fixture prompt'));
@@ -1279,7 +1314,7 @@ try {
     const full=()=>ui.find(n=>n.props['aria-label']==='指令正文');
     assert(full()&&!full().props.readOnly,'new text is immediately editable');
     full().props.onChange({target:{value:'检查订单导出接口，沿用已有账号。'}});
-    ui.find(n=>n.props['aria-label']==='另存为名称').props.onChange({target:{value:'订单导出检查'}});
+    ui.find(n=>n.props['aria-label']==='新副本名称').props.onChange({target:{value:'订单导出检查'}});
     await ui.button('另存').props.onClick();
     let list=await results.dispatch(ctx,store,'prompt.library',{sessionId:id,action:'list'});
     const created=list.user.templates.find(t=>t.title==='订单导出检查');assert(created);
@@ -1751,10 +1786,11 @@ try {
     await ui.mount();await new Promise(setImmediate);
     assert(!ui.find(n=>n.type==='button'&&String(n.children.join('')).indexOf('加载更多')===0),'精选常用不显示与当前列表无关的用户分页');
     ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+    await ui.mount();await new Promise(setImmediate);
     const countItems=()=>((JSON.stringify(ui.render()).match(/dsh-prompt-item-title/g)||[]).length);
     const first=countItems();
     assert(first>0,'第一页渲染了模板');
-    const firstCall=ui.calls.find(c=>c[0]==='prompt.library'&&c[1].action==='list');
+    const firstCall=ui.calls.find(c=>c[0]==='prompt.library'&&c[1].action==='list'&&c[1].scope==='mine');
     assert(firstCall,'读了模板库');
     // 我的页按用户模板分页，与内置目录大小无关。
     const moreBtn=ui.find(n=>n.type==='button'&&String(n.children.join('')).indexOf('加载更多')===0);
@@ -1763,7 +1799,7 @@ try {
     await moreBtn.props.onClick();await new Promise(setImmediate);
     const after=countItems();
     assert(after>first,'加载更多后模板变多：'+first+' → '+after);
-    assert(ui.calls.some(c=>c[0]==='prompt.library'&&c[1].action==='list'&&c[1].offset===30),'第二页用 offset=30 取');
+    assert(ui.calls.some(c=>c[0]==='prompt.library'&&c[1].action==='list'&&c[1].scope==='mine'&&c[1].cursor),'第二页用服务端 cursor 继续读取');
     assert(!ui.find(n=>n.type==='button'&&String(n.children.join('')).indexOf('加载更多')===0),'全部加载后不再显示加载更多');
   });
   await test('模板库有导入/导出入口，导入逐条报告，同名模板标出更新时间', async () => {
@@ -1774,6 +1810,7 @@ try {
     const ui=harness('ChatPromptEditor',id,{open:true,mode:'pentest',onClose:function(){}});
     await ui.mount();await new Promise(setImmediate);
     ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+    await ui.mount();await new Promise(setImmediate);
     const html=JSON.stringify(ui.render());
     assert(html.includes('导入')&&html.includes('导出'),'列表有导入/导出入口');
     assert((html.match(/同名模板/g)||[]).length>=2,'同名模板允许并存');
@@ -1787,10 +1824,10 @@ try {
       {id:'imp-ok',title:'导入模板',group:'自定义',text:'请测试 {{target}}。',required:['target'],optional:[],keywords:['x']},
       {id:'bad id!',title:'',text:''}]};
     fileInput.props.onChange({target:{files:[{text:async()=>JSON.stringify(doc)}],value:''}});
-    await new Promise(setImmediate);await new Promise(setImmediate);
+    await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
     assert(ui.calls.some(c=>c[0]==='prompt.library'&&c[1].action==='import'),'导入走 prompt.library import');
     const after=JSON.stringify(ui.render());
-    assert(after.includes('导入完成：接受 1 条'),'逐条报告接受数');
+    assert(after.includes('已保存 1 条'),'成功数来自提交后回读，不显示“接受”');
     assert(after.includes('拒绝 1 条'),'逐条报告拒绝数');
   });
   await test('模板编辑 500ms 防抖保存，关闭时提交最后一版', async () => {
@@ -1911,6 +1948,1231 @@ try {
     assert(target&&target.props.value==='S01-later','恢复的应该是最后编辑的那条草稿，不是 revision 最高的那条');
     const list=listDrafts(store,id);
     assert(list.every(row=>typeof row.updatedAt==='string'&&row.updatedAt),'草稿列表要带更新时间');
+  });
+  await test('quick manual template save supersedes an older draft and reopening keeps the saved body', async () => {
+    const id='prompt-quick-save';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<5;i+=1)await new Promise(setImmediate);};
+    try{
+      upsertUserTemplate(local,{id:'quick-save-record',title:'快保存记录',group:'例会记录',text:'初始正文',required:[],optional:[],scene:['free'],keywords:['保留标签']});
+      const api=isolatedPromptApi(local);
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',id,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'快保存记录').props.onClick();ui.render();
+      let body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'第一稿'}});
+      await ui.mount();await ui.poll();await flush();
+      assert.equal(readDraft(local,id,'quick-save-record')?.text,'第一稿','先确认第一稿已经作为草稿落库');
+      body().onChange({target:{value:'第二稿'}});
+      await ui.button('保存修改').props.onClick();
+      await flush();
+      assert.equal(readUserTemplate(local,'quick-save-record').text,'第二稿','手动保存后正式记录是新正文');
+      await ui.mount();await ui.poll();await flush();
+      const reopened=harness('ChatPromptEditor',id,props,{api});
+      await reopened.mount();await flush();await reopened.mount();await flush();
+      body=()=>reopened.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(body().value,'第二稿','快保存后重开不得恢复第一稿');
+      await reopened.button('保存修改').props.onClick();
+      await flush();
+      assert.equal(readUserTemplate(local,'quick-save-record').text,'第二稿','不输入内容直接再次保存也不能退回第一稿');
+    }finally{local.close();}
+  });
+  await test('editing the body preserves each record group, title, tags, scene and untouched record', async () => {
+    const id='prompt-group-preserve';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    const other=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<5;i+=1)await new Promise(setImmediate);};
+    try{
+      upsertUserTemplate(local,{id:'group-a',title:'例会记录',group:'例会记录',text:'甲正文',required:[],optional:[],scene:['free'],keywords:['甲标签']});
+      await new Promise(resolve=>setTimeout(resolve,5));
+      upsertUserTemplate(local,{id:'group-b',title:'例会记录',group:'产品会议',text:'乙正文',required:[],optional:[],scene:['free'],keywords:['乙标签']});
+      const api=isolatedPromptApi(local);
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      const item=group=>ui.find(n=>n.type==='button'
+        &&(n.children||[]).some(c=>c&&c.props&&c.props.className==='dsh-prompt-item-title'&&(c.children||[]).includes('例会记录'))
+        &&(n.children||[]).some(c=>c&&c.props&&c.props.className==='dsh-prompt-item-hint'&&String(c.children||'').includes(group)));
+      assert(item('例会记录')&&item('产品会议'),'两个同名但不同分组的记录都在列表里');
+      item('例会记录').props.onClick();ui.render();
+      let body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'甲修改正文'}});
+      await ui.button('保存修改').props.onClick();await flush();
+      item('产品会议').props.onClick();ui.render();
+      body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'乙修改正文'}});
+      await ui.button('保存修改').props.onClick();await flush();
+      const a=readUserTemplate(local,'group-a'),b=readUserTemplate(local,'group-b');
+      assert.equal(a.text,'甲修改正文');assert.equal(b.text,'乙修改正文');
+      assert.equal(a.group,'例会记录','修改正文不得把原分组改成自定义');
+      assert.equal(b.group,'产品会议','第二个同名记录也必须保持自己的分组');
+      assert.equal(a.title,'例会记录');assert.equal(b.title,'例会记录');
+      assert.deepEqual(a.keywords,['甲标签']);assert.deepEqual(b.keywords,['乙标签']);
+      assert.deepEqual(a.scene,['free']);assert.deepEqual(b.scene,['free']);
+      const exported=await results.dispatch(ctx,local,'prompt.library',{sessionId:id,action:'export'});
+      assert.equal(exported.ok,true);
+      const imported=await results.dispatch(ctx,other,'prompt.library',{sessionId:id,action:'import',document:exported.document,operationId:'group-roundtrip'});
+      assert.equal(imported.ok,true);
+      assert.equal(imported.savedCount,2);
+      const restored=await results.dispatch(ctx,other,'prompt.library',{sessionId:id,action:'list',scope:'mine',limit:30});
+      const byId=idValue=>restored.user.templates.find(row=>row.id===idValue);
+      for(const expected of [a,b]){
+        const actual=byId(expected.id);
+        assert(actual,'导出恢复后按标识仍找到 '+expected.id);
+        for(const key of ['id','title','group','text','required','optional','scene','keywords']){
+          assert.deepEqual(actual[key],expected[key],'导出恢复逐字段一致: '+expected.id+'/'+key);
+        }
+      }
+    }finally{local.close();other.close();}
+  });
+  await test('slow save and a failed draft write both keep the manually saved body after reopening', async () => {
+    const id='prompt-slow-draft';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<6;i+=1)await new Promise(setImmediate);};
+    try{
+      upsertUserTemplate(local,{id:'slow-record',title:'慢保存记录',group:'例会记录',text:'初始',required:[],optional:[],scene:['free']});
+      const api=isolatedPromptApi(local);
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',id,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'慢保存记录').props.onClick();ui.render();
+      let body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'慢保存第一稿'}});
+      await ui.mount();await ui.poll();await flush();
+      body().onChange({target:{value:'慢保存第二稿'}});
+      await ui.mount();await ui.poll();await flush();
+      assert.equal(readDraft(local,id,'slow-record')?.text,'慢保存第二稿','慢保存草稿先确认第二稿');
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(readUserTemplate(local,'slow-record').text,'慢保存第二稿');
+      const reopened=harness('ChatPromptEditor',id,props,{api});
+      await reopened.mount();await flush();await reopened.mount();await flush();
+      body=()=>reopened.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(body().value,'慢保存第二稿','慢保存重开必须是第二稿');
+      await reopened.button('保存修改').props.onClick();await flush();
+      assert.equal(readUserTemplate(local,'slow-record').text,'慢保存第二稿','慢保存再次保存也不回退');
+    }finally{local.close();}
+    const failId='prompt-failed-draft';sessionMap.set(failId,{id:failId,header:{agentPreset:'pentest'}});
+    const failStore=openStore(':memory:');
+    try{
+      upsertUserTemplate(failStore,{id:'failed-draft-record',title:'失败草稿记录',text:'初始',required:[],optional:[],scene:['free']});
+      let failOnce=true;
+      const api=isolatedPromptApi(failStore,async(endpoint,payload)=>{
+        if(endpoint==='prompt.draft'&&payload.action==='save'&&payload.text==='草稿失败后的第二稿'&&failOnce){
+          failOnce=false;return {ok:false,error:'磁盘只读'};
+        }
+        return undefined;
+      });
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',failId,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'失败草稿记录').props.onClick();ui.render();
+      let body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'失败草稿第一稿'}});
+      await ui.mount();await ui.poll();await flush();
+      assert.equal(readDraft(failStore,failId,'failed-draft-record')?.text,'失败草稿第一稿');
+      body().onChange({target:{value:'草稿失败后的第二稿'}});
+      await ui.mount();await ui.poll();await flush();
+      assert.equal(readDraft(failStore,failId,'failed-draft-record').text,'失败草稿第一稿','失败的草稿请求不得误报已保存');
+      assert(JSON.stringify(ui.render()).includes('保存失败'),'草稿失败提示保留');
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(readUserTemplate(failStore,'failed-draft-record').text,'草稿失败后的第二稿');
+      assert.equal(readDraft(failStore,failId,'failed-draft-record').text,'草稿失败后的第二稿','正式保存成功后同事务同步草稿');
+      assert.equal(readDraft(failStore,failId,'failed-draft-record').baseTemplateRevision,2);
+      const reopened=harness('ChatPromptEditor',failId,props,{api});
+      await reopened.mount();await flush();await reopened.mount();await flush();
+      body=()=>reopened.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(body().value,'草稿失败后的第二稿','失败草稿后手动保存，重开读回手动保存正文');
+    }finally{failStore.close();}
+  });
+  await test('manual save timeouts verify the stored revision and retry without retyping', async () => {
+    const id='prompt-formal-timeout-commit';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<8;i+=1)await new Promise(setImmediate);};
+    try{
+      upsertUserTemplate(local,{id:'timeout-commit-record',title:'提交后超时记录',text:'初始',required:[],optional:[],scene:['free']});
+      let attempts=0;
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='upsert'&&payload.template.id==='timeout-commit-record'){
+          attempts+=1;
+          if(attempts===1){
+            const result=await results.dispatch(ctx,local,endpoint,payload);
+            assert.equal(result.ok,true);
+            const error=Error('timeout after commit');error.code='timeout';error.name='AbortError';
+            throw error;
+          }
+        }
+        return undefined;
+      });
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',id,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'提交后超时记录').props.onClick();ui.render();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'超时前已提交正文'}});
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(attempts,1,'超时后先读回核对，不盲目重发正式保存');
+      assert.equal(readUserTemplate(local,'timeout-commit-record').text,'超时前已提交正文');
+      assert.equal(readDraft(local,id,'timeout-commit-record').text,'超时前已提交正文');
+      assert.equal(readDraft(local,id,'timeout-commit-record').baseTemplateRevision,2);
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('修改已保存')&&!html.includes('保存结果待确认'),'读回确认已提交后显示实际保存成功');
+    }finally{local.close();}
+    const retryId='prompt-formal-timeout-unsaved';sessionMap.set(retryId,{id:retryId,header:{agentPreset:'pentest'}});
+    const retryStore=openStore(':memory:');
+    try{
+      upsertUserTemplate(retryStore,{id:'timeout-unsaved-record',title:'未提交超时记录',text:'初始',required:[],optional:[],scene:['free']});
+      let attempts=0;
+      const api=isolatedPromptApi(retryStore,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='upsert'&&payload.template.id==='timeout-unsaved-record'){
+          attempts+=1;
+          if(attempts===1){
+            const error=Error('timeout before commit');error.code='timeout';error.name='AbortError';
+            throw error;
+          }
+        }
+        return undefined;
+      });
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',retryId,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'未提交超时记录').props.onClick();ui.render();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'超时前未提交但仍保留的正文'}});
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(attempts,1);
+      assert.equal(readUserTemplate(retryStore,'timeout-unsaved-record').text,'初始','未提交时不得假报正式保存成功');
+      assert.equal(body().value,'超时前未提交但仍保留的正文');
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('已核对：本次修改尚未保存'),'核对未提交后给出可重试失败提示');
+      assert(!html.includes('正在保存修改'),'失败后不得同时残留“正在保存修改…”提示');
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(attempts,2,'用户不重输正文即可直接再次保存');
+      assert.equal(readUserTemplate(retryStore,'timeout-unsaved-record').text,'超时前未提交但仍保留的正文');
+      assert.equal(readDraft(retryStore,retryId,'timeout-unsaved-record').text,'超时前未提交但仍保留的正文');
+      html=JSON.stringify(ui.render());
+      assert(!html.includes('正在保存修改')&&!html.includes('已核对：本次修改尚未保存'),'重试成功后不得保留旧失败提示');
+    }finally{retryStore.close();}
+  });
+  await test('late auto-save replies and typing during manual save preserve the newer content', async () => {
+    const id='prompt-late-draft';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<8;i+=1)await new Promise(setImmediate);};
+    try{
+      upsertUserTemplate(local,{id:'late-draft-record',title:'迟到草稿记录',text:'初始',required:[],optional:[],scene:['free']});
+      let release;const gate=new Promise(resolve=>{release=resolve;});
+      let startedResolve;const started=new Promise(resolve=>{startedResolve=resolve;});
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+        if(endpoint==='prompt.draft'&&payload.action==='save'&&payload.text==='迟到的旧自动保存'){
+          startedResolve();await gate;
+          return results.dispatch(ctx,local,endpoint,payload);
+        }
+        return undefined;
+      });
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',id,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'迟到草稿记录').props.onClick();ui.render();
+      let body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'迟到的旧自动保存'}});
+      await ui.mount();await ui.poll();await started;
+      body().onChange({target:{value:'手动保存的最终正文'}});
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(readUserTemplate(local,'late-draft-record').text,'手动保存的最终正文');
+      release();await new Promise(resolve=>setTimeout(resolve,5));await flush();
+      const synced=readDraft(local,id,'late-draft-record');
+      assert.equal(synced.text,'手动保存的最终正文','迟到的旧自动保存不得覆盖已同步的新草稿');
+      assert.equal(synced.baseTemplateRevision,2);
+      assert(!JSON.stringify(ui.render()).includes('其他窗口已修改这份草稿'),'本窗口被正式保存取代的旧回执不得误报冲突');
+      const reopened=harness('ChatPromptEditor',id,props,{api:isolatedPromptApi(local)});
+      await reopened.mount();await flush();await reopened.mount();await flush();
+      body=()=>reopened.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(body().value,'手动保存的最终正文');
+    }finally{local.close();}
+    const typingId='prompt-typing-during-save';sessionMap.set(typingId,{id:typingId,header:{agentPreset:'pentest'}});
+    const typingStore=openStore(':memory:');
+    try{
+      upsertUserTemplate(typingStore,{id:'typing-record',title:'保存期间输入记录',text:'初始',required:[],optional:[],scene:['free']});
+      let releaseSave;const gate=new Promise(resolve=>{releaseSave=resolve;});
+      let saveStartedResolve;const saveStarted=new Promise(resolve=>{saveStartedResolve=resolve;});
+      const api=isolatedPromptApi(typingStore,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='upsert'&&payload.template.id==='typing-record'){
+          saveStartedResolve();await gate;
+          return results.dispatch(ctx,typingStore,endpoint,payload);
+        }
+        return undefined;
+      });
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',typingId,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'保存期间输入记录').props.onClick();ui.render();
+      let body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'点击保存时的第一版'}});
+      const pending=ui.button('保存修改').props.onClick();
+      await saveStarted;
+      body().onChange({target:{value:'保存等待期间继续输入的第二版'}});
+      await ui.mount();await ui.poll();
+      releaseSave();await pending;await new Promise(resolve=>setTimeout(resolve,5));await flush();
+      assert.equal(readUserTemplate(typingStore,'typing-record').text,'点击保存时的第一版','保存回执只确认点击时快照');
+      assert.equal(body().value,'保存等待期间继续输入的第二版','保存期间的新输入不得丢失或被旧回执覆盖');
+      assert.equal(readDraft(typingStore,typingId,'typing-record').text,'保存等待期间继续输入的第二版','新输入继续落为草稿');
+      assert.equal(readDraft(typingStore,typingId,'typing-record').baseTemplateRevision,2);
+      let statusHtml=JSON.stringify(ui.render());
+      assert(statusHtml.includes('新改动已存为草稿，尚未更新正式记录'),
+        '正式保存期间的新输入写成草稿后，状态必须说明正式记录尚未更新');
+      assert(!statusHtml.includes('草稿已保存'),'该状态下不得同时显示笼统的“草稿已保存”');
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(readUserTemplate(typingStore,'typing-record').text,'保存等待期间继续输入的第二版');
+      statusHtml=JSON.stringify(ui.render());
+      assert(!statusHtml.includes('尚未更新正式记录'),'再次正式保存成功后清除旧状态提示');
+      assert(statusHtml.includes('未修改')&&!statusHtml.includes('草稿已保存'),
+        '正式记录保存完成后不得继续显示“草稿已保存”');
+      const reopened=harness('ChatPromptEditor',typingId,props,{api:isolatedPromptApi(typingStore)});
+      await reopened.mount();await flush();await reopened.mount();await flush();
+      body=()=>reopened.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(body().value,'保存等待期间继续输入的第二版');
+    }finally{typingStore.close();}
+  });
+  await test('versionless legacy drafts stay intact, show saved body first, and require explicit copy or restore', async () => {
+    const id='prompt-legacy-draft';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<6;i+=1)await new Promise(setImmediate);};
+    try{
+      upsertUserTemplate(local,{id:'legacy-record',title:'旧版记录',group:'历史分组',text:'旧版原文',required:[],optional:[],scene:['free'],keywords:['历史标签']});
+      upsertUserTemplate(local,{id:'legacy-record',title:'旧版记录',group:'历史分组',text:'已保存新正文',required:[],optional:[],scene:['free'],keywords:['历史标签'],expectedRevision:1});
+      saveDraft(local,id,{templateId:'legacy-record',expectedRevision:0,text:'无来源旧草稿',mode:'regular',editMode:'manual',fields:{},nameDraft:'旧草稿另存名'});
+      const api=isolatedPromptApi(local);
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',id,props,{api});
+      await ui.mount();await flush();await ui.mount();await flush();
+      let body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(body().value,'已保存新正文','无来源草稿有差异时默认显示已保存正文');
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('旧草稿原件仍保留')&&html.includes('未自动套用'),'旧草稿保留并明确说明未套用');
+      assert(ui.button('查看草稿')&&ui.button('另存副本')&&ui.button('恢复此草稿'),'提供查看、另存副本、明确恢复');
+      assert.equal(readDraft(local,id,'legacy-record').text,'无来源旧草稿','查看前服务端旧稿保持原样');
+      assert(!Number.isInteger(readDraft(local,id,'legacy-record').baseTemplateRevision),'旧库无来源版本标记不被自动改写');
+      ui.button('查看草稿').props.onClick();ui.render();
+      const preview=ui.find(n=>n.props&&n.props.className==='dsh-prompt-draft-preview');
+      assert(preview&&JSON.stringify(preview).includes('无来源旧草稿'),'查看草稿只展开预览，不替换当前正文');
+      assert.equal(body().value,'已保存新正文');
+      await ui.button('另存副本').props.onClick();await flush();await flush();
+      const listed=await results.dispatch(ctx,local,'prompt.library',{sessionId:id,action:'list',scope:'mine',limit:30});
+      const copy=listed.user.templates.find(row=>row.title==='旧版记录（草稿副本）');
+      assert(copy&&copy.text==='无来源旧草稿','旧草稿另存为独立个人模板副本');
+      assert.equal(copy.group,'自定义');
+      assert.equal(readUserTemplate(local,'legacy-record').text,'已保存新正文','另存副本不得改写原记录');
+      assert.equal(readUserTemplate(local,'legacy-record').group,'历史分组');
+      assert.equal(body().value,'已保存新正文');
+      assert(!JSON.stringify(ui.render()).includes('发现基于旧版本的草稿'),'另存副本后当前会话旧稿提示解除');
+    }finally{local.close();}
+    const restoreId='prompt-legacy-restore';sessionMap.set(restoreId,{id:restoreId,header:{agentPreset:'pentest'}});
+    const restoreStore=openStore(':memory:');
+    try{
+      upsertUserTemplate(restoreStore,{id:'legacy-restore-record',title:'旧版恢复记录',text:'已保存新正文',required:[],optional:[],scene:['free']});
+      saveDraft(restoreStore,restoreId,{templateId:'legacy-restore-record',expectedRevision:0,text:'明确恢复的旧草稿',mode:'regular',editMode:'manual',fields:{}});
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',restoreId,props,{api:isolatedPromptApi(restoreStore)});
+      await ui.mount();await flush();await ui.mount();await flush();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(body().value,'已保存新正文');
+      ui.button('恢复此草稿').props.onClick();await flush();
+      assert.equal(body().value,'明确恢复的旧草稿','明确点击恢复后才把旧草稿放回编辑区');
+      assert.equal(readUserTemplate(restoreStore,'legacy-restore-record').text,'已保存新正文','恢复草稿不得静默覆盖正式记录');
+      assert.equal(readDraft(restoreStore,restoreId,'legacy-restore-record').text,'明确恢复的旧草稿');
+      assert.equal(readDraft(restoreStore,restoreId,'legacy-restore-record').baseTemplateRevision,1);
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(readUserTemplate(restoreStore,'legacy-restore-record').text,'明确恢复的旧草稿','用户再点保存修改才覆盖正式记录');
+    }finally{restoreStore.close();}
+  });
+  await test('field saves preserve the raw template and unsafe draft sync conflicts keep both versions', async () => {
+    const id='prompt-fields-sync';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<6;i+=1)await new Promise(setImmediate);};
+    try{
+      upsertUserTemplate(local,{id:'fields-sync-record',title:'字段同步记录',group:'接口测试',text:'请检查 {{target}}。',required:['target'],optional:[],scene:['free'],keywords:['接口']});
+      const api=isolatedPromptApi(local);
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',id,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'字段同步记录').props.onClick();ui.render();
+      ui.find(n=>n.props&&n.props['aria-label']==='目标地址').props.onChange({target:{value:'https://fixture.test/private'}});
+      ui.find(n=>n.props&&n.props['aria-label']==='新副本名称').props.onChange({target:{value:'保留的另存名'}});
+      await ui.button('保存修改').props.onClick();await flush();
+      const saved=readUserTemplate(local,'fields-sync-record');
+      assert.equal(saved.text,'请检查 {{target}}。','字段记录保存不得把临时填值写回原文');
+      assert.equal(saved.group,'接口测试');
+      assert.deepEqual(saved.required,['target']);
+      assert.deepEqual(saved.keywords,['接口']);
+      const draft=readDraft(local,id,'fields-sync-record');
+      assert.equal(draft.fields.target,'https://fixture.test/private');
+      assert.equal(draft.text,'请检查 https://fixture.test/private。');
+      assert.equal(draft.nameDraft,'保留的另存名','同事务同步保留独立的另存名称和已填字段');
+      assert.equal(draft.baseTemplateRevision,2);
+      const reopened=harness('ChatPromptEditor',id,props,{api});
+      await reopened.mount();await flush();await reopened.mount();await flush();
+      assert.equal(reopened.find(n=>n.props&&n.props['aria-label']==='目标地址').props.value,'https://fixture.test/private');
+      assert.equal(reopened.find(n=>n.props&&n.props['aria-label']==='新副本名称').props.value,'保留的另存名');
+    }finally{local.close();}
+    const conflictId='prompt-draft-sync-conflict';sessionMap.set(conflictId,{id:conflictId,header:{agentPreset:'pentest'}});
+    const conflictStore=openStore(':memory:');
+    try{
+      upsertUserTemplate(conflictStore,{id:'draft-conflict-record',title:'并发草稿记录',text:'正式一',required:[],optional:[],scene:['free']});
+      const firstDraft=saveDraft(conflictStore,conflictId,{templateId:'draft-conflict-record',expectedRevision:0,baseTemplateRevision:1,text:'已有草稿',mode:'regular',editMode:'manual',fields:{}});
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',conflictId,props,{api:isolatedPromptApi(conflictStore)});
+      await ui.mount();await flush();await ui.mount();await flush();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(body().value,'已有草稿');
+      saveDraft(conflictStore,conflictId,{templateId:'draft-conflict-record',expectedRevision:firstDraft.revision,baseTemplateRevision:1,text:'另一窗口草稿',mode:'regular',editMode:'manual',fields:{}});
+      body().onChange({target:{value:'本地正式修改'}});
+      await ui.button('保存修改').props.onClick();await flush();
+      assert.equal(readUserTemplate(conflictStore,'draft-conflict-record').text,'本地正式修改','正式记录快照已保存');
+      assert.equal(readDraft(conflictStore,conflictId,'draft-conflict-record').text,'另一窗口草稿','不同步时不得覆盖另一窗口草稿');
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('正文已保存，草稿尚未同步'),'明确提示正式已保存但草稿未同步');
+      assert(ui.button('载入另一窗口版本')&&ui.button('保留此处编辑'));
+      ui.button('保留此处编辑').props.onClick();await flush();await flush();
+      const resolved=readDraft(conflictStore,conflictId,'draft-conflict-record');
+      assert.equal(resolved.text,'本地正式修改','用户明确保留本地后才写入本地草稿');
+      assert.equal(resolved.baseTemplateRevision,2);
+      assert.equal(readUserTemplate(conflictStore,'draft-conflict-record').text,'本地正式修改');
+    }finally{conflictStore.close();}
+    const serverId='prompt-draft-sync-server';sessionMap.set(serverId,{id:serverId,header:{agentPreset:'pentest'}});
+    const serverStore=openStore(':memory:');
+    try{
+      upsertUserTemplate(serverStore,{id:'server-draft-record',title:'载入对方草稿记录',text:'正式一',required:[],optional:[],scene:['free']});
+      const first=saveDraft(serverStore,serverId,{templateId:'server-draft-record',expectedRevision:0,baseTemplateRevision:1,text:'本地草稿',mode:'regular',editMode:'manual',fields:{}});
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',serverId,props,{api:isolatedPromptApi(serverStore)});
+      await ui.mount();await flush();await ui.mount();await flush();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      saveDraft(serverStore,serverId,{templateId:'server-draft-record',expectedRevision:first.revision,baseTemplateRevision:1,text:'另一窗口版本',mode:'regular',editMode:'manual',fields:{}});
+      body().onChange({target:{value:'本地正式新稿'}});
+      await ui.button('保存修改').props.onClick();await flush();
+      ui.button('载入另一窗口版本').props.onClick();await flush();
+      assert.equal(body().value,'另一窗口版本','明确载入另一窗口草稿');
+      assert.equal(readUserTemplate(serverStore,'server-draft-record').text,'本地正式新稿','载入草稿本身不得覆盖正式记录');
+    }finally{serverStore.close();}
+  });
+  await test('prompt import persists through the real interface, ignores duplicate clicks, and reports saved count', async () => {
+    const id='prompt-v2-import';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      let release;const gate=new Promise(resolve=>{release=resolve;});
+      const importCalls=[];
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='import'){
+          importCalls.push(payload);await gate;
+          return results.dispatch(ctx,local,endpoint,payload);
+        }
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      const file={text:async()=>JSON.stringify({schemaVersion:1,templates:[
+        {id:'import-ui-1',title:'导入界面核对',group:'自定义',text:'导入正文：保留换行\n仅限内部会议记录',required:[],optional:[],scene:['free'],keywords:[]},
+      ]})};
+      const input=ui.find(n=>n.props&&n.props['aria-label']==='导入模板文件');
+      assert(input,'导入文件输入存在');
+      input.props.onChange({target:{files:[file],value:''}});
+      input.props.onChange({target:{files:[file],value:''}});
+      await new Promise(setImmediate);
+      assert.equal(importCalls.length,1,'确认/提交期间重复选择只发一次导入');
+      assert(importCalls[0].operationId,'一次用户意图带稳定操作编号');
+      release();
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      const saved=local.db.prepare('SELECT count(*) AS n FROM prompt_user_templates').get().n;
+      assert.equal(saved,1,'导入提交后真实落库一条');
+      assert.equal(importCalls.length,1,'完成后不会自动二次提交');
+      const html=JSON.stringify(ui.render());
+      assert(html.includes('已保存 1 条'),'成功数来自提交后回读：'+html.slice(-400));
+      assert(!html.includes('接受 1 条'),'不得把可校验数量当作保存成功');
+      const body=ui.find(n=>n.props&&n.props['aria-label']==='指令正文');
+      assert(body&&body.props.value==='导入正文：保留换行\n仅限内部会议记录','完成后切到个人列表并定位新记录');
+    }finally{local.close();}
+  });
+  await test('lost import replies retry with the same operation id while refresh failures never forge save failures', async () => {
+    const id='prompt-v2-import-retry';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      let calls=0;const operations=[];
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='import'){
+          calls+=1;operations.push(payload.operationId);
+          if(calls===1){
+            await results.dispatch(ctx,local,endpoint,payload);
+            throw Error('network response lost');
+          }
+        }
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      const file={text:async()=>JSON.stringify({templates:[{id:'retry-ui-1',title:'待确认导入',text:'只保存一次',required:[],optional:[]}]})};
+      ui.find(n=>n.props&&n.props['aria-label']==='导入模板文件').props.onChange({target:{files:[file],value:''}});
+      await new Promise(setImmediate);await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('导入结果待确认'),'响应丢失时如实显示待确认');
+      assert.equal(calls,1);
+      await ui.button('重试核对导入').props.onClick();
+      await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(calls,2,'重试核对只重发同一次操作');
+      assert.equal(operations[0],operations[1],'同一次重试必须复用 operationId');
+      assert.equal(local.db.prepare('SELECT count(*) AS n FROM prompt_user_templates').get().n,1,'重试不产生第二份副本');
+      html=JSON.stringify(ui.render());
+      assert(html.includes('已保存 1 条'));
+      assert(!html.includes('导入结果待确认'));
+    }finally{local.close();}
+    const id2='prompt-v2-import-refresh';sessionMap.set(id2,{id:id2,header:{agentPreset:'pentest'}});
+    const local2=openStore(':memory:');
+    try{
+      let importCalls=0,failRefresh=false;
+      const api=isolatedPromptApi(local2,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='import'){
+          importCalls+=1;
+          const result=await results.dispatch(ctx,local2,endpoint,payload);
+          failRefresh=true;return result;
+        }
+        if(endpoint==='prompt.library'&&payload.action==='list'&&payload.scope==='mine'&&failRefresh){
+          return {ok:false,error:'列表刷新故障'};
+        }
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id2,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      const file={text:async()=>JSON.stringify({templates:[{id:'refresh-ui-1',title:'刷新失败仍已保存',text:'记录正文安全保留',required:[],optional:[]}]})};
+      ui.find(n=>n.props&&n.props['aria-label']==='导入模板文件').props.onChange({target:{files:[file],value:''}});
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('已保存 1 条，列表刷新失败'),'提交与刷新失败分开报告：'+html.slice(-500));
+      assert(html.includes('刷新模板列表'),'刷新失败提供只刷新入口');
+      assert(!html.includes('导入失败')&&!html.includes('导入结果待确认'),'已提交记录不能报成未保存');
+      assert.equal(importCalls,1,'刷新失败不得自动重提导入');
+      assert.equal(local2.db.prepare('SELECT count(*) AS n FROM prompt_user_templates').get().n,1);
+      failRefresh=false;
+      await ui.button('刷新模板列表').props.onClick();
+      await new Promise(setImmediate);await new Promise(setImmediate);
+      html=JSON.stringify(ui.render());
+      assert(html.includes('已保存 1 条')&&!html.includes('列表刷新失败'));
+    }finally{local2.close();}
+  });
+  await test('import under another category reports category-hidden records without calling the save failed', async () => {
+    const id='prompt-v2-import-scene';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      writeSceneContext(local,id,'free');
+      const api=isolatedPromptApi(local);
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      const file={text:async()=>JSON.stringify({templates:[
+        {id:'hidden-cat-1',title:'仅案例分类导入',text:'分类隐藏正文',required:[],optional:[],scene:['cases']},
+      ]})};
+      ui.find(n=>n.props&&n.props['aria-label']==='导入模板文件').props.onChange({target:{files:[file],value:''}});
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      const html=JSON.stringify(ui.render());
+      assert(local.db.prepare('SELECT count(*) AS n FROM prompt_user_templates').get().n===1);
+      assert(html.includes('已保存 1 条'),'分类隐藏时仍确认已保存');
+      assert(html.includes('当前分类仅匹配 0 条')&&html.includes('受当前分类影响'),'明确说明隐藏数量：'+html.slice(-600));
+      assert(!html.includes('导入失败')&&!html.includes('列表刷新失败'));
+    }finally{local.close();}
+  });
+  await test('prompt export verifies all rows, discloses body privacy, waits for confirmation, and never claims disk completion', async () => {
+    const id='prompt-v2-export';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      for(let index=0;index<31;index+=1)upsertUserTemplate(local,{id:'export-ui-'+String(index).padStart(2,'0'),title:'导出模板'+index,
+        text:'第 '+index+' 条正文 {{target}}\n仅限内部会议记录',required:['target'],optional:[],scene:['free']});
+      const downloads=[];let throwDownload=false;
+      const extras={
+        api:isolatedPromptApi(local),
+        download:(name,text,mime)=>{if(throwDownload)throw Error('下载被拒绝');downloads.push({name,text,mime});},
+        Blob:function(parts,options){this.parts=parts;this.options=options;},
+        URL:{createObjectURL:function(){return 'blob:synthetic';}},
+        document:{body:{appendChild:function(){}},createElement:function(){return {click:function(){}};}},
+        navigator:{clipboard:{writeText:async function(){}}},
+      };
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},extras);
+      await ui.mount();await new Promise(setImmediate);
+      const exportButton=()=>ui.find(n=>n.type==='button'&&(n.children||[]).includes('导出'));
+      await exportButton().props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert.equal(downloads.length,0,'确认前不得生成或触发下载');
+      assert(html.includes('共 31 条，包含你填写的名称和正文，分享前请检查内容'),'下载前披露完整条数与正文范围');
+      assert(!html.includes('仅限内部会议记录'),'确认前不在界面重复展示导出正文');
+      await ui.button('确认下载').props.onClick();await new Promise(setImmediate);
+      assert.equal(downloads.length,1,'确认后触发一次下载');
+      const exported=JSON.parse(downloads[0].text);
+      assert.equal(exported.templates.length,31,'31 条必须完整导出');
+      assert(exported.templates.every(row=>row.text.includes('仅限内部会议记录')),'导出原文不得静默脱敏');
+      html=JSON.stringify(ui.render());
+      assert(html.includes('已发起下载'),'只报告已发起下载');
+      assert(html.includes('系统无法确认文件是否已落盘'));
+      assert(!html.includes('已保存到文件'),'没有文件系统回执不得声称落盘');
+      await exportButton().props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      await ui.button('取消').props.onClick();await new Promise(setImmediate);
+      html=JSON.stringify(ui.render());
+      assert.equal(downloads.length,1,'取消确认不得触发下载');
+      assert(html.includes('已取消下载，未生成文件'));
+      throwDownload=true;
+      await exportButton().props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      await ui.button('确认下载').props.onClick();await new Promise(setImmediate);
+      html=JSON.stringify(ui.render());
+      assert(html.includes('导出失败：下载被拒绝'));
+      assert(!html.includes('已发起下载（共 31 条）'),'下载调用失败不能显示成功');
+      assert.equal(downloads.length,1,'抛错的下载没有记录成功');
+    }finally{local.close();}
+    const id2='prompt-v2-export-empty';sessionMap.set(id2,{id:id2,header:{agentPreset:'pentest'}});
+    const localEmpty=openStore(':memory:');
+    try{
+      const downloads=[];
+      const ui=harness('ChatPromptEditor',id2,{open:true,mode:'regular',scene:'free',onClose:function(){}},{
+        api:isolatedPromptApi(localEmpty),
+        download:(name,text)=>{downloads.push(text);},
+        Blob:function(){},URL:{createObjectURL:function(){return 'blob:x';}},
+        document:{body:{appendChild:function(){}},createElement:function(){return {click:function(){}};}},
+      });
+      await ui.mount();await new Promise(setImmediate);
+      await ui.find(n=>n.type==='button'&&(n.children||[]).includes('导出')).props.onClick();
+      await new Promise(setImmediate);await new Promise(setImmediate);
+      const html=JSON.stringify(ui.render());
+      assert(html.includes('没有可导出的个人记录'),'空库直接提示不可导出');
+      assert.equal(downloads.length,0,'空库不生成文件');
+      assert(!html.includes('确认下载'));
+    }finally{localEmpty.close();}
+    const id3='prompt-v2-export-unavailable';sessionMap.set(id3,{id:id3,header:{agentPreset:'pentest'}});
+    const localUnavailable=openStore(':memory:');
+    try{
+      upsertUserTemplate(localUnavailable,{id:'export-unavailable-1',title:'无下载能力',text:'正文',required:[],optional:[]});
+      const ui=harness('ChatPromptEditor',id3,{open:true,mode:'regular',scene:'free',onClose:function(){}},{
+        api:isolatedPromptApi(localUnavailable),
+      });
+      await ui.mount();await new Promise(setImmediate);
+      await ui.find(n=>n.type==='button'&&(n.children||[]).includes('导出')).props.onClick();
+      await new Promise(setImmediate);await new Promise(setImmediate);
+      const html=JSON.stringify(ui.render());
+      assert(html.includes('当前窗口不支持下载'),'缺少下载能力时明确失败：'+html.slice(-400));
+      assert(!html.includes('确认下载'));
+    }finally{localUnavailable.close();}
+  });
+  await test('record names, bodies, drafts and archive confirmation stay isolated across A/B switches', async () => {
+    const id='prompt-v2-isolation';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    let closed=0;
+    try{
+      upsertUserTemplate(local,{id:'iso-a',title:'会议 A',text:'会议 A 正文',required:[],optional:[]});
+      upsertUserTemplate(local,{id:'iso-b',title:'会议 B',text:'会议 B 正文',required:[],optional:[]});
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){closed+=1;}},{api:isolatedPromptApi(local)});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      assert(promptItem(ui,'会议 A')&&promptItem(ui,'会议 B'));
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      const name=()=>ui.find(n=>n.props&&n.props['aria-label']==='新副本名称').props;
+      promptItem(ui,'会议 A').props.onClick();ui.render();
+      assert.equal(body().value,'会议 A 正文');
+      body().onChange({target:{value:'会议 A 本地修改'}});
+      name().onChange({target:{value:'会议 A 新名'}});
+      promptItem(ui,'会议 B').props.onClick();ui.render();
+      assert.equal(name().value,'','B 不得继承 A 的另存名称');
+      assert.equal(body().value,'会议 B 正文','B 不得继承 A 的正文');
+      await new Promise(setImmediate);
+      body().onChange({target:{value:'会议 B 新修改'}});
+      await ui.button('保存修改').props.onClick();await new Promise(setImmediate);
+      const storedA=readUserTemplate(local,'iso-a'),storedB=readUserTemplate(local,'iso-b');
+      assert.equal(storedB.title,'会议 B','保存修改必须保留 B 自己的名称，不得提交 A 的另存名称');
+      assert.equal(storedB.text,'会议 B 新修改');
+      assert.equal(storedA.title,'会议 A');
+      assert.equal(storedA.text,'会议 A 正文');
+      assert.equal(name().value,'');assert.equal(body().value,'会议 B 新修改');
+      promptItem(ui,'会议 A').props.onClick();ui.render();
+      assert.equal(name().value,'会议 A 新名','切回 A 保留 A 自己的未提交名称');
+      assert.equal(body().value,'会议 A 本地修改','切回 A 保留 A 自己的未提交正文');
+      promptItem(ui,'会议 B').props.onClick();ui.render();
+      const firstArchive=ui.find(n=>n.type==='button'&&(n.children||[]).includes('归档'));
+      assert(firstArchive,'B 是个人模板可归档');
+      await firstArchive.props.onClick();ui.render();
+      assert(ui.find(n=>n.type==='button'&&(n.children||[]).includes('确认归档')),'第一次归档进入确认');
+      const back=ui.find(n=>n.type==='button'&&(n.children||[]).includes('返回模板列表'));
+      assert(back,'详情可返回模板列表');
+      back.props.onClick();ui.render();
+      promptItem(ui,'会议 B').props.onClick();ui.render();
+      assert(ui.find(n=>n.type==='button'&&(n.children||[]).includes('归档')),'返回列表后同条重开必须清掉归档确认');
+      assert(!ui.find(n=>n.type==='button'&&(n.children||[]).includes('确认归档')));
+      assert(!JSON.stringify(ui.render()).includes('再次点击“确认归档”'),'返回列表也清掉归档提示');
+      await ui.button('归档').props.onClick();ui.render();
+      assert(ui.find(n=>n.type==='button'&&(n.children||[]).includes('确认归档')));
+      promptItem(ui,'会议 A').props.onClick();ui.render();
+      promptItem(ui,'会议 B').props.onClick();ui.render();
+      assert(ui.find(n=>n.type==='button'&&(n.children||[]).includes('归档')),'切换记录后归档确认必须清除');
+      assert(!ui.find(n=>n.type==='button'&&(n.children||[]).includes('确认归档')));
+      await ui.button('归档').props.onClick();ui.render();
+      assert(ui.find(n=>n.type==='button'&&(n.children||[]).includes('确认归档')));
+      body().onChange({target:{value:'会议 B 再改'}});ui.render();
+      assert(!ui.find(n=>n.type==='button'&&(n.children||[]).includes('确认归档')),'继续编辑也清掉归档确认');
+      await ui.button('归档').props.onClick();ui.render();
+      assert(ui.find(n=>n.type==='button'&&(n.children||[]).includes('确认归档')));
+      const drawer=ui.find(n=>n.type==='div'&&n.props&&n.props.className==='dsh-prompt-drawer');
+      drawer.props.onKeyDown({key:'Escape',preventDefault:function(){},stopPropagation:function(){}});
+      ui.render();
+      assert.equal(closed,1,'Escape 关闭调用宿主关闭动作');
+      assert(!JSON.stringify(ui.render()).includes('确认归档'),'关闭时同步清掉归档确认');
+      assert(!JSON.stringify(ui.render()).includes('再次点击“确认归档”'),'关闭时清掉归档专属提示');
+    }finally{local.close();}
+  });
+  await test('late template save and archive replies update only their own record without stealing selection', async () => {
+    const id='prompt-v2-late-success';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      upsertUserTemplate(local,{id:'late-a',title:'延迟 A',text:'A 原文',required:[],optional:[]});
+      upsertUserTemplate(local,{id:'late-b',title:'延迟 B',text:'B 原文',required:[],optional:[]});
+      let release;const gate=new Promise(resolve=>{release=resolve;});let delayed=false;
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='upsert'&&payload.template&&payload.template.id==='late-a'&&!delayed){
+          delayed=true;await gate;return results.dispatch(ctx,local,endpoint,payload);
+        }
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      const name=()=>ui.find(n=>n.props&&n.props['aria-label']==='新副本名称').props;
+      promptItem(ui,'延迟 A').props.onClick();ui.render();
+      body().onChange({target:{value:'A 延迟本地修改'}});
+      const pendingA=ui.button('保存修改').props.onClick();
+      await new Promise(setImmediate);
+      assert(delayed,'A 保存请求已在途');
+      promptItem(ui,'延迟 B').props.onClick();ui.render();
+      body().onChange({target:{value:'B 先保存'}});
+      await ui.button('保存修改').props.onClick();await new Promise(setImmediate);
+      assert.equal(body().value,'B 先保存');
+      release();await pendingA;await new Promise(setImmediate);await new Promise(setImmediate);
+      const heading=ui.find(n=>n.type==='strong'&&n.props&&n.props.tabIndex===-1);
+      assert.equal((heading.children||[]).join(''),'延迟 B','A 的迟到成功不得把界面跳回 A');
+      assert.equal(body().value,'B 先保存','A 的迟到成功不得覆盖 B 的当前正文');
+      assert.equal(name().value,'','A 的迟到成功不得改变 B 的另存名称');
+      assert.equal(readUserTemplate(local,'late-a').text,'A 延迟本地修改');
+      assert.equal(readUserTemplate(local,'late-b').text,'B 先保存');
+    }finally{local.close();}
+    const id2='prompt-v2-late-failure';sessionMap.set(id2,{id:id2,header:{agentPreset:'pentest'}});
+    const local2=openStore(':memory:');
+    try{
+      upsertUserTemplate(local2,{id:'late-fail-a',title:'失败 A',text:'A 原文',required:[],optional:[]});
+      upsertUserTemplate(local2,{id:'late-fail-b',title:'失败 B',text:'B 原文',required:[],optional:[]});
+      let release;const gate=new Promise(resolve=>{release=resolve;});let delayed=false;
+      const api=isolatedPromptApi(local2,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='upsert'&&payload.template&&payload.template.id==='late-fail-a'&&!delayed){
+          delayed=true;await gate;throw Error('A专属模板保存失败');
+        }
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id2,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      promptItem(ui,'失败 A').props.onClick();ui.render();
+      body().onChange({target:{value:'A 失败本地修改'}});
+      const pendingA=ui.button('保存修改').props.onClick();
+      await new Promise(setImmediate);
+      promptItem(ui,'失败 B').props.onClick();ui.render();
+      body().onChange({target:{value:'B 保持正文'}});
+      await ui.button('保存修改').props.onClick();await new Promise(setImmediate);
+      release();await pendingA;await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert(!html.includes('A专属模板保存失败'),'A 的迟到失败不得显示在 B 当前界面');
+      assert.equal(body().value,'B 保持正文');
+      promptItem(ui,'失败 A').props.onClick();ui.render();
+      html=JSON.stringify(ui.render());
+      assert(html.includes('A专属模板保存失败'),'回到 A 后保留 A 自己的失败提示');
+      assert.equal(body().value,'A 失败本地修改','A 的本地正文不得因失败丢失');
+    }finally{local2.close();}
+    const id3='prompt-v2-multinew';sessionMap.set(id3,{id:id3,header:{agentPreset:'pentest'}});
+    const local3=openStore(':memory:');
+    try{
+      const ui=harness('ChatPromptEditor',id3,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api:isolatedPromptApi(local3)});
+      await ui.mount();await new Promise(setImmediate);
+      ui.button('新建').props.onClick();ui.render();
+      ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props.onChange({target:{value:'独立草稿第一条'}});
+      ui.button('新建').props.onClick();ui.render();
+      ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props.onChange({target:{value:'独立草稿第二条'}});
+      await new Promise(setImmediate);
+      await ui.mount();await ui.poll();await new Promise(setImmediate);await new Promise(setImmediate);
+      const drafts=listDrafts(local3,id3);
+      assert.equal(drafts.length,2,'连续新建的未命名草稿各有独立键');
+      assert.equal(new Set(drafts.map(row=>row.templateId)).size,2);
+      assert(drafts.every(row=>String(row.templateId).startsWith('draft:')&&row.templateId!=='__new_prompt__'));
+      assert.deepEqual(drafts.map(row=>row.text).sort(),['独立草稿第一条','独立草稿第二条']);
+    }finally{local3.close();}
+  });
+  await test('template conflicts keep both versions and let the user reload the server copy or save local as a copy', async () => {
+    const id='prompt-v2-template-conflict';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      upsertUserTemplate(local,{id:'conflict-reload',title:'冲突重载',text:'原始版本',required:[],optional:[]});
+      const api=isolatedPromptApi(local);
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      promptItem(ui,'冲突重载').props.onClick();ui.render();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      upsertUserTemplate(local,{id:'conflict-reload',title:'冲突重载',text:'另一窗口版本',required:[],optional:[],expectedRevision:1});
+      body().onChange({target:{value:'本地未保存修改'}});
+      await ui.button('保存修改').props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('其他窗口已修改该模板'),'模板冲突给明确说明');
+      assert(html.includes('载入另一窗口版本')&&html.includes('保留本地并另存副本'),'模板冲突提供两个可执行选择');
+      assert.equal(body().value,'本地未保存修改','冲突时本地正文保留');
+      assert.equal(readUserTemplate(local,'conflict-reload').text,'另一窗口版本','未选择前不得覆盖服务端');
+      await ui.button('载入另一窗口版本').props.onClick();
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(body().value,'另一窗口版本','载入另一窗口版本后显示服务端内容');
+      body().onChange({target:{value:'核对后再次修改'}});
+      await ui.button('保存修改').props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      const reloaded=readUserTemplate(local,'conflict-reload');
+      assert.equal(reloaded.revision,3,'载入服务端版本后新 revision 可继续保存，不会永远重试旧版本');
+      assert.equal(reloaded.text,'核对后再次修改');
+    }finally{local.close();}
+    const id2='prompt-v2-template-copy';sessionMap.set(id2,{id:id2,header:{agentPreset:'pentest'}});
+    const local2=openStore(':memory:');
+    try{
+      upsertUserTemplate(local2,{id:'conflict-copy',title:'冲突副本源',text:'原始版本',required:[],optional:[]});
+      const ui=harness('ChatPromptEditor',id2,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api:isolatedPromptApi(local2)});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      promptItem(ui,'冲突副本源').props.onClick();ui.render();
+      upsertUserTemplate(local2,{id:'conflict-copy',title:'冲突副本源',text:'服务端新版本',required:[],optional:[],expectedRevision:1});
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'本地副本必须保留'}});
+      await ui.button('保存修改').props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      await ui.button('保留本地并另存副本').props.onClick();
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      const original=readUserTemplate(local2,'conflict-copy');
+      assert.equal(original.revision,2);
+      assert.equal(original.text,'服务端新版本','保留本地副本不得覆盖原模板');
+      const rows=await results.dispatch(ctx,local2,'prompt.library',{sessionId:id2,action:'list'});
+      const copy=rows.user.templates.find(row=>row.title==='冲突副本源（本地副本）');
+      assert(copy,'本地内容另存为新的个人模板');
+      assert.equal(copy.text,'本地副本必须保留');
+      assert.equal(body().value,'本地副本必须保留','另存副本后界面显示保留的本地正文');
+      assert(!JSON.stringify(ui.render()).includes('其他窗口已修改该模板'));
+    }finally{local2.close();}
+  });
+  await test('a failed draft save stays dirty and retryable; close cannot silently drop it', async () => {
+    const id='prompt-v2-draft-retry';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      let failNextSave=true,closed=0;const savePayloads=[];
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+        if(endpoint==='prompt.draft'&&payload.action==='save'){
+          savePayloads.push(payload);
+          if(failNextSave){failNextSave=false;return {ok:false,error:'磁盘只读'};}
+        }
+        return undefined;
+      });
+      const editorProps={open:true,mode:'regular',scene:'free',onClose:function(){closed+=1;}};
+      const ui=harness('ChatPromptEditor',id,editorProps,{api});
+      await ui.mount();await new Promise(setImmediate);
+      promptItem(ui,'从一个网站开始').props.onClick();ui.render();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body().onChange({target:{value:'第一次保存失败仍保留正文'}});
+      await ui.mount();await ui.poll();await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(savePayloads.length,1);
+      assert.equal(readDraft(local,id,'S01'),null,'失败提交不能伪装为草稿已保存');
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('保存失败，重试')||html.includes('保存失败：磁盘只读'),'失败状态常驻显示');
+      assert(html.includes('重试保存'));
+      assert.equal(body().value,'第一次保存失败仍保留正文','失败后正文原样保留');
+      await ui.button('重试保存').props.onClick();
+      await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(readDraft(local,id,'S01').text,'第一次保存失败仍保留正文','不改字直接重试即可保存');
+      html=JSON.stringify(ui.render());
+      assert(html.includes('草稿已保存'));
+      assert(!html.includes('保存失败：磁盘只读'));
+      failNextSave=true;
+      body().onChange({target:{value:'关闭前写入失败仍可取回'}});
+      await ui.mount();await ui.poll();await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(closed,0);
+      ui.find(n=>n.props&&n.props['aria-label']==='关闭提示词模板').props.onClick();
+      assert.equal(closed,0,'存在失败未保存内容时普通关闭必须先提示');
+      html=JSON.stringify(ui.render());
+      assert(html.includes('当前内容尚未保存'));
+      await ui.button('先关闭（内容仍保留在本次窗口）').props.onClick();
+      assert.equal(closed,1,'用户明确选择先关闭后才关闭');
+      editorProps.open=false;await ui.mount();
+      editorProps.open=true;await ui.mount();
+      html=JSON.stringify(ui.render());
+      assert.equal(body().value,'关闭前写入失败仍可取回');
+      assert(html.includes('保存失败：磁盘只读'));
+    }finally{local.close();}
+  });
+  await test('timed-out draft saves read back before retrying and never create a second revision', async () => {
+    const id='prompt-v2-draft-timeout';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      let saves=0;const savePayloads=[];let reads=0;
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+        if(endpoint==='prompt.draft'&&payload.action==='save'){
+          saves+=1;savePayloads.push(payload);
+          if(saves===1){
+            const committed=await results.dispatch(ctx,local,endpoint,payload);
+            assert.equal(committed.ok,true);
+            const error=Error('timeout after commit');error.name='AbortError';error.code='timeout';throw error;
+          }
+        }
+        if(endpoint==='prompt.draft'&&payload.action==='read')reads+=1;
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      promptItem(ui,'从一个网站开始').props.onClick();ui.render();
+      ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props.onChange({target:{value:'服务端已提交但响应丢失'}});
+      await ui.mount();await ui.poll();
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(saves,1,'读回已确认提交，不得盲目重发');
+      assert.equal(reads,1,'超时后先按记录读回核对');
+      assert.equal(readDraft(local,id,'S01').text,'服务端已提交但响应丢失');
+      assert.equal(readDraft(local,id,'S01').revision,1);
+      const html=JSON.stringify(ui.render());
+      assert(html.includes('草稿已保存'));
+      assert(!html.includes('保存结果待确认'));
+    }finally{local.close();}
+    const id2='prompt-v2-draft-timeout-absent';sessionMap.set(id2,{id:id2,header:{agentPreset:'pentest'}});
+    const local2=openStore(':memory:');
+    try{
+      let saves=0;const payloads=[];
+      const api=isolatedPromptApi(local2,async(endpoint,payload)=>{
+        if(endpoint==='prompt.draft'&&payload.action==='save'){
+          saves+=1;payloads.push(payload);
+          if(saves===1){
+            const error=Error('timeout before commit');error.code='timeout';throw error;
+          }
+        }
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id2,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      promptItem(ui,'从一个网站开始').props.onClick();ui.render();
+      ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props.onChange({target:{value:'读回确认未落盘后重试'}});
+      await ui.mount();await ui.poll();
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(saves,2,'读回确认基线未变化后才重发原快照');
+      assert.equal(payloads[0].writeId,payloads[1].writeId,'重发沿用同一 writeId');
+      assert.equal(readDraft(local2,id2,'S01').revision,1,'幂等重试只增加一个修订');
+      assert.equal(readDraft(local2,id2,'S01').text,'读回确认未落盘后重试');
+      assert(JSON.stringify(ui.render()).includes('草稿已保存'));
+    }finally{local2.close();}
+    const id3='prompt-v2-draft-timeout-read-fail';sessionMap.set(id3,{id:id3,header:{agentPreset:'pentest'}});
+    const local3=openStore(':memory:');
+    try{
+      let saves=0,readOk=false;
+      const api=isolatedPromptApi(local3,async(endpoint,payload)=>{
+        if(endpoint==='prompt.draft'&&payload.action==='save'){
+          saves+=1;
+          if(saves===1){const error=Error('timeout');error.code='timeout';throw error;}
+        }
+        if(endpoint==='prompt.draft'&&payload.action==='read'&&!readOk)return {ok:false,error:'读取暂时不可用'};
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id3,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      promptItem(ui,'从一个网站开始').props.onClick();ui.render();
+      ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props.onChange({target:{value:'读回失败后手动核对'}});
+      await ui.mount();await ui.poll();
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('保存结果待确认'));
+      assert(html.includes('重试核对'));
+      assert.equal(readDraft(local3,id3,'S01'),null);
+      readOk=true;
+      await ui.button('重试核对').props.onClick();
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      html=JSON.stringify(ui.render());
+      assert(html.includes('草稿已保存'));
+      assert.equal(readDraft(local3,id3,'S01').text,'读回失败后手动核对');
+      assert.equal(saves,2);
+    }finally{local3.close();}
+  });
+  await test('IME composition is not persisted halfway and Esc waits for the final committed text', async () => {
+    const id='prompt-v2-ime';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      let closed=0;
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){closed+=1;}},{api:isolatedPromptApi(local)});
+      await ui.mount();await new Promise(setImmediate);
+      promptItem(ui,'从一个网站开始').props.onClick();ui.render();
+      let body=ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body.onCompositionStart();
+      body.onChange({target:{value:'输入法半成品'}});
+      const drawer=ui.find(n=>n.type==='div'&&n.props&&n.props.className==='dsh-prompt-drawer');
+      drawer.props.onKeyDown({key:'Escape',isComposing:true,keyCode:229,preventDefault:function(){},stopPropagation:function(){}});
+      await new Promise(setImmediate);
+      assert.equal(closed,0,'组合输入期间 Esc 不得提前关闭或提交半成品');
+      assert.equal(readDraft(local,id,'S01'),null);
+      body=ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      body.onCompositionEnd({target:{value:'输入法最终完整文本'}});
+      await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(closed,1,'组合结束后继续完成先前关闭请求');
+      const saved=readDraft(local,id,'S01');
+      assert.equal(saved.text,'输入法最终完整文本','最终正文逐字保存');
+      const saveCalls=ui.calls.filter(call=>call[0]==='prompt.draft'&&call[1].action==='save');
+      assert(saveCalls.every(call=>call[1].text!=='输入法半成品'),'中间组合态不得写入草稿');
+    }finally{local.close();}
+  });
+  await test('without a persisted session drafts stay memory-only with visible recovery actions', async () => {
+    const id='prompt-v2-no-session';
+    if(sessionMap.has(id))sessionMap.delete(id);
+    const local=openStore(':memory:');
+    try{
+      let copied='',storageWrites=0;
+      const extras={
+        api:isolatedPromptApi(local),
+        window:{localStorage:{getItem:function(){return null;},setItem:function(){storageWrites+=1;},removeItem:function(){}}},
+        navigator:{clipboard:{writeText:async function(text){copied=text;}}},
+      };
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'free',onClose:function(){}},extras);
+      await ui.mount();await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('当前会话尚未持久化')&&html.includes('草稿仅本次窗口保留'));
+      promptItem(ui,'从一个网站开始').props.onClick();ui.render();
+      const body=ui.find(n=>n.props&&n.props['aria-label']==='指令正文');
+      body.props.onChange({target:{value:'仅本次窗口保留的中文正文'}});
+      await ui.mount();await ui.poll();await new Promise(setImmediate);await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(local.db.prepare('SELECT count(*) AS n FROM prompt_drafts').get().n,0,'没有持久会话时不得假称写入');
+      html=JSON.stringify(ui.render());
+      assert(html.includes('内容仅本次窗口保留'),'存储不可用时明确降级范围');
+      assert(html.includes('复制正文')&&html.includes('返回编辑'));
+      await ui.button('复制正文').props.onClick();
+      assert.equal(copied,'仅本次窗口保留的中文正文');
+      assert.equal(storageWrites,0,'正文不得写入浏览器公共缓存');
+      assert.equal(ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props.value,'仅本次窗口保留的中文正文');
+    }finally{local.close();}
+  });
+  await test('prompt list filters scene and full-library search before cursor pagination', async () => {
+    const id='prompt-v2-pages';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      writeSceneContext(local,id,'cases');
+      for(let index=0;index<31;index+=1)upsertUserTemplate(local,{id:'pg-free-'+String(index).padStart(2,'0'),title:'其他场景'+index,
+        text:'其他 {{target}}',required:['target'],optional:[],scene:['free']});
+      for(let index=0;index<31;index+=1)upsertUserTemplate(local,{id:'pg-case-'+String(index).padStart(2,'0'),
+        title:index===30?'唯一检索词案例':'案例模板'+index,text:'案例 {{materials}}',required:['materials'],optional:[],scene:['cases']});
+      local.db.exec("UPDATE prompt_user_templates SET updated_at='2026-12-16T12:00:00.000Z' WHERE id LIKE 'pg-free-%'");
+      local.db.exec("UPDATE prompt_user_templates SET updated_at='2026-12-16T11:00:00.000Z' WHERE id LIKE 'pg-case-%'");
+      const calls=[];
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{calls.push([endpoint,payload]);return undefined;});
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'cases',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      let titles=promptTitles(ui);
+      assert.equal(titles.length,30,'当前分类 31 条时首屏应返回 30 条，而不是先分页再过滤成空');
+      assert(titles.every(title=>title.startsWith('案例模板')||title==='唯一检索词案例'));
+      const more=ui.find(n=>n.type==='button'&&(n.children||[]).join('').startsWith('加载更多'));
+      assert(more&&more.children.join('').includes('还有 1 条'),'剩余数量按当前可见范围计算');
+      const cursorCalls=()=>calls.filter(call=>call[0]==='prompt.library'&&call[1].action==='list'&&call[1].cursor).length;
+      const pending1=more.props.onClick(),pending2=more.props.onClick();
+      assert.equal(pending1,pending2,'连续点击加载更多复用同一在途请求');
+      await Promise.all([pending1,pending2]);await new Promise(setImmediate);await ui.mount();await new Promise(setImmediate);
+      assert.equal(cursorCalls(),1,'一页只发一次 cursor 请求');
+      titles=promptTitles(ui);
+      assert.equal(titles.length,31,'第二页补齐剩余 1 条');
+      assert.equal(new Set(titles).size,31,'合并后没有重复模板');
+      assert(!ui.find(n=>n.type==='button'&&(n.children||[]).join('').startsWith('加载更多')),'末页后不再显示加载更多');
+      const search=ui.find(n=>n.props&&n.props['aria-label']==='模板搜索');
+      search.props.onChange({target:{value:'唯一检索词'}});
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      titles=promptTitles(ui);
+      assert.deepEqual(titles,['唯一检索词案例'],'搜索覆盖完整可见库，而不只是已加载 30 条');
+      const searchCall=calls.filter(call=>call[0]==='prompt.library'&&call[1].action==='list'&&call[1].query==='唯一检索词').at(-1);
+      assert(searchCall&&!searchCall[1].cursor,'筛选变化后从新游标起点读取');
+    }finally{local.close();}
+  });
+  await test('prompt list separates empty library, filtered-empty, initial failure and load-more failure', async () => {
+    const id='prompt-v2-list-states';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const empty=openStore(':memory:');
+    try{
+      let failInitial=true;
+      const api=isolatedPromptApi(empty,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='list'&&failInitial)return {ok:false,error:'初始读取失败'};
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'cases',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('模板列表加载失败：初始读取失败'),'初始失败明确显示错误');
+      assert(html.includes('重试加载列表'));
+      assert(!html.includes('个人模板库为空')&&!html.includes('这里还没有模板'),'初始失败不能伪装成空库');
+      failInitial=false;
+      await ui.button('重试加载列表').props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      assert(!JSON.stringify(ui.render()).includes('模板列表加载失败'));
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      html=JSON.stringify(ui.render());
+      assert(html.includes('个人模板库为空'),'库确实为空显示空库');
+    }finally{empty.close();}
+    const filtered=openStore(':memory:');
+    try{
+      sessionMap.set('prompt-v2-filtered',{id:'prompt-v2-filtered',header:{agentPreset:'pentest'}});
+      writeSceneContext(filtered,'prompt-v2-filtered','cases');
+      upsertUserTemplate(filtered,{id:'only-free',title:'其他分类记录',text:'正文',required:[],optional:[],scene:['free']});
+      const ui=harness('ChatPromptEditor','prompt-v2-filtered',{open:true,mode:'regular',scene:'cases',onClose:function(){}},{api:isolatedPromptApi(filtered)});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      const html=JSON.stringify(ui.render());
+      assert(html.includes('当前分类或筛选下没有可见模板'),'库非空但筛选为空必须与空库区分');
+      assert(!html.includes('个人模板库为空'));
+    }finally{filtered.close();}
+    sessionMap.set('prompt-v2-loadmore',{id:'prompt-v2-loadmore',header:{agentPreset:'pentest'}});
+    const paged=openStore(':memory:');
+    try{
+      writeSceneContext(paged,'prompt-v2-loadmore','cases');
+      for(let index=0;index<35;index+=1)upsertUserTemplate(paged,{id:'fail-more-'+String(index).padStart(2,'0'),title:'分页失败模板'+index,
+        text:'正文',required:[],optional:[],scene:['cases']});
+      let failMore=true;
+      const api=isolatedPromptApi(paged,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='list'&&payload.cursor&&failMore)return {ok:false,error:'分页读取失败'};
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor','prompt-v2-loadmore',{open:true,mode:'regular',scene:'cases',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      const before=promptTitles(ui).length;assert.equal(before,30);
+      await ui.button('加载更多').props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert.equal(promptTitles(ui).length,30,'加载更多失败保留已加载记录');
+      assert(html.includes('加载更多失败')&&html.includes('重试加载更多'));
+      failMore=false;
+      await ui.button('重试加载更多').props.onClick();await new Promise(setImmediate);await new Promise(setImmediate);
+      assert.equal(promptTitles(ui).length,35);
+      assert(!JSON.stringify(ui.render()).includes('加载更多失败'));
+    }finally{paged.close();}
+  });
+  await test('stale paging replies are discarded and favorite records beyond page one stay reachable', async () => {
+    const id='prompt-v2-stale';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      writeSceneContext(local,id,'cases');
+      for(let index=0;index<35;index+=1)upsertUserTemplate(local,{id:'stale-'+String(index).padStart(2,'0'),title:'过期测试模板'+index,
+        text:'正文',required:[],optional:[],scene:['cases']});
+      let resolveCursor;
+      const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+        if(endpoint==='prompt.library'&&payload.action==='list'&&payload.cursor){
+          return new Promise(resolve=>{resolveCursor=resolve;});
+        }
+        return undefined;
+      });
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'cases',onClose:function(){}},{api});
+      await ui.mount();await new Promise(setImmediate);
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      const oldMore=ui.find(n=>n.type==='button'&&(n.children||[]).join('').startsWith('加载更多')).props.onClick();
+      await new Promise(setImmediate);
+      assert.equal(typeof resolveCursor,'function','旧分页请求已发出');
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('全部')).props.onClick();
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      resolveCursor({ok:true,scene:'cases',builtin:[],fields:{},user:{templates:[
+        {id:'stale-old-row',title:'过期旧响应',text:'不该出现',required:[],optional:[],scene:['cases'],builtin:false,readOnly:false,revision:1},
+      ],total:99,libraryTotal:99,remaining:0,nextCursor:null,returned:1}});
+      await oldMore;await new Promise(setImmediate);await ui.mount();await new Promise(setImmediate);
+      const titles=promptTitles(ui);
+      assert(!titles.includes('过期旧响应'),'筛选变化后迟到的旧分页响应必须丢弃');
+      assert(titles.includes('从一个网站开始')||titles.length>0,'新筛选结果保持可用');
+    }finally{local.close();}
+    sessionMap.set('prompt-v2-favorites',{id:'prompt-v2-favorites',header:{agentPreset:'pentest'}});
+    const favStore=openStore(':memory:');
+    try{
+      for(let index=0;index<35;index+=1)upsertUserTemplate(favStore,{id:'fav-'+String(index).padStart(2,'0'),
+        title:index===34?'远页收藏模板':'普通收藏页模板'+index,text:'正文',required:[],optional:[],scene:['free']});
+      const calls=[];
+      const api=isolatedPromptApi(favStore,async(endpoint,payload)=>{calls.push([endpoint,payload]);return undefined;});
+      const ui=harness('ChatPromptEditor','prompt-v2-favorites',{open:true,mode:'regular',scene:'free',onClose:function(){}},{
+        api,
+        window:{localStorage:{getItem:key=>key==='saker.prompt.favorites'?JSON.stringify(['fav-34']):null,setItem:function(){},removeItem:function(){}}},
+      });
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      const listCall=calls.find(call=>call[0]==='prompt.library'&&call[1].action==='list');
+      assert(listCall&&listCall[1].favoriteIds.includes('fav-34'),'常用筛选把本地收藏范围交给数据接口');
+      assert(promptTitles(ui).includes('远页收藏模板'),'收藏在未加载后页时仍应可见');
+    }finally{favStore.close();}
+  });
+  await test('draft restore uses record identity past page one and reports archived or missing templates without substitutes', async () => {
+    const id='prompt-v2-restore-deep';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    try{
+      writeSceneContext(local,id,'cases');
+      for(let index=0;index<35;index+=1)upsertUserTemplate(local,{id:'deep-'+String(index).padStart(2,'0'),title:'后页模板'+index,
+        text:'后页原正文'+index,required:[],optional:[],scene:['cases']});
+      local.db.exec("UPDATE prompt_user_templates SET updated_at='2026-12-01T00:00:00.000Z' WHERE id LIKE 'deep-%'");
+      local.db.exec("UPDATE prompt_user_templates SET updated_at='2026-01-01T00:00:00.000Z' WHERE id='deep-00'");
+      saveDraft(local,id,{templateId:'deep-00',expectedRevision:0,baseTemplateRevision:1,text:'后页最新草稿',mode:'regular',editMode:'manual',fields:{}});
+      saveDraft(local,id,{templateId:'deep-01',expectedRevision:0,baseTemplateRevision:1,text:'较早前页草稿',mode:'regular',editMode:'manual',fields:{}});
+      local.db.prepare("UPDATE prompt_drafts SET updated_at='2026-01-01T00:00:00.000Z' WHERE session_id=? AND template_id='deep-01'").run(id);
+      local.db.prepare("UPDATE prompt_drafts SET updated_at='2026-12-31T00:00:00.000Z' WHERE session_id=? AND template_id='deep-00'").run(id);
+      const ui=harness('ChatPromptEditor',id,{open:true,mode:'regular',scene:'cases',onClose:function(){}},{api:isolatedPromptApi(local)});
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      const body=ui.find(n=>n.props&&n.props['aria-label']==='指令正文');
+      assert(body&&body.props.value==='后页最新草稿','跨页草稿要按原记录身份读取并恢复');
+    }finally{local.close();}
+    const archivedId='prompt-v2-restore-archived';sessionMap.set(archivedId,{id:archivedId,header:{agentPreset:'pentest'}});
+    const archivedStore=openStore(':memory:');
+    try{
+      upsertUserTemplate(archivedStore,{id:'aa-active',title:'其他活跃模板',text:'旧活跃原稿',required:[],optional:[]});
+      upsertUserTemplate(archivedStore,{id:'zz-archived',title:'已归档模板',text:'已归档原稿',required:[],optional:[]});
+      saveDraft(archivedStore,archivedId,{templateId:'aa-active',expectedRevision:0,text:'较早活跃草稿',mode:'regular',editMode:'manual',fields:{}});
+      saveDraft(archivedStore,archivedId,{templateId:'zz-archived',expectedRevision:0,text:'归档模板最新草稿',mode:'regular',editMode:'manual',fields:{}});
+      archivedStore.db.prepare("UPDATE prompt_drafts SET updated_at='2026-01-01T00:00:00.000Z' WHERE session_id=? AND template_id='aa-active'").run(archivedId);
+      archivedStore.db.prepare("UPDATE prompt_drafts SET updated_at='2026-12-31T00:00:00.000Z' WHERE session_id=? AND template_id='zz-archived'").run(archivedId);
+      archiveUserTemplate(archivedStore,'zz-archived',1);
+      const ui=harness('ChatPromptEditor',archivedId,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api:isolatedPromptApi(archivedStore)});
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('最近草稿对应的模板已归档'),'归档草稿必须明确提示');
+      assert(!ui.find(n=>n.props&&n.props['aria-label']==='指令正文'),'不得静默打开较早的另一条草稿');
+      assert(html.includes('查看草稿正文'));
+      ui.button('查看草稿正文').props.onClick();ui.render();
+      html=JSON.stringify(ui.render());
+      assert.equal(ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props.value,'归档模板最新草稿');
+      assert(html.includes('草稿（原模板已归档）'));
+      assert(!html.includes('保存修改')&&!ui.button('归档'),'归档副本不能再覆盖或重复归档原模板');
+    }finally{archivedStore.close();}
+    const missingId='prompt-v2-restore-missing';sessionMap.set(missingId,{id:missingId,header:{agentPreset:'pentest'}});
+    const missingStore=openStore(':memory:');
+    try{
+      upsertUserTemplate(missingStore,{id:'gone-template',title:'将被删除',text:'原文',required:[],optional:[]});
+      saveDraft(missingStore,missingId,{templateId:'gone-template',expectedRevision:0,text:'已删除模板的草稿',mode:'regular',editMode:'manual',fields:{}});
+      deleteUserTemplate(missingStore,'gone-template',1);
+      const ui=harness('ChatPromptEditor',missingId,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api:isolatedPromptApi(missingStore)});
+      await ui.mount();await new Promise(setImmediate);await new Promise(setImmediate);
+      const html=JSON.stringify(ui.render());
+      assert(html.includes('已删除或当前会话不可访问'),'已删除模板草稿不能静默丢失');
+      assert(!ui.find(n=>n.props&&n.props['aria-label']==='指令正文'));
+      ui.button('查看草稿正文').props.onClick();ui.render();
+      assert.equal(ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props.value,'已删除模板的草稿');
+    }finally{missingStore.close();}
   });
   await test('停止状态先显示正在停止，收到代理退出依据后才显示已停止', () => {
     const sandbox = {};
@@ -2087,77 +3349,291 @@ try {
     assert(source.includes('批量换工具'), 'method editing must expose a batch tool replacement path');
     assert(source.includes('请求独立复核'), 'the candidate detail must expose a reviewer entry');
     assert(source.includes('props.workerReview'), 'review output must remain attached to the candidate that requested it');
-    assert(modeSource.includes("var knownScene = SCENE_DEFS.find(function (item) { return item.id === SCENE_BY_PRESET[snap.currentPreset]; });"), 'a known preset must show its Chinese scene label before the scene API returns');
+    assert(modeSource.includes('function currentModeLabel(snap)'), 'the single mode control must derive its label from confirmed host and Saker state');
+    assert(modeSource.includes('methodReadError'), 'read failures must stay visible instead of guessing a default');
   });
 
-  await test('work mode queues the last selection and sends it with the newer revision', async () => {
-    const id = 'work-mode-order';
-    sessionMap.set(id, { id, header: { agentPreset: 'pentest' } });
-    const pending = [];
-    const ui = harness('ChatSetup', id, { blank: true }, {
-      console,
-      api: async (endpoint, payload) => {
-        if (endpoint === 'chat.settings') return { ok: true, phase: 'preparing',
-          scene: { sceneId: 'free', title: 'Web 安全测试' }, policy: null,
-          agentRunning: false, active: 0, attention: [] };
-        if (endpoint === 'workbench.query' && payload.kind === 'analysisMethods.list')
-          return { ok: true, data: [{ id: 'wish-review', title: 'Web 安全测试',
-            ref: { ownerKey: 'builtin', id: 'wish-review', version: '1', digest: 'fixture' } }],
-            nextChoice: { mode: 'reference' }, selectionRevision: 0 };
-        if (endpoint === 'workbench.command')
-          return new Promise(resolve => pending.push({ resolve, payload }));
-        return { ok: true, data: [] };
-      },
-    });
-    await ui.mount();
-    await new Promise(setImmediate);
-    ui.render();
-    const trigger = ui.find(node => node.type === 'button'
-      && node.props?.['aria-label'] === '本次参考方法');
-    assert(trigger, 'work mode trigger must exist');
-    assert.equal(trigger.props.disabled, false, 'work mode trigger must be enabled after method catalog loads');
-    await trigger.props.onClick();
-    assert(ui.find(node => String(node.props?.className || '').includes('dsh-chat-method-menu')),
-      'work mode menu must open');
-    const option = label => ui.find(node => node.type === 'button'
-      && String(node.props?.className || '').includes('dsh-chat-method-option')
-      && JSON.stringify(node.children || []).includes(label));
-    const chatOption = option('原生一次');
-    const webOption = option('Web 安全测试 · v1');
-    const recommendOption = option('智能判断');
-    assert(chatOption && webOption && recommendOption, 'recommend, native and concrete method options must be visible');
-    chatOption.props.onClick();
-    webOption.props.onClick();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(pending.length, 1, 'the second choice must be queued, not written concurrently');
-    pending[0].resolve({ ok: true, result: { selection: { mode: 'raw' }, selectionRevision: 1 } });
-    await new Promise(setImmediate);
-    await ui.poll();
-    await new Promise(setImmediate);
-    assert.equal(pending.length, 2, 'the queued choice must be sent after the first settles');
-    assert.equal(pending[1].payload.payload.mode, 'reference');
-    assert.equal(pending[1].payload.payload.expectedRevision, 1, 'the queued choice must use the newer revision');
-    pending[1].resolve({ ok: true, result: { selection: { mode: 'reference', methodRef: { ownerKey: 'builtin', id: 'wish-review', version: '1', digest: 'fixture' }, method: { id: 'wish-review', title: 'Web 安全测试', version: '1' } }, selectionRevision: 2 } });
-    await new Promise(setImmediate);
-    ui.render();
-    const current = ui.find(node => node.type === 'button'
-      && node.props?.['aria-label'] === '本次参考方法');
-    assert(JSON.stringify(current.children || []).includes('Web 安全测试'),
-      'the later valid selection must win; an older late response must not overwrite it');
+  await test('single session-mode menu covers host chat, recommend, built-in and personal methods with retry states', async () => {
+    const source = fs.readFileSync(path.join(import.meta.dirname, '../src/client/index.js'), 'utf8');
+    const chatSetup = source.slice(source.indexOf('function ChatSetup(props)'), source.indexOf('function ChatSetupEntry(props)'));
+    assert.doesNotMatch(chatSetup, /dsh-chat-method-select|dsh-chat-method-trigger|dsh-chat-method-menu|本次参考/,
+      'ChatSetup must not render a second mode selector');
+    const mode = fs.readFileSync(path.join(import.meta.dirname, '../plugins/dsh-mode-group/lib/client.js'), 'utf8');
+    assert(mode.includes('aria-label": "会话模式："'), 'mode trigger needs the accessible name 会话模式');
+    assert(mode.includes('name: "conversation.hero.agentPreset"'), 'hero uses the single mode control');
+    assert(mode.includes('name: "conversation.input.left"'), 'started sessions use the same mode control inside the input toolbar');
+    assert(mode.includes('live.blank === true'), 'dock control yields to the hero control instead of duplicating it');
+    assert(mode.includes('analysisMethods.list') && mode.includes('analysisMethod.select'), 'mode options read and persist Saker methods');
+    assert(mode.includes('通用对话') && mode.includes('智能判断') && mode.includes('Web 安全测试'), 'all primary modes are listed');
+    assert(mode.includes('内置方法') && mode.includes('个人方法'), 'built-in and personal methods are separated');
+    assert(mode.includes('新会话打开'), 'a locked host preset offers new-session opening inside the same menu');
+    assert(mode.includes('未读取 · 重试') && mode.includes('lastAttempt'), 'read and save failures keep an explicit retry path');
+    assert(mode.includes('currentRunning') && mode.includes('methodLocked'), 'the mode control locks while a turn is active');
+  });
 
-    await current.props.onClick();
-    const chatAgain = option('原生一次');
-    assert(chatAgain, 'work mode menu must reopen for the failure path');
-    chatAgain.props.onClick();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(pending.length, 3, 'failed selection must reach the command handler');
-    pending[2].resolve({ ok: false, error: '保存失败' });
-    await new Promise(setImmediate);
-    ui.render();
-    const afterFailure = ui.find(node => node.type === 'button'
-      && node.props?.['aria-label'] === '本次参考方法');
-    assert(JSON.stringify(afterFailure.children || []).includes('Web 安全测试'),
-      'a failed save must restore the last confirmed mode instead of leaving the rejected choice visible');
+  await test('regenerate preview protects manual drafts, keeps failures retryable and restores the previous draft', async () => {
+    const id='prompt-regenerate-protect';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    const local=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<10;i+=1)await new Promise(setImmediate);};
+    const candidate='请检查 https://fixture.test/private。\n结束。';
+    const manual='第一行手改\n\n保留空行和尾部空格   ';
+    let failOnce=true,hold=false,releaseHold=null,startedResolve=null;
+    let startedPromise=null;
+    function armHold(){hold=true;releaseHold=null;startedPromise=new Promise(resolve=>{startedResolve=resolve;});}
+    const api=isolatedPromptApi(local,async(endpoint,payload)=>{
+      if(endpoint==='prompt.draft'&&payload.action==='save'&&payload.text===candidate){
+        if(failOnce){failOnce=false;return {ok:false,error:'磁盘暂时不可写'};}
+        if(hold){
+          hold=false;startedResolve();
+          await new Promise(resolve=>{releaseHold=resolve;});
+        }
+      }
+      return undefined;
+    });
+    try{
+      upsertUserTemplate(local,{id:'regen-record',title:'重生成保护记录',group:'例会记录',
+        text:'请检查 {{target}}。\n结束。',required:['target'],optional:[],scene:['free'],keywords:['保留标签']});
+      upsertUserTemplate(local,{id:'regen-record-b',title:'重生成记录B',group:'例会记录',
+        text:'B 记录正文',required:[],optional:[],scene:['free'],keywords:['B 标签']});
+      const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+      const ui=harness('ChatPromptEditor',id,props,{api});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      promptItem(ui,'重生成保护记录').props.onClick();ui.render();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      ui.find(n=>n.props&&n.props['aria-label']==='目标地址').props.onChange({target:{value:'https://fixture.test/private'}});
+      body().onChange({target:{value:manual}});
+      ui.render();
+      const templateBefore=readUserTemplate(local,'regen-record');
+
+      ui.button('按示例重新生成').props.onClick();ui.render();
+      assert(ui.button('保留手改稿')&&ui.button('使用生成稿'),'会覆盖手改稿时先给差异确认');
+      assert(ui.button('保留手改稿').props.ref,'默认聚焦应保留手改稿');
+      assert.equal(body().value,manual,'预览阶段不得直接改正文');
+      assert(JSON.stringify(ui.render()).includes(manual.replace(/\n/g,'\\n')) ||
+        JSON.stringify(ui.render()).includes('当前手改稿'),'差异区展示当前手改稿');
+      const savesBefore=ui.calls.filter(call=>call[0]==='prompt.draft'&&call[1].action==='save').length;
+      ui.button('保留手改稿').props.onClick();ui.render();
+      assert.equal(body().value,manual,'取消后手改稿逐字不变');
+      assert.equal(readDraft(local,id,'regen-record'),null,'取消预览不写草稿');
+      assert.equal(ui.calls.filter(call=>call[0]==='prompt.draft'&&call[1].action==='save').length,savesBefore);
+
+      ui.button('按示例重新生成').props.onClick();ui.render();
+      await ui.button('使用生成稿').props.onClick();await flush();
+      assert.equal(body().value,manual,'上一稿保存失败时保持当前手改稿');
+      let html=JSON.stringify(ui.render());
+      assert(html.includes('生成稿保存失败')&&html.includes('原稿未改动'),'失败说明不得丢稿');
+      assert(ui.button('使用生成稿')&&ui.button('保留手改稿'),'失败后确认仍可重试或取消');
+      assert.equal(readDraft(local,id,'regen-record'),null);
+      assert.equal(readUserTemplate(local,'regen-record').text,templateBefore.text,'失败不改正式记录');
+
+      await ui.button('使用生成稿').props.onClick();await flush();
+      assert.equal(body().value,candidate,'重试成功后使用生成稿');
+      let draft=readDraft(local,id,'regen-record');
+      assert.equal(draft.text,candidate);
+      assert.equal(draft.previousDraft.text,manual,'生成稿提交同时保留逐字上一稿');
+      assert.equal(draft.previousDraft.fields.target,'https://fixture.test/private');
+      assert.equal(readUserTemplate(local,'regen-record').text,templateBefore.text,'替换草稿不改正式记录或模板原文');
+
+      await ui.button('恢复上一稿').props.onClick();await flush();
+      assert.equal(body().value,manual,'恢复上一稿逐字还原中文、空行和尾部空格');
+      assert.equal(readDraft(local,id,'regen-record').text,manual,'恢复上一稿写回草稿');
+      assert.equal(readUserTemplate(local,'regen-record').text,templateBefore.text,'恢复上一稿仍不改正式记录');
+
+      const beforeType='确认返回前的手改稿\n保留';
+      const duringType='确认尚未返回时继续输入的新手改稿';
+      body().onChange({target:{value:beforeType}});ui.render();
+      ui.button('按示例重新生成').props.onClick();ui.render();
+      armHold();
+      const pendingConfirm=ui.button('使用生成稿').props.onClick();
+      await startedPromise;
+      body().onChange({target:{value:duringType}});ui.render();
+      releaseHold();await pendingConfirm;await flush();
+      assert.equal(body().value,duringType,'生成稿迟到回执不得覆盖等待期间的新输入');
+      assert.equal(readDraft(local,id,'regen-record').text,duringType,'迟到回执后应把最新手改稿同步回草稿');
+
+      const beforeSwitch='切到 B 前的 A 手改稿';
+      body().onChange({target:{value:beforeSwitch}});ui.render();
+      ui.button('按示例重新生成').props.onClick();ui.render();
+      armHold();
+      const pendingSwitch=ui.button('使用生成稿').props.onClick();
+      await startedPromise;
+      promptItem(ui,'重生成记录B').props.onClick();ui.render();
+      assert.equal(body().value,'B 记录正文','切换后显示 B 的正文');
+      releaseHold();await pendingSwitch;await flush();
+      assert.equal(body().value,'B 记录正文','A 的迟到回执不得抢回当前 B');
+      assert.equal(readDraft(local,id,'regen-record').text,beforeSwitch,'A 的手改稿仍在后台同步到自己的草稿');
+      promptItem(ui,'重生成保护记录').props.onClick();ui.render();
+      assert.equal(body().value,beforeSwitch,'切回 A 后仍保留手改稿');
+
+      const reopened=harness('ChatPromptEditor',id,props,{api:isolatedPromptApi(local)});
+      await reopened.mount();await flush();await reopened.mount();await flush();
+      const reopenedBody=reopened.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      assert.equal(reopenedBody.value,beforeSwitch,'关闭再开恢复到最新手改稿');
+      assert(JSON.stringify(reopened.render()).includes('已恢复草稿'),'恢复草稿使用清楚文案');
+      assert(!JSON.stringify(ui.render()).includes('已恢复该模板的稿'),'不得出现生硬旧文案');
+
+      upsertUserTemplate(local,{id:'plain-protect',title:'纯文本手改保护',text:'默认原文',required:[],optional:[],scene:['free']});
+      const plainId='prompt-regenerate-plain';sessionMap.set(plainId,{id:plainId,header:{agentPreset:'pentest'}});
+      const plain=harness('ChatPromptEditor',plainId,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api:isolatedPromptApi(local)});
+      await plain.mount();await flush();
+      plain.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await plain.mount();await flush();
+      promptItem(plain,'纯文本手改保护').props.onClick();plain.render();
+      const plainBody=()=>plain.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      plainBody().onChange({target:{value:'纯文本手改稿'}});plain.render();
+      let plainHtml=JSON.stringify(plain.render());
+      assert(!plainHtml.includes('填写空白')&&!plainHtml.includes('按示例重新生成'),'无变量普通记录不显示无意义“填写空白”');
+      assert(plain.button('恢复原文'),'纯文本记录提供明确的恢复原文动作');
+      plain.button('恢复原文').props.onClick();plain.render();
+      assert(plain.button('保留手改稿')&&plain.button('使用原文稿'),'恢复原文前也需确认保留手改稿');
+      plain.button('保留手改稿').props.onClick();plain.render();
+      assert.equal(plainBody().value,'纯文本手改稿');
+      plain.button('恢复原文').props.onClick();plain.render();
+      await plain.button('使用原文稿').props.onClick();await flush();
+      assert.equal(plainBody().value,'默认原文');
+      assert.equal(readDraft(local,plainId,'plain-protect').previousDraft.text,'纯文本手改稿');
+      await plain.button('恢复上一稿').props.onClick();await flush();
+      assert.equal(plainBody().value,'纯文本手改稿');
+      assert.equal(readUserTemplate(local,'regen-record').text,templateBefore.text,'整个流程不改正式记录');
+    }finally{local.close();}
+  });
+
+  await test('narrow list return reopens the same record without reloading or losing its draft', async () => {
+    const flush=async()=>{for(let i=0;i<10;i+=1)await new Promise(setImmediate);};
+    const session=(id)=>{sessionMap.set(id,{id,header:{agentPreset:'pentest'}});return id;};
+    const props={open:true,mode:'regular',scene:'free',onClose:function(){}};
+    assert.ok(source.includes('@container dsh-prompt (max-width:759px)'),'窄容器断点规则存在');
+    assert.ok(source.includes('.dsh-prompt-body.is-editing .dsh-prompt-list'),'窄窗详情隐藏列表');
+    assert.ok(source.includes(".dsh-prompt-titlebar .dsh-prompt-back{display:inline-flex}"),'窄窗详情提供返回列表');
+    assert.ok(source.includes("templateFocus.current='selected';updateBrowsing(true)"),'返回列表后焦点优先回原条目，不在时回搜索框');
+    assert.ok(source.includes(".dsh-prompt-items button.is-active")&&source.includes('templateSearch.current'),'焦点回退链真实存在');
+    assert.ok(source.includes('data-prompt-row-id'),'列表行暴露稳定记录标识');
+    assert.ok(source.includes('.dsh-prompt-foot-status{flex:1 1 120px'),'底栏按状态、名称和操作分组');
+    assert.ok(source.includes('.dsh-prompt-foot-actions{display:flex'),'操作组保持主操作在末端');
+    assert.ok(source.includes('.dsh-prompt-modes{display:inline-flex;flex-shrink:0;'),'编辑模式栏不得被纵向压缩到不可见');
+    assert.ok(source.includes('.dsh-prompt-full{display:flex;flex:1 1 250px;'),'正文区可在窄高度收缩，让提示和操作完整可见');
+    assert.ok(source.includes('.dsh-prompt-main>.dsh-prompt-conflict{flex-shrink:0}'),'失败提示本身不得被压缩');
+
+    const local=openStore(':memory:');
+    try{
+      for(const [id,title,text] of [['narrow-a','窄窗记录 A','A 原文'],['narrow-b','窄窗记录 B','B 原文']])upsertUserTemplate(local,{id,title,text,required:[],optional:[],scene:['free']});
+      const id=session('prompt-narrow-reopen');
+      const ui=harness('ChatPromptEditor',id,props,{api:isolatedPromptApi(local)});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      const bodyClass=()=>ui.find(n=>n.props&&String(n.props.className||'').startsWith('dsh-prompt-body')).props.className;
+      const foot=()=>ui.find(n=>n.props&&String(n.props.className||'').startsWith('dsh-prompt-foot')).props.className;
+      const back=()=>ui.find(n=>n.type==='button'&&String(n.props.className||'')==='dsh-prompt-back');
+      promptItem(ui,'窄窗记录 A').props.onClick();ui.render();
+      assert(bodyClass().includes('is-editing')&&foot().includes('is-editing'),'打开详情显示编辑底栏');
+      body().onChange({target:{value:'A 未提交草稿\n保留'}});ui.render();
+      const listCount=()=>ui.calls.filter(call=>call[0]==='prompt.library'&&call[1].action==='list').length;
+      const saveCount=()=>ui.calls.filter(call=>call[0]==='prompt.draft'&&call[1].action==='save').length;
+      let lists=listCount(),saves=saveCount();
+      back().props.onClick();ui.render();
+      assert(!bodyClass().includes('is-editing')&&!foot().includes('is-editing'),'返回列表切回浏览态');
+      assert(promptItem(ui,'窄窗记录 A'),'返回后仍保留搜索词、页码和列表行');
+      promptItem(ui,'窄窗记录 A').props.onClick();ui.render();
+      assert(bodyClass().includes('is-editing'),'同一条再次点击恢复详情和编辑底栏');
+      assert.equal(body().value,'A 未提交草稿\n保留','同条重开复用内存草稿');
+      assert.equal(listCount(),lists,'同条重开不重新加载列表');assert.equal(saveCount(),saves,'同条重开不触发保存');
+      promptItem(ui,'窄窗记录 A').props.onClick();ui.render();
+      assert.equal(body().value,'A 未提交草稿\n保留','详情已可见时同条点击保持正文');
+      back().props.onClick();ui.render();
+      promptItem(ui,'窄窗记录 B').props.onClick();ui.render();
+      assert.equal(body().value,'B 原文');
+      body().onChange({target:{value:'B 未提交草稿'}});ui.render();
+      back().props.onClick();ui.render();
+      promptItem(ui,'窄窗记录 A').props.onClick();ui.render();
+      assert.equal(body().value,'A 未提交草稿\n保留','A 与 B 草稿互相隔离');
+      back().props.onClick();ui.render();
+      promptItem(ui,'窄窗记录 B').props.onClick();ui.render();
+      assert.equal(body().value,'B 未提交草稿');
+      await flush();
+      assert.equal(readDraft(local,id,'narrow-a')?.text,'A 未提交草稿\n保留');
+      assert.equal(readDraft(local,id,'narrow-b')?.text,'B 未提交草稿');
+    }finally{local.close();}
+
+    const single=openStore(':memory:');
+    try{
+      upsertUserTemplate(single,{id:'narrow-single-record',title:'唯一窄窗记录',text:'唯一原文',required:[],optional:[],scene:['free']});
+      const id=session('prompt-narrow-single');
+      const ui=harness('ChatPromptEditor',id,props,{api:isolatedPromptApi(single)});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      const search=ui.find(n=>n.props&&n.props['aria-label']==='模板搜索');
+      search.props.onChange({target:{value:'唯一'}});ui.render();
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      promptItem(ui,'唯一窄窗记录').props.onClick();ui.render();
+      body().onChange({target:{value:'筛选后的单一记录草稿'}});ui.render();
+      const lists=ui.calls.filter(call=>call[0]==='prompt.library'&&call[1].action==='list').length;
+      ui.find(n=>n.type==='button'&&String(n.props.className||'')==='dsh-prompt-back').props.onClick();ui.render();
+      assert.equal(ui.find(n=>n.props&&n.props['aria-label']==='模板搜索').props.value,'唯一','返回保留筛选词');
+      promptItem(ui,'唯一窄窗记录').props.onClick();ui.render();
+      assert.equal(body().value,'筛选后的单一记录草稿');
+      assert.equal(ui.calls.filter(call=>call[0]==='prompt.library'&&call[1].action==='list').length,lists,'筛选后同条重开不重载列表');
+    }finally{single.close();}
+
+    const saved=openStore(':memory:');
+    try{
+      const id=session('prompt-narrow-lastpage');
+      for(let index=0;index<31;index+=1)upsertUserTemplate(saved,{id:'narrow-page-'+String(index).padStart(2,'0'),title:'窄窗分页记录'+String(index).padStart(2,'0'),text:'原文 '+index,required:[],optional:[],scene:['free']});
+      const ui=harness('ChatPromptEditor',id,props,{api:isolatedPromptApi(saved)});
+      await ui.mount();await flush();
+      ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+      await ui.mount();await flush();
+      const firstPageTitles=promptTitles(ui);
+      assert.equal(firstPageTitles.length,30);
+      await ui.button('加载更多').props.onClick();await flush();ui.render();
+      const allTitles=promptTitles(ui);
+      assert.equal(allTitles.length,31);
+      const lastTitle=allTitles.find(title=>!firstPageTitles.includes(title));
+      assert(lastTitle,'末页存在一条未在首屏的窄窗记录');
+      const body=()=>ui.find(n=>n.props&&n.props['aria-label']==='指令正文').props;
+      const lists=ui.calls.filter(call=>call[0]==='prompt.library'&&call[1].action==='list').length;
+      promptItem(ui,lastTitle).props.onClick();ui.render();
+      body().onChange({target:{value:'末页最后一条记录草稿'}});ui.render();
+      ui.find(n=>n.type==='button'&&String(n.props.className||'')==='dsh-prompt-back').props.onClick();ui.render();
+      assert(promptItem(ui,lastTitle),'返回仍停在加载更多后的完整列表');
+      promptItem(ui,lastTitle).props.onClick();ui.render();
+      assert.equal(body().value,'末页最后一条记录草稿');
+      assert.equal(ui.calls.filter(call=>call[0]==='prompt.library'&&call[1].action==='list').length,lists,'末页同条重开不重新分页读取');
+    }finally{saved.close();}
+  });
+
+  await test('prompt list times use the local timezone and invalid timestamps say so', async () => {
+    const oldTz=process.env.TZ;
+    process.env.TZ='Asia/Hong_Kong';
+    const local=openStore(':memory:');
+    const flush=async()=>{for(let i=0;i<8;i+=1)await new Promise(setImmediate);};
+    try{
+      upsertUserTemplate(local,{id:'time-record',title:'时间显示记录',text:'正文',required:[],optional:[],scene:['free']});
+      const show=async(sessionId,stamp)=>{
+        local.db.prepare('UPDATE prompt_user_templates SET updated_at=? WHERE id=?').run(stamp,'time-record');
+        sessionMap.set(sessionId,{id:sessionId,header:{agentPreset:'pentest'}});
+        const ui=harness('ChatPromptEditor',sessionId,{open:true,mode:'regular',scene:'free',onClose:function(){}},{api:isolatedPromptApi(local)});
+        await ui.mount();await flush();
+        ui.find(n=>n.props&&n.props.role==='tab'&&n.children.includes('我的')).props.onClick();
+        await ui.mount();await flush();
+        return JSON.stringify(ui.render());
+      };
+      let html=await show('prompt-time-hk-day','2026-12-15T02:35:00.000Z');
+      assert(html.includes('2026-12-15 10:35'),'香港本地时间同日 10:35');
+      assert(!html.includes('02:35'),'不得直接截取 UTC 时间');
+      html=await show('prompt-time-hk-midnight','2026-12-15T18:30:00.000Z');
+      assert(html.includes('2026-12-16 02:30'),'跨午夜转换到次日 02:30');
+      html=await show('prompt-time-invalid','not-a-timestamp');
+      assert(html.includes('时间未知')&&!html.includes('Invalid Date'),'无效值显示时间未知');
+      assert(!source.includes('已恢复该模板的稿'),'生硬恢复文案已替换为“已恢复草稿”');
+      assert(source.includes("'新副本名称'"),'另存输入使用“新副本名称”');
+      assert(source.indexOf('if(!node.open)node.showModal()') < source.indexOf('if(focusDone.current)return;'),
+        '先打开模态框再设置初始焦点，避免 showModal 把焦点抢到关闭按钮');
+    }finally{local.close();process.env.TZ=oldTz;}
   });
 } finally {
   for (const dispose of disposers.reverse()) await dispose();

@@ -981,6 +981,17 @@ export function selectAnalysisMethod(store, sessionId, input = {}) {
   const revision = Number(row?.revision) || 0
   if (input.expectedRevision !== undefined && Number(input.expectedRevision) !== revision)
     throw Object.assign(new Error('方法选择已被其他窗口更新'), { code: 'selection-conflict', revision })
+  if (row?.next_json) {
+    const current = normalizeSelection(parse(row.next_json))
+    const sameReference = (left, right) => String(left?.ownerKey || '') === String(right?.ownerKey || '')
+      && String(left?.id || '') === String(right?.id || '')
+      && Number(left?.version) === Number(right?.version)
+      && String(left?.digest || '') === String(right?.digest || '')
+    const equivalent = current.mode === selection.mode
+      && (selection.mode !== 'reference' || sameReference(current.methodRef, selection.methodRef))
+      && (selection.mode !== 'legacy-flow' || sameReference(current.legacyRef, selection.legacyRef))
+    if (equivalent) return { selection: current, revision, reused: true }
+  }
   const nextRevision = revision + 1
   store.db.prepare(`INSERT INTO saker_analysis_method_selection(session_id,owner_key,next_json,revision,updated_at)
     VALUES(?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET owner_key=excluded.owner_key,next_json=excluded.next_json,
@@ -1044,10 +1055,6 @@ export function finishAnalysisTurn(store, sessionId, reason = '') {
   const selection = normalizeSelection(parse(active.selection))
   const currentRevision = Number(row?.revision) || 0
   const rejected = /reject|aborted|cancel/i.test(String(reason || ''))
-  if (!rejected && currentRevision === Number(active.revision)) {
-    store.db.prepare(`UPDATE saker_analysis_method_selection SET next_json=NULL,revision=revision+1,updated_at=?
-      WHERE session_id=?`).run(now(), id)
-  }
   store.db.prepare(`UPDATE saker_analysis_method_active SET state='ended',ended_at=?,end_reason=? WHERE session_id=?`)
     .run(now(), String(reason || ''), id)
   return { selection, revision: currentRevision, rejected }
@@ -1088,7 +1095,7 @@ export function analysisMethodPrompt(store, sessionId) {
     return '本轮参考方法版本不可读取；保留当前问题与材料，明确说明方法版本缺失，不伪造步骤。'
   }
   if (current.mode === 'recommend') {
-    return '本轮方法=按问题推荐（旧会话兼容）。优先按 Web 安全测试处理授权范围内的侦察、JS/API、参数面和证据；不要自动创建案例或比赛任务，也不要一次加载全部模块。'
+    return '本轮会话模式=智能判断。根据当前问题与已有材料，从内置或个人方法中选择最合适的步骤、模块和证据要求；不要固定按某一种方法执行，也不要把未读材料写成事实。不得自动创建案例或比赛任务，不要一次加载全部模块。'
   }
   return ''
 }

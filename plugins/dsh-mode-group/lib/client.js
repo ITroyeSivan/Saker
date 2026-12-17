@@ -11,6 +11,7 @@ var module = { exports: {} }; var exports = module.exports;
 var SAKER_UI_KIT_CSS = "/* 5.7 共享组件层：Button / Input / Select / Badge / DataTable / Drawer / InlineNotice / EmptyState\n   单一来源：shared/ui-kit/ui-kit.css（令牌见 shared/ui-kit/ui-kit.json）。\n   由 scripts/sync-ui-kit.mjs 注入到各产品插件；插件里的同类尺寸规则应删除，避免双写。 */\n.saker-ui-btn{height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px}\n.saker-ui-input{height:36px;border-radius:6px}\n.saker-ui-select{height:32px;border-radius:6px}\n.saker-ui-table td{height:38px}\n.saker-ui-badge{border-radius:6px;font-size:12px;line-height:1.5}\n.saker-ui-drawer{border-radius:12px}\n.saker-ui-notice{border-radius:6px;font-size:inherit;line-height:1.5}\n.saker-ui-empty{border-radius:6px;font-size:inherit;line-height:1.5}\n/* 现有插件类别名：与 canonical 类共用同一套尺寸 */\n.dsh-chat-panel-head button,.dsh-chat-actions button,.dsh-chat-task-status button,.dsh-task-nav button,.dsh-task-actions button{height:32px;display:inline-flex;align-items:center;justify-content:center}\n.dsh-prompt-io button,.dsh-prompt-more,.dsh-prompt-scopes button,.dsh-prompt-modes button,.dsh-prompt-foot button{height:32px;display:inline-flex;align-items:center;justify-content:center}\n.dsh-materials-tools button,.dsh-materials-types button,.dsh-materials-foot button,.dsh-materials-table td button{height:32px;display:inline-flex;align-items:center;justify-content:center}\n.dsh-materials-new button,.dsh-materials-import-actions button,.dsh-execution-tools>button,.dsh-test-content-actions button,.dsh-rtr-btn{height:32px;display:inline-flex;align-items:center;justify-content:center}\n.dsh-task-nav select,.dsh-materials-tools select,.dsh-rtr-select{height:32px}\n.dsh-prompt-saveas input,.dsh-prompt-list input[type=search],.dsh-prompt-field input{height:36px}\n.dsh-materials-tools input[type=search],.dsh-materials-import input,.dsh-task-field input,.dsh-rtr-search{height:36px}\n.dsh-materials-table td{height:38px}\n.dsh-chat-setup svg,.dsh-task-workspace svg{width:16px;height:16px}\n.dsh-hnt-btn,.dsh-hnt-tab{height:32px}\n.dsh-hnt-input{height:36px}\n.dsh-hnt-select{height:32px}\n.dsh-mcs-btn,.dsh-mcs-iconbtn,.dsh-mcs-toolscount--btn{height:32px}\n.dsh-mcs-field input,.dsh-mcs-pairrow input,.dsh-mcs-search{height:36px}\n.dsh-mcs-field select,.dsh-mcs-seg button{height:32px}\n.dsh-sp-chip.is-btn{height:32px}\n.dsh-mg-chip{height:32px}\n/* 内联 style 插件（sec-config / skill-browse）：根容器打 data-saker-ui，\n   控件尺寸由共享层统一给，插件自己的 helper 不再写 height。 */\n[data-saker-ui] button{height:32px}\n[data-saker-ui] input:not([type=checkbox]):not([type=radio]):not([type=file]){height:36px}";
 /* SAKER-UI-KIT:END */
 var React = require("react");
+var ReactDOM = require("react-dom");
 var useState = React.useState, useEffect = React.useEffect, useRef = React.useRef, useCallback = React.useCallback;
 
 var PRO_IDS = ["pentest"];
@@ -207,9 +208,24 @@ var SCENE_BY_PRESET = { pentest: "free", "ctf-solver": "free" };
 var sceneToken = "";
 var sceneApiBase = "";
 var SCENE_API_BASES = ["/dsh-redteam-results", "/api/dsh-redteam-results"];
+var SCENE_API_PROBE_TIMEOUT_MS = 8000;
+var SCENE_API_TIMEOUT_MS = 300000;
 var pendingOpenedScene = null;
 var activeSceneController = null;
 var workspaceHookInstalled = false;
+function fetchScene(url, options, timeoutMs) {
+	options = options || {};
+	if (typeof AbortController !== "function") return fetch(url, options);
+	var controller = new AbortController();
+	var timer = setTimeout(function () { try { controller.abort(); } catch (_error) {} }, timeoutMs);
+	return fetch(url, Object.assign({}, options, { signal: controller.signal })).then(function (response) {
+		clearTimeout(timer);
+		return response;
+	}, function (error) {
+		clearTimeout(timer);
+		throw error;
+	});
+}
 function draftOrAttachmentsPresent() {
 	try {
 		var card = document.querySelector("[data-composer-card]");
@@ -223,7 +239,7 @@ function draftOrAttachmentsPresent() {
 function sceneApi(endpoint, payload) {
 	var request = { endpoint: endpoint, payload: payload || {} };
 	function fetchToken(base) {
-		return fetch(base + "/csrf", { credentials: "same-origin" })
+		return fetchScene(base + "/csrf", { credentials: "same-origin" }, SCENE_API_PROBE_TIMEOUT_MS)
 			.then(function (response) {
 				if (!response.ok) throw new Error("读取场景 CSRF 失败：HTTP " + response.status);
 				return response.json();
@@ -251,12 +267,12 @@ function sceneApi(endpoint, payload) {
 		});
 	}
 	function send(token) {
-		return fetch(sceneApiBase + "/" + endpoint, {
+		return fetchScene(sceneApiBase + "/" + endpoint, {
 			method: "POST",
 			credentials: "same-origin",
 			headers: { "content-type": "application/json", "x-dsh-csrf": token },
 			body: JSON.stringify(request.payload)
-		}).then(function (response) {
+		}, SCENE_API_TIMEOUT_MS).then(function (response) {
 			return response.json().catch(function () { return { ok: false, error: "HTTP " + response.status }; }).then(function (body) {
 				return { response: response, body: body };
 			});
@@ -292,31 +308,265 @@ function sceneApi(endpoint, payload) {
 			}
 			return result;
 		});
+	}).catch(function (error) {
+		if (error && error.name === "AbortError") {
+			var timeoutError = new Error("场景本机接口响应超时；请重新读取，未自动重试");
+			timeoutError.code = "request_timeout";
+			timeoutError.uncertain = true;
+			throw timeoutError;
+		}
+		throw error;
 	});
 }
-function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSession) {
-	var state = { scenes: SCENE_DEFS.slice(), presets: [], currentScene: "", currentPreset: "", canSwitchInPlace: false, ready: false, busy: false, error: null, pendingTaskChoice: null };
+function selectHostPreset(remote, sessionId, preset) {
+	return Promise.resolve(remote.agentPresets.select(sessionId, preset)).then(function (result) {
+		if (result && result.ok === false) {
+			var failure = new Error(result.error && result.error.message || "切换会话模式失败");
+			failure.code = result.error && result.error.code;
+			throw failure;
+		}
+		return result && Object.prototype.hasOwnProperty.call(result, "value") ? result.value : preset;
+	});
+}
+function methodDisplayTitle(method) {
+	var title = String(method && (method.title || method.id) || "方法").trim();
+	return title.replace(/\s+v\d+$/i, "").trim() || title;
+}
+function methodOwnerKey(method) {
+	return String(method && (method.ref && method.ref.ownerKey || method.ownerKey || method.source) || "personal");
+}
+function methodOwnerLabel(method) { return methodOwnerKey(method) === "builtin" ? "内置" : "个人"; }
+function methodRef(method) {
+	if (method && method.ref) return method.ref;
+	return { ownerKey: methodOwnerKey(method), id: String(method && method.id || ""),
+		version: Number(method && method.version) || 1, digest: String(method && method.digest || "") };
+}
+function methodDescription(method) {
+	var guide = method && method.guide || {};
+	return String(guide.useWhen || guide.situation || method && method.applicability || "按当前问题与已有材料使用。")
+		.replace(/\s+/g, " ").trim();
+}
+function methodOptionId(method) {
+	var ref = methodRef(method);
+	return "method:" + String(ref.ownerKey || "personal") + ":" + String(ref.id || "");
+}
+function uniqueMethods(methods) {
+	var seen = Object.create(null);
+	return (Array.isArray(methods) ? methods : []).filter(function (method) {
+		var key = methodOptionId(method);
+		if (seen[key]) return false;
+		seen[key] = true;
+		return true;
+	});
+}
+function modeMatchesQuery(parts, query) {
+	var needle = String(query || "").trim().toLowerCase();
+	if (!needle) return true;
+	return (Array.isArray(parts) ? parts : [parts]).map(function (part) {
+		return String(part || "").toLowerCase();
+	}).join(" ").indexOf(needle) >= 0;
+}
+function methodChoiceFor(option) {
+	if (option && option.kind === "recommend") return { mode: "recommend", methodRef: null };
+	return { mode: "reference", methodRef: methodRef(option && option.method) };
+}
+function methodSelected(choice, method) {
+	if (!choice || choice.mode !== "reference" || !choice.methodRef) return false;
+	var ref = methodRef(method);
+	return String(choice.methodRef.id || "") === String(ref.id || "")
+		&& String(choice.methodRef.ownerKey || methodOwnerKey(method)) === String(ref.ownerKey || "personal");
+}
+function notifyModeChanged(sessionId) {
+	try {
+		if (typeof window !== "undefined" && typeof window.dispatchEvent === "function")
+			window.dispatchEvent(new CustomEvent("saker-session-mode-changed", { detail: { sessionId: sessionId } }));
+	} catch { /* browser-only notification */ }
+}
+function portalToBody(node) {
+	try {
+		if (typeof document !== "undefined" && document.body) return ReactDOM.createPortal(node, document.body);
+	} catch { /* portal is an Electron browser capability, not a state dependency */ }
+	return node;
+}
+function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSession, options) {
+	var state = {
+		scenes: SCENE_DEFS.slice(), presets: [], currentScene: "", currentPreset: "", canSwitchInPlace: false,
+		ready: false, busy: false, error: null, pendingTaskChoice: null, sessionId: "", currentSessionBlank: false,
+		currentRunning: false, saker: false, methods: [], methodChoice: null, methodActive: null, selectedMethod: null,
+		methodRevision: 0, methodLocked: false, methodLoaded: false, methodReadError: null, methodBusy: false,
+		methodError: null, lastAttempt: null, pendingWrite: null
+	};
 	var subs = [];
-	var refreshGeneration = 0, selectGeneration = 0;
+	var refreshGeneration = 0, selectGeneration = 0, methodGeneration = 0;
+	var commandTimeoutMs = options && Number(options.commandTimeoutMs) > 0 ? Number(options.commandTimeoutMs) : 15000;
 	function snap() { return state; }
 	function set(patch) { state = Object.assign({}, state, patch); subs.forEach(function (fn) { fn(state); }); }
 	function subscribe(fn) { subs.push(fn); return function () { subs = subs.filter(function (x) { return x !== fn; }); }; }
+	function withRequestTimeout(work) {
+		var timer = 0;
+		return Promise.race([
+			Promise.resolve(work),
+			new Promise(function (_resolve, reject) {
+				timer = setTimeout(function () {
+					var error = new Error("保存请求超时，结果待确认");
+					error.code = "request_timeout";
+					error.uncertain = true;
+					reject(error);
+				}, commandTimeoutMs);
+			})
+		]).finally(function () { clearTimeout(timer); });
+	}
+	function isUncertainWriteError(error) {
+		var code = String(error && error.code || "");
+		return !!(error && (error.uncertain === true || error.transport === true
+			|| code === "request_timeout" || code === "ECONNRESET" || code === "ETIMEDOUT"
+			|| /timeout|timed out|network|fetch failed|AbortError|网络|连接/i.test(msgOf(error))));
+	}
+	function choiceMatchesReadback(choice, option) {
+		if (option && option.kind === "recommend")
+			return !!(choice && choice.mode === "recommend");
+		return !!(state.selectedMethod && methodSelected(choice, option && option.method));
+	}
+	function pendingWriteMatchesReadback(pending) {
+		if (!pending || String(state.sessionId || "") !== String(pending.sessionId || "")) return false;
+		if (pending.kind === "general") {
+			var target = String(pending.target || "");
+			return target === "standard"
+				? state.currentPreset === "standard" || state.currentPreset === "chat"
+				: SCENE_IDS.indexOf(target) >= 0 ? state.currentScene === target : state.currentPreset === target;
+		}
+		if (String(state.sessionId || "") !== String(pending.sourceSessionId || pending.sessionId || "")) return false;
+		if (!state.methodLoaded || state.methodReadError) return false;
+		var beforeRevision = Number(pending.beforeRevision);
+		var revisionAdvanced = Number.isFinite(beforeRevision)
+			? Number(state.methodRevision) > beforeRevision : true;
+		return revisionAdvanced && choiceMatchesReadback(state.methodChoice, pending.option);
+	}
+	function markWriteUncertain(pending) {
+		var message = "保存结果待确认。请先重新读取，未确认前不会重复写入。";
+		pending.operationId = pending.operationId
+			|| "mode-write-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+		pending.operation = pending.kind === "method"
+			? (pending.option && pending.option.kind === "recommend" ? "method:recommend"
+				: "method:" + methodOptionId(pending.option && pending.option.method))
+			: "general:" + String(pending.target || "");
+		set({
+			busy: false, methodBusy: false, pendingWrite: pending, lastAttempt: null,
+			error: pending.kind === "general" ? message : null,
+			methodError: pending.kind === "method" ? message : null
+		});
+		return reconcilePendingWrite();
+	}
+	function reconcilePendingWrite() {
+		var pending = state.pendingWrite;
+		if (!pending) return Promise.resolve(false);
+		return refresh().then(function () {
+			if (state.pendingWrite !== pending) return false;
+			if (!pendingWriteMatchesReadback(pending)) {
+				var message = "保存结果待确认：服务器尚未回读到所选模式，未确认前不会重复写入。";
+				set(pending.kind === "general" ? { error: message } : { methodError: message });
+				return false;
+			}
+			set({ pendingWrite: null, lastAttempt: null, error: pending.kind === "general" ? null : state.error,
+				methodError: pending.kind === "method" ? null : state.methodError });
+			notifyModeChanged(pending.sessionId);
+			return true;
+		}).catch(function (error) {
+			var message = "保存结果待确认：重新读取失败（" + msgOf(error) + "），未确认前不会重复写入。";
+			set(pending.kind === "general" ? { error: message } : { methodError: message });
+			return false;
+		});
+	}
+	function returnToOriginal() {
+		var pending = state.pendingWrite;
+		if (!pending || !pending.sourceSessionId || String(pending.sourceSessionId) === String(state.sessionId || ""))
+			return Promise.resolve(true);
+		if (!uiWorkspace || typeof uiWorkspace.openSession !== "function") return Promise.resolve(false);
+		return Promise.resolve(uiWorkspace.openSession(pending.sourceSessionId)).then(function () {
+			return refresh();
+		}).then(function () { return String(state.pendingWrite && state.pendingWrite.sourceSessionId || "") === String(state.sessionId || ""); })
+			.catch(function (error) {
+				var message = "返回原会话失败：" + msgOf(error);
+				set(pending.kind === "general" ? { error: message } : { methodError: message });
+				return false;
+			});
+	}
+	function loadMethods(sessionId) {
+		var context = sessionId ? { sessionId: sessionId, entrySessionId: sessionId } : {};
+		return sceneApi("workbench.query", { kind: "analysisMethods.list", context: context, filter: {}, page: { limit: 100 } })
+			.then(function (result) {
+				if (!result || result.ok === false) throw new Error(result && result.error || "方法列表未读取");
+				return {
+					rows: Array.isArray(result.data) ? result.data : [],
+					choice: result.nextChoice || null,
+					active: result.activeSelection || null,
+					selectedMethod: result.selectedMethod || null,
+					revision: Number(result.selectionRevision) || 0,
+					locked: result.selectionLocked === true
+				};
+			}).catch(function (error) { return { error: msgOf(error) }; });
+	}
 	function refresh() {
 		var s = currentSession();
 		var generation = ++refreshGeneration;
 		var sessionId = s && s.id;
-		var sceneRequest = sessionId ? sceneApi("scene.get", { sessionId: sessionId, hasDraft: draftOrAttachmentsPresent() }) : Promise.resolve(null);
-		return Promise.all([remote.agentPresets.list(), sceneRequest]).then(function (out) {
-			if (generation !== refreshGeneration || (currentSession() && currentSession().id) !== sessionId) return;
-			var presets = (out[0] && out[0].value && out[0].value.presets || []).filter(function (p) {
-				return SCENE_IDS.every(function (id) { return SCENE_DEFS.find(function (d) { return d.id === id; }).preset !== p.id; }) || p.id === "standard";
+		if (String(state.sessionId || "") !== String(sessionId || "")) {
+			var retainedPending = state.pendingWrite;
+			methodGeneration += 1;
+			selectGeneration += 1;
+			set({ sessionId: String(sessionId || ""), methods: [], methodChoice: null, methodActive: null,
+				selectedMethod: null, methodRevision: 0, methodLocked: false, methodLoaded: false,
+				methodReadError: null, busy: false, methodBusy: false,
+				methodError: retainedPending && retainedPending.kind === "method" ? state.methodError : null,
+				error: retainedPending && retainedPending.kind === "general" ? state.error : null,
+				lastAttempt: null,
+				currentSessionBlank: !!(s && s.blank), currentRunning: !!(s && s.running) });
+		}
+		var sceneRequest = sessionId
+			? sceneApi("scene.get", { sessionId: sessionId, hasDraft: draftOrAttachmentsPresent() })
+				.catch(function (error) { return { __error: msgOf(error) }; })
+			: Promise.resolve(null);
+		var presetsRequest = remote.agentPresets.list()
+			.catch(function (error) { return { ok: false, error: { message: msgOf(error) } }; });
+		var methodRequest = loadMethods(sessionId);
+		return Promise.all([presetsRequest, sceneRequest, methodRequest]).then(function (out) {
+			if (generation !== refreshGeneration) return;
+			var active = currentSession();
+			if ((active && active.id || "") !== (sessionId || "")) return;
+			var presetsResult = out[0];
+			var presetsError = presetsResult && presetsResult.ok === false
+				? String(presetsResult.error && presetsResult.error.message || "读取会话模式失败") : "";
+			var presets = presetsResult && presetsResult.value && Array.isArray(presetsResult.value.presets)
+				? presetsResult.value.presets : [];
+			var view = out[1] || null;
+			var methods = out[2] || { error: "方法列表未读取" };
+			var preset = active && active.agentPreset
+				|| (presets.find(function (p) { return p.isDefault; }) || presets[0] || {}).id || "";
+			var sceneView = view && view.saker === true ? view : null;
+			if (sceneView && sceneView.presetId) preset = sceneView.presetId;
+			var sceneError = view && (view.__error || view.error) || presetsError || null;
+			set({
+				currentScene: sceneView ? (sceneView.scene && sceneView.scene.id || sceneView.sceneId || SCENE_BY_PRESET[preset] || "") : "",
+				currentPreset: preset,
+				canSwitchInPlace: !!(sceneView && sceneView.canSwitchInPlace === true),
+				presets: presets,
+				ready: true,
+				error: sceneError,
+				saker: !!sceneView,
+				sessionId: String(sessionId || ""),
+				currentSessionBlank: !!(active && active.blank),
+				currentRunning: !!(active && active.running) || !!(sceneView && sceneView.task && sceneView.task.agentRunning),
+				methods: methods.error ? [] : methods.rows,
+				methodChoice: methods.error ? null : methods.choice,
+				methodActive: methods.error ? null : methods.active,
+				selectedMethod: methods.error ? null : methods.selectedMethod,
+				methodRevision: methods.error ? 0 : methods.revision,
+				methodLocked: methods.error ? false : (methods.locked || !!(sceneView && sceneView.task && sceneView.task.agentRunning)),
+				methodLoaded: !methods.error,
+				methodReadError: methods.error || null,
+				methodBusy: state.methodBusy && String(state.sessionId || "") === String(sessionId || "")
 			});
-			var view = out[1];
-			var preset = s && s.agentPreset || (presets.find(function (p) { return p.isDefault; }) || presets[0] || {}).id || "";
-			if (view && view.saker) {
-				set({ currentScene: view.scene && view.scene.id || view.sceneId || SCENE_BY_PRESET[preset] || "", currentPreset: preset, canSwitchInPlace: view.canSwitchInPlace === true, presets: presets, ready: true, error: null });
-			} else set({ currentScene: "", currentPreset: preset, canSwitchInPlace: false, presets: presets, ready: true, error: null });
-		}).catch(function (error) { set({ ready: true, error: msgOf(error) }); });
+		}).catch(function (error) { set({ ready: true, error: msgOf(error), methodBusy: false }); });
 	}
 	function openCreated(sessionId, expectedCurrentId) {
 		var now = currentSession();
@@ -330,12 +580,32 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 			return current && current.id !== expectedCurrentId ? current.id : sessionId;
 		});
 	}
+	function waitForMainSessionChange(expectedId) {
+		return new Promise(function (resolve) {
+			var attempts = 0;
+			function check() {
+				var current = currentSession();
+				if (current && current.id !== expectedId) return resolve(current.id);
+				attempts += 1;
+				if (attempts >= 40) return resolve("");
+				setTimeout(check, 50);
+			}
+			check();
+		});
+	}
+	function waitForCurrentSessionId(targetId, attemptsLeft) {
+		var current = currentSession();
+		if (current && current.id === targetId) return Promise.resolve(true);
+		if (!attemptsLeft) return Promise.resolve(false);
+		return new Promise(function (resolve) { setTimeout(resolve, 50); })
+			.then(function () { return waitForCurrentSessionId(targetId, attemptsLeft - 1); });
+	}
 	function ensureOpenedScene(sessionId, targetScene, targetPreset, expectedCurrentId) {
 		if (!sessionId || sessionId === expectedCurrentId) return Promise.resolve(sessionId);
 		return sceneApi("scene.get", { sessionId: sessionId, hasDraft: false }).then(function (view) {
 			if (view && view.saker === true && view.sceneId === targetScene && view.presetId === targetPreset)
 				return sessionId;
-			return remote.agentPresets.select(sessionId, targetPreset).then(function () {
+			return selectHostPreset(remote, sessionId, targetPreset).then(function () {
 				return sceneApi("scene.bind", {
 					sessionId: sessionId, scene: targetScene, expectedRevision: Number(view?.sceneRevision) || 0,
 					requestId: "scene-rebind-" + Date.now() + "-" + Math.random().toString(36).slice(2),
@@ -362,9 +632,15 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 		if (!workspaceId && summary && summary.id) {
 			try {
 				var workspaceState = workspaceList && workspaceList.getSnapshot && workspaceList.getSnapshot();
-				workspaceId = workspaceState && (workspaceState.items || []).find(function (item) {
+				var matchedWorkspace = workspaceState && (workspaceState.items || []).find(function (item) {
 					return Array.isArray(item.sessionIds) && item.sessionIds.includes(summary.id);
-				})?.workspaceId;
+				});
+				if (!matchedWorkspace && workspaceState && summary.cwd) {
+					matchedWorkspace = (workspaceState.items || []).find(function (item) {
+						return String(item.path || "").toLowerCase() === String(summary.cwd || "").toLowerCase();
+					});
+				}
+				workspaceId = matchedWorkspace && (matchedWorkspace.workspaceId || matchedWorkspace.id);
 			} catch { /* current folder metadata remains usable */ }
 		}
 		var request = {
@@ -373,8 +649,8 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 				? globalThis.crypto.randomUUID()
 				: Date.now() + "-" + Math.random().toString(16).slice(2))
 		};
-		if (summary && summary.cwd) request.cwd = summary.cwd;
-		else if (workspaceId) request.workspaceId = workspaceId;
+		if (workspaceId) request.workspaceId = workspaceId;
+		else if (summary && summary.cwd) request.cwd = summary.cwd;
 		return sessions.create(request);
 	}
 	function performSwitch(s, target, view) {
@@ -386,7 +662,7 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 			work = Promise.resolve(view).then(function (view) {
 				var inPlace = view.saker === true && view.canSwitchInPlace === true && hasDraft === false && view.presetId === scene.preset;
 				if (inPlace) {
-					return remote.agentPresets.select(s.id, scene.preset).then(function () {
+					return selectHostPreset(remote, s.id, scene.preset).then(function () {
 						return sceneApi("scene.select", { sessionId: s.id, scene: scene.id, expectedRevision: view.sceneRevision, requestId: "scene-" + Date.now() + "-" + Math.random().toString(36).slice(2), hasDraft: false });
 					}).then(function () { return s.id; });
 				}
@@ -402,38 +678,237 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 			});
 		} else {
 			pendingOpenedScene = null;
-			work = remote.agentPresets.select(s.id, target).then(function () { return s.id; }).catch(function () {
+			work = selectHostPreset(remote, s.id, target).then(function () {
+				return sceneApi("scene.get", { sessionId: s.id, hasDraft: draftOrAttachmentsPresent() });
+			}).then(function (view) {
+				if (view && view.__error) throw new Error(view.__error);
+				if (target === "standard" && view && view.saker === true) throw new Error("宿主未应用通用对话预设");
+				if (target !== "standard" && view && view.presetId && view.presetId !== target) throw new Error("宿主未应用所选预设");
+				return s.id;
+			}).catch(function () {
+				if (uiWorkspace && typeof uiWorkspace.startSession === "function") {
+					uiWorkspace.startSession(undefined, { agentPreset: target, clearPreviousDraft: false });
+					return waitForMainSessionChange(s.id).then(function (openedId) {
+						if (!openedId) return "__new-session__";
+						return selectHostPreset(remote, openedId, target).then(function () { return openedId; })
+							.catch(function () { return "__new-session__"; });
+					});
+				}
 				return createWithPreset(s, target).then(function (sessionId) { return openCreated(sessionId, s.id); });
 			});
 		}
 		return work.then(function (sessionId) {
-			if (generation !== selectGeneration) return;
+			var current = currentSession();
+			if (sessionId === "__new-session__" && current && current.id !== s.id) sessionId = current.id;
+			if (generation !== selectGeneration && (!sessionId || !current || current.id !== sessionId)) return "";
+			if (!sessionId) {
+				if (generation === selectGeneration) set({ busy: false, error: "切换未完成：新会话未打开" });
+				return "";
+			}
 			set({ busy: false, error: null });
-			// 广播给同一页面里的 Saker 插件：场景 chip 只改宿主 preset，
-			// Saker 的“测试文档/开始检查”仍按自己的 scene 读；不广播就会停在旧场景。
 			if (SCENE_IDS.indexOf(target) >= 0) {
 				try {
 					window.__sakerSelectedScene = target;
 					window.dispatchEvent(new CustomEvent("saker-scene-selected", { detail: { scene: target } }));
 				} catch { /* 非浏览器环境忽略 */ }
 			}
-			if (sessionId === s.id) return refresh();
-		}).catch(function (error) { set({ busy: false, error: msgOf(error) }); });
+			if (sessionId === s.id || (current && current.id === sessionId)) {
+				return refresh().then(function () { return sessionId; });
+			}
+			return sessionId;
+		});
 	}
 	function select(target) {
 		var s = currentSession();
-		if (!s || state.busy) return Promise.resolve();
-		if (target === state.currentScene || (!state.currentScene && target === state.currentPreset)) return Promise.resolve();
+		if (!s || state.busy || state.methodBusy) return Promise.resolve(false);
+		if (target === state.currentScene || (!state.currentScene && target === state.currentPreset)) return Promise.resolve(true);
+		if (state.currentRunning || state.methodLocked) {
+			set({ error: "当前轮进行中，结束后可切换", lastAttempt: { kind: "general", target: target } });
+			return Promise.resolve(false);
+		}
 		var generation = ++selectGeneration;
-		set({ busy: true, error: null, pendingTaskChoice: null });
-		return sceneApi("scene.get", { sessionId: s.id, hasDraft: draftOrAttachmentsPresent() }).then(function (view) {
-			if (generation !== selectGeneration) return;
+		set({ busy: true, error: null, methodError: null, pendingTaskChoice: null,
+			lastAttempt: { kind: "general", target: target } });
+		return withRequestTimeout(sceneApi("scene.get", { sessionId: s.id, hasDraft: draftOrAttachmentsPresent() })).then(function (view) {
+			if (generation !== selectGeneration) return false;
+			if (view && view.__error) throw new Error(view.__error);
 			if (view.task && view.task.active && (view.task.agentRunning || ['preparing','running','waiting'].includes(view.task.projectState))) {
 				set({ busy: false, pendingTaskChoice: { target: target, session: s, view: view } });
-				return;
+				return false;
 			}
-			return performSwitch(s, target, view);
-		}).catch(function (error) { set({ busy: false, error: msgOf(error) }); });
+			return withRequestTimeout(performSwitch(s, target, view)).then(function (sessionId) {
+				if (!sessionId) return false;
+				if (sessionId === s.id) {
+					var readBack = state;
+					var generalOk = target !== "standard" || readBack.currentPreset === "standard" || readBack.currentPreset === "chat";
+					var sceneOk = SCENE_IDS.indexOf(target) < 0 || readBack.currentScene === target;
+					if (!generalOk || !sceneOk) {
+						set({ busy: false, error: "切换未完成：独立回读仍是旧模式，请重新读取或返回原会话。",
+							lastAttempt: { kind: "general", target: target } });
+						return false;
+					}
+				}
+				set({ lastAttempt: null });
+				return true;
+			});
+		}).catch(function (error) {
+			if (isUncertainWriteError(error) && generation === selectGeneration) {
+				return markWriteUncertain({ kind: "general", sourceSessionId: String(s.id), sessionId: String(state.sessionId || s.id),
+					target: target, label: target === "standard" ? "通用对话" : target });
+			}
+			set({ busy: false, error: msgOf(error) });
+			return false;
+		});
+	}
+	function selectMethodForSession(sessionId, option, expectedRevision) {
+		var body = option.kind === "recommend"
+			? { mode: "recommend", expectedRevision: expectedRevision }
+			: { mode: "reference", methodRef: methodRef(option.method), expectedRevision: expectedRevision };
+		var request = sceneApi("workbench.command", {
+			commandId: "mode-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+			kind: "analysisMethod.select",
+			context: { sessionId: sessionId, entrySessionId: sessionId },
+			payload: body
+		});
+		return withRequestTimeout(request).then(function (res) {
+			if (!res || res.ok === false) throw new Error(res && res.error || "切换会话模式失败");
+			var result = res.result && res.result.selection ? res.result : (res.selection ? res : null);
+			if (!result || !result.selection) throw new Error("未确认会话模式，请重试");
+			var revision = Number(result.revision);
+			if (!Number.isSafeInteger(revision)) throw new Error("未确认会话模式修订，请重试");
+			return { selection: result.selection, revision: revision };
+		});
+	}
+	function selectMethod(option) {
+		var s = currentSession();
+		if (!s || state.methodBusy || state.busy) return Promise.resolve(false);
+		if (state.currentPreset === "pentest" && option && option.kind === "recommend"
+			&& state.methodChoice && state.methodChoice.mode === "recommend")
+			return Promise.resolve(true);
+		if (state.currentPreset === "pentest" && option && option.kind === "method"
+			&& methodSelected(state.methodChoice, option.method)
+			&& state.selectedMethod && String(state.selectedMethod.id) === String(option.method.id))
+			return Promise.resolve(true);
+		if (state.currentRunning || state.methodLocked) {
+			set({ methodError: "当前轮进行中，结束后可切换", lastAttempt: { kind: "method", option: option } });
+			return Promise.resolve(false);
+		}
+		if (!state.methodLoaded) {
+			set({ methodError: state.methodReadError || "方法列表未读取，请重试", lastAttempt: { kind: "method", option: option } });
+			return Promise.resolve(false);
+		}
+		var generation = ++methodGeneration;
+		var liveGeneration = generation;
+		var sessionId = s.id;
+		var beforeRevision = state.methodRevision;
+		set({ methodBusy: true, methodError: null, lastAttempt: { kind: "method", option: option } });
+		if (state.currentPreset === "pentest") {
+			return selectMethodForSession(sessionId, option, state.methodRevision).then(function (confirmation) {
+				if (generation !== methodGeneration) return false;
+				var now = currentSession();
+				if (!now || now.id !== sessionId) return false;
+				return refresh().then(function () {
+					if (generation !== methodGeneration) return false;
+					var readBack = state;
+					var sessionUnchanged = String(readBack.sessionId || "") === String(sessionId);
+					var revisionMatches = Number(readBack.methodRevision) === Number(confirmation.revision);
+					var choiceMatches = option.kind === "recommend"
+						? !!(readBack.methodChoice && readBack.methodChoice.mode === "recommend")
+						: methodSelected(readBack.methodChoice, option.method) && !!readBack.selectedMethod;
+					if (!readBack.methodLoaded || readBack.methodReadError || !sessionUnchanged
+						|| !revisionMatches || !choiceMatches) {
+						throw new Error("切换未完成：独立回读仍是旧选择，请重新读取或返回原会话。");
+					}
+					set({ methodBusy: false, methodError: null, lastAttempt: null });
+					notifyModeChanged(sessionId);
+					return true;
+				});
+			}).catch(function (error) {
+				if (generation !== methodGeneration) return false;
+				if (isUncertainWriteError(error)) {
+					return markWriteUncertain({ kind: "method", sourceSessionId: String(sessionId),
+						sessionId: String(state.sessionId || sessionId), option: option, beforeRevision: beforeRevision,
+						label: option && option.kind === "recommend" ? "智能判断" : methodDisplayTitle(option && option.method) });
+				}
+				set({ methodBusy: false, methodError: msgOf(error) });
+				return false;
+			});
+		}
+		return withRequestTimeout(sceneApi("scene.get", { sessionId: s.id, hasDraft: draftOrAttachmentsPresent() })).then(function (view) {
+			if (generation !== methodGeneration) return "";
+			if (view && view.__error) throw new Error(view.__error);
+			return performSwitch(s, "free", view);
+		}).then(function (switchedId) {
+			if (!switchedId) {
+				if (liveGeneration === methodGeneration) set({ methodBusy: false, methodError: "切换未完成：新会话未打开" });
+				return false;
+			}
+			return waitForCurrentSessionId(switchedId, 12).then(function (opened) {
+				if (!opened) {
+					if (liveGeneration === methodGeneration) set({ methodBusy: false, methodError: "切换未完成：新会话尚未打开" });
+					return false;
+				}
+				return refresh().then(function () {
+					if (String(state.sessionId || "") !== String(switchedId)) return false;
+					if (state.currentPreset === "pentest" && option.kind === "recommend"
+						&& state.methodChoice && state.methodChoice.mode === "recommend") {
+						set({ methodBusy: false, methodError: null, lastAttempt: null });
+						notifyModeChanged(switchedId);
+						return true;
+					}
+					if (state.currentPreset === "pentest" && option.kind === "method"
+						&& methodSelected(state.methodChoice, option.method)
+						&& state.selectedMethod && String(state.selectedMethod.id) === String(option.method.id)) {
+						set({ methodBusy: false, methodError: null, lastAttempt: null });
+						notifyModeChanged(switchedId);
+						return true;
+					}
+					var selectionGeneration = ++methodGeneration;
+					liveGeneration = selectionGeneration;
+					set({ methodBusy: true, methodError: null });
+					return selectMethodForSession(switchedId, option, state.methodRevision).then(function (confirmation) {
+						if (selectionGeneration !== methodGeneration) return false;
+						return refresh().then(function () {
+							if (selectionGeneration !== methodGeneration) return false;
+							var readBack = state;
+							var sessionMatches = String(readBack.sessionId || "") === String(switchedId);
+							var revisionMatches = Number(readBack.methodRevision) === Number(confirmation.revision);
+							var choiceMatches = option.kind === "recommend"
+								? !!(readBack.methodChoice && readBack.methodChoice.mode === "recommend")
+								: methodSelected(readBack.methodChoice, option.method) && !!readBack.selectedMethod;
+							if (!readBack.methodLoaded || readBack.methodReadError || !sessionMatches
+								|| !revisionMatches || !choiceMatches) {
+								throw new Error("切换未完成：新会话未回读到所选方法，请重新读取或返回原会话。");
+							}
+							set({ methodBusy: false, methodError: null, lastAttempt: null });
+							notifyModeChanged(switchedId);
+							return true;
+						});
+					});
+				});
+			});
+		}).catch(function (error) {
+			if (liveGeneration !== methodGeneration) return false;
+			if (isUncertainWriteError(error)) {
+				return markWriteUncertain({ kind: "method", sourceSessionId: String(sessionId),
+					sessionId: String(state.sessionId || sessionId), option: option, beforeRevision: beforeRevision,
+					label: option && option.kind === "recommend" ? "智能判断" : methodDisplayTitle(option && option.method) });
+			}
+			set({ methodBusy: false, methodError: msgOf(error) });
+			return false;
+		});
+	}
+	function retryLast() {
+		if (state.pendingWrite) return reconcilePendingWrite();
+		var attempt = state.lastAttempt;
+		if (!attempt) return Promise.resolve(false);
+		if (attempt.kind === "general") return select(attempt.target);
+		if (attempt.kind === "method") return selectMethod(attempt.option);
+		return Promise.resolve(false);
+	}
+	function retryRead() {
+		set({ methodError: null, methodReadError: null });
+		return refresh();
 	}
 	function resolveTaskChoice(action) {
 		var pending = state.pendingTaskChoice;
@@ -449,16 +924,40 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 			return performSwitch(pending.session, pending.target, pending.view);
 		}).catch(function (error) { set({ busy: false, error: msgOf(error), pendingTaskChoice: pending }); });
 	}
-	return { snap: snap, subscribe: subscribe, refresh: refresh, select: select, resolveTaskChoice: resolveTaskChoice,
+	return { snap: snap, subscribe: subscribe, refresh: refresh, select: select, selectMethod: selectMethod,
+		retryLast: retryLast, retryRead: retryRead, reconcilePendingWrite: reconcilePendingWrite,
+		returnToOriginal: returnToOriginal, resolveTaskChoice: resolveTaskChoice,
 		completePendingWorkspace: completePendingWorkspace };
 }
+function currentModeLabel(snap) {
+	if (snap.methodReadError) return "未读取 · 重试";
+	if (!snap.methodLoaded) return "读取中…";
+	if (snap.currentPreset === "pentest") {
+		var choice = snap.methodChoice || { mode: "recommend", methodRef: null };
+		if (choice.mode === "recommend") return "智能判断";
+		if (choice.mode === "reference" && choice.methodRef) {
+			if (!snap.selectedMethod) return "方法不可用 · 请重新选择";
+			return methodDisplayTitle(snap.selectedMethod);
+		}
+		if (choice.mode === "raw" || choice.mode === "chat-only") return "通用对话（旧记录）";
+		if (choice.mode === "legacy-flow") return "已有流程";
+	}
+	if (snap.currentPreset === "standard" || snap.currentPreset === "chat") return "通用对话";
+	var preset = (snap.presets || []).find(function (item) { return item.id === snap.currentPreset; });
+	return preset ? (preset.name || snap.currentPreset) : (snap.currentPreset || "读取中…");
+}
+function compactOptionLabel(value) {
+	var chars = Array.from(String(value || ""));
+	if (chars.length <= 30) return chars.join("");
+	return chars.slice(0, 16).join("") + "…" + chars.slice(-10).join("");
+}
 function SceneChip(props) {
-	var ctl = props.ctl, st = useState(ctl.snap()), snap = st[0], set = st[1];
+	var ctl = props.ctl, st = useState(ctl.snap()), snap = st[0];
 	var menu = useState(false), open = menu[0], setOpen = menu[1];
-	var btnRef = useRef(null), menuRef = useRef(null);
-	useEffect(function () { var off = ctl.subscribe(set); ctl.refresh(); return off; }, []);
-	// 首次加载/刷新时把当前场景同步给 Saker 插件；只在 select 时广播会漏掉
-	// “页面重开后宿主已是 cases、但 Saker 仍按 free 渲染”的情况。
+	var pendingState = useState(""), pendingLabel = pendingState[0], setPendingLabel = pendingState[1];
+	var queryState = useState(""), modeQuery = queryState[0], setModeQuery = queryState[1];
+	var btnRef = useRef(null), menuRef = useRef(null), searchRef = useRef(null), focusSearchOnOpen = useRef(false);
+	useEffect(function () { var off = ctl.subscribe(function (value) { st[1](value); }); ctl.refresh(); return off; }, []);
 	useEffect(function () {
 		var id = snap.currentScene;
 		if (!id || typeof window === "undefined" || window.__sakerSelectedScene === id) return;
@@ -467,74 +966,309 @@ function SceneChip(props) {
 			window.dispatchEvent(new CustomEvent("saker-scene-selected", { detail: { scene: id } }));
 		} catch { /* 非浏览器环境忽略 */ }
 	}, [snap.currentScene]);
+	useEffect(function () { setOpen(false); setModeQuery(""); focusSearchOnOpen.current = false; }, [snap.sessionId]);
 	useEffect(function () {
-		if (open && menuRef.current && btnRef.current) place(menuRef.current, btnRef.current, "root");
+		if (!(snap.currentRunning || snap.methodLocked) || snap.busy || snap.methodBusy) return;
+		var timer = setInterval(function () { ctl.refresh(); }, 1500);
+		return function () { clearInterval(timer); };
+	}, [snap.currentRunning, snap.methodLocked, snap.busy, snap.methodBusy]);
+	useEffect(function () {
+		if (open && menuRef.current && btnRef.current) {
+			place(menuRef.current, btnRef.current, "root");
+			if (focusSearchOnOpen.current) {
+				focusSearchOnOpen.current = false;
+				setTimeout(function () { try { searchRef.current?.focus(); } catch { /* best effort */ } }, 0);
+			}
+		}
 		if (!open) return;
 		function down(event) {
 			if (btnRef.current?.contains(event.target) || menuRef.current?.contains(event.target)) return;
 			setOpen(false);
+			setModeQuery("");
 		}
-		function key(event) { if (event.key === "Escape") setOpen(false); }
+		function key(event) {
+			if (event.isComposing || event.keyCode === 229) return;
+			if (event.key === "Escape") {
+				event.preventDefault();
+				event.stopPropagation();
+				setOpen(false);
+				setModeQuery("");
+				focusTrigger();
+				return;
+			}
+			if (!menuRef.current || ["ArrowDown", "ArrowUp", "Home", "End"].indexOf(event.key) < 0) return;
+			if (event.target === searchRef.current && (event.key === "Home" || event.key === "End")) return;
+			var items = Array.prototype.slice.call(menuRef.current.querySelectorAll("button:not(:disabled)"))
+				.filter(function (item) { return item.getClientRects().length > 0; });
+			if (!items.length) return;
+			event.preventDefault();
+			event.stopPropagation();
+			var current = items.indexOf(document.activeElement);
+			var next = current < 0 ? (event.key === "ArrowUp" || event.key === "End" ? items.length - 1 : 0)
+				: event.key === "Home" ? 0
+					: event.key === "End" ? items.length - 1
+						: event.key === "ArrowDown" ? (current + 1) % items.length
+							: (current - 1 + items.length) % items.length;
+			try { items[next].focus(); } catch { /* keyboard focus is best-effort */ }
+		}
 		document.addEventListener("mousedown", down);
 		document.addEventListener("keydown", key);
 		return function () { document.removeEventListener("mousedown", down); document.removeEventListener("keydown", key); };
 	}, [open]);
-	var current = snap.currentScene && SCENE_DEFS.find(function (s) { return s.id === snap.currentScene; });
-	var preset = snap.presets.find(function (p) { return p.id === snap.currentPreset; });
-	var knownScene = SCENE_DEFS.find(function (item) { return item.id === SCENE_BY_PRESET[snap.currentPreset]; });
-	// 新入口只保留 Web 安全测试和通用对话。案例/比赛/代码审计 preset
-	// 仍可由旧会话按原 preset 打开，但不再出现在新建菜单里。
-	var extras = snap.presets.filter(function (item) {
-		return item && item.id === "standard" && !SCENE_DEFS.some(function (scene) { return scene.preset === item.id; });
+	var switching = !!(snap.busy || snap.methodBusy);
+	var locked = !!(switching || snap.currentRunning || snap.methodLocked || snap.pendingWrite);
+	var pentest = snap.saker === true || snap.currentPreset === "pentest";
+	var methods = uniqueMethods(snap.methods);
+	var wish = methods.find(function (method) { return String(method.id) === "wish-review" && methodOwnerKey(method) === "builtin"; });
+	var otherBuiltins = methods.filter(function (method) { return methodOwnerKey(method) === "builtin" && method !== wish; });
+	var personal = methods.filter(function (method) { return methodOwnerKey(method) !== "builtin"; });
+	var hasGeneral = snap.presets.some(function (item) { return item.id === "standard"; }) || snap.currentPreset === "standard";
+	var generalDesc = (PRESET_META.standard.desc || "使用 dsh 原生能力。") + (snap.currentPreset !== "standard" && snap.currentSessionBlank !== true ? " · 新会话打开" : "");
+	var recommendDesc = "按当前问题选择方法和模块，不固定为某一种方法" + (!pentest ? " · 新会话打开" : "");
+	var wishDesc = wish ? methodDescription(wish) + (!pentest ? " · 新会话打开" : "") : "";
+	var filteredBuiltins = otherBuiltins.filter(function (method) {
+		return modeMatchesQuery([methodDisplayTitle(method), methodDescription(method), "内置", method.id], modeQuery);
 	});
-	var presetLabel = String(snap.currentPreset || "").trim();
-	var label = current ? current.label : (preset ? preset.name : (knownScene ? knownScene.label : (presetLabel || "选择会话")));
+	var filteredPersonal = personal.filter(function (method) {
+		return modeMatchesQuery([methodDisplayTitle(method), methodDescription(method), "个人", method.id], modeQuery);
+	});
+	var showGeneral = hasGeneral && modeMatchesQuery(["通用对话", generalDesc, "standard"], modeQuery);
+	var showRecommend = modeMatchesQuery(["智能判断", recommendDesc, "recommend"], modeQuery);
+	var showWish = !!wish && modeMatchesQuery(["Web 安全测试", wishDesc, "内置", "wish-review"], modeQuery);
+	var label = currentModeLabel(snap);
+	var methodNeedsNew = !pentest;
+	var missingMethod = pentest && snap.methodLoaded && snap.methodChoice && snap.methodChoice.mode === "reference"
+		&& snap.methodChoice.methodRef && !snap.selectedMethod;
+	var statusError = snap.methodError || snap.error || "";
+	var menuOpen = open && snap.ready;
 	useEffect(function () { if (snap.pendingTaskChoice) setOpen(true); }, [snap.pendingTaskChoice]);
-	if (!snap.ready) return React.createElement("button", { type: "button", className: "dsh-mg-chip is-loading", disabled: true, "aria-busy": "true", title: "正在读取会话场景" }, "会话场景加载中…", React.createElement("span", { className: "dsh-mg-caret" }, "▾"));
+	function pickGeneral() {
+		if (locked) return;
+		setPendingLabel("通用对话");
+		return ctl.select("standard").then(function (ok) { if (ok) closeMenu(true); })
+			.finally(function () { setPendingLabel(""); });
+	}
+	function pickMethod(option) {
+		if (locked || !snap.sessionId) return;
+		setPendingLabel(option && option.kind === "recommend" ? "智能判断"
+			: methodDisplayTitle(option && option.method));
+		return ctl.selectMethod(option).then(function (ok) { if (ok) closeMenu(true); })
+			.finally(function () { setPendingLabel(""); });
+	}
+	function retry() {
+		if (!snap.lastAttempt && !snap.pendingWrite) return;
+		ctl.retryLast().then(function (ok) { if (ok) closeMenu(true); });
+	}
+	function goOriginal() {
+		ctl.returnToOriginal().then(function () { return ctl.reconcilePendingWrite(); })
+			.then(function (ok) { if (ok) closeMenu(true); });
+	}
+	function closeMenu(refocus) {
+		setOpen(false);
+		setModeQuery("");
+		focusSearchOnOpen.current = false;
+		if (refocus) focusTrigger();
+	}
+	function focusTrigger() {
+		setTimeout(function () {
+			try { if (btnRef.current && typeof btnRef.current.focus === "function") btnRef.current.focus(); } catch { /* focus is best-effort */ }
+		}, 0);
+	}
+	function optionButton(option) {
+		var disabled = locked || option.disabled === true;
+		return React.createElement("button", {
+			key: option.key, type: "button", role: "menuitemradio",
+			"aria-checked": option.selected ? "true" : "false",
+			"aria-disabled": disabled ? "true" : "false",
+			className: "dsh-mg-item" + (option.selected ? " is-cur" : ""),
+			title: option.label + (option.desc ? " — " + option.desc : ""),
+			disabled: disabled,
+			onClick: function () { option.onClick(); }
+		},
+			React.createElement("span", { className: "dsh-mg-row" },
+				React.createElement("span", { className: "dsh-mg-name", title: option.label }, compactOptionLabel(option.label)),
+				option.badge ? React.createElement("span", { className: "dsh-mg-owner" }, option.badge) : null,
+				option.selected ? React.createElement("span", { className: "dsh-mg-check", "aria-hidden": "true" }, "✓") : null),
+			option.desc ? React.createElement("span", { className: "dsh-mg-desc", title: option.desc }, option.desc) : null);
+	}
+	if (!snap.ready) return React.createElement("button", { type: "button", className: "dsh-mg-chip is-loading", disabled: true, "aria-busy": "true", title: "正在读取会话模式" }, "读取中…", React.createElement("span", { className: "dsh-mg-caret" }, "▾"));
+	var menuItems = [];
+	if (snap.currentRunning || snap.methodLocked) {
+		menuItems.push(React.createElement("div", { key: "mode-locked", className: "dsh-mg-locknote", role: "status" },
+			"当前轮进行中，结束后可切换会话模式。"));
+	}
+	if (showGeneral) {
+		menuItems.push(optionButton({
+			key: "mode:standard", label: "通用对话",
+			desc: generalDesc,
+			selected: snap.currentPreset === "standard" || snap.currentPreset === "chat",
+			onClick: pickGeneral
+		}));
+	}
+	if (snap.methodReadError) {
+		menuItems.push(React.createElement("div", { key: "method-retry", className: "dsh-mg-error", role: "alert" },
+			React.createElement("span", null, "会话模式未读取：" + snap.methodReadError),
+			React.createElement("button", { type: "button", className: "dsh-mg-retry", onClick: function () { ctl.retryRead(); } }, "重试读取")));
+	} else if (snap.methodLoaded) {
+		if (showRecommend) menuItems.push(optionButton({
+			key: "mode:recommend", label: "智能判断", desc: recommendDesc,
+			selected: pentest && snap.methodChoice && snap.methodChoice.mode === "recommend",
+			disabled: !snap.sessionId,
+			onClick: function () { return pickMethod({ kind: "recommend" }); }
+		}));
+		if (showWish && wish) {
+			menuItems.push(optionButton({
+				key: methodOptionId(wish), label: "Web 安全测试", badge: "内置",
+				desc: wishDesc,
+				selected: pentest && methodSelected(snap.methodChoice, wish) && !!snap.selectedMethod,
+				disabled: !snap.sessionId,
+				onClick: function () { return pickMethod({ kind: "method", method: wish }); }
+			}));
+		}
+		if (filteredBuiltins.length) {
+			menuItems.push(React.createElement("div", { key: "builtin-label", className: "dsh-mg-section" }, "内置方法"));
+			filteredBuiltins.forEach(function (method) {
+				menuItems.push(optionButton({
+					key: methodOptionId(method), label: methodDisplayTitle(method), badge: "内置",
+					desc: methodDescription(method) + (methodNeedsNew ? " · 新会话打开" : ""),
+					selected: pentest && methodSelected(snap.methodChoice, method) && !!snap.selectedMethod,
+					disabled: !snap.sessionId,
+					onClick: function () { return pickMethod({ kind: "method", method: method }); }
+				}));
+			});
+		}
+		if (filteredPersonal.length) {
+			menuItems.push(React.createElement("div", { key: "personal-label", className: "dsh-mg-section" }, "个人方法"));
+			filteredPersonal.forEach(function (method) {
+				menuItems.push(optionButton({
+					key: methodOptionId(method), label: methodDisplayTitle(method), badge: "个人",
+					desc: methodDescription(method) + (methodNeedsNew ? " · 新会话打开" : ""),
+					selected: pentest && methodSelected(snap.methodChoice, method) && !!snap.selectedMethod,
+					disabled: !snap.sessionId,
+					onClick: function () { return pickMethod({ kind: "method", method: method }); }
+				}));
+			});
+		}
+		if (!showGeneral && !showRecommend && !showWish && !filteredBuiltins.length && !filteredPersonal.length
+			&& String(modeQuery || "").trim()) {
+			menuItems.push(React.createElement("div", { key: "mode-empty", className: "dsh-mg-empty", role: "status" },
+				"没有匹配“" + String(modeQuery).trim() + "”的会话模式"));
+		}
+	} else {
+		menuItems.push(React.createElement("div", { key: "method-loading", className: "dsh-mg-desc", style: { padding: "8px 12px" } }, "正在读取会话模式…"));
+	}
+	if (missingMethod) menuItems.push(React.createElement("div", { key: "missing-method", className: "dsh-mg-error", role: "status" }, "当前选择的方法已不可用，请在同一列表重新选择。"));
+	if (statusError) {
+		menuItems.push(React.createElement("div", { key: "mode-error", className: "dsh-mg-error", role: "alert" },
+			React.createElement("span", null, statusError),
+			!snap.pendingWrite && snap.lastAttempt
+				? React.createElement("button", { type: "button", className: "dsh-mg-retry", disabled: !!switching,
+					onClick: retry }, "重试") : null));
+	}
+	if (snap.pendingWrite) {
+		menuItems.push(React.createElement("div", { key: "pending-sessions", className: "dsh-mg-locknote", role: "status" },
+			React.createElement("span", null,
+				"原会话：" + (snap.pendingWrite.sourceSessionId || "未记录")
+				+ " · 当前会话：" + (snap.sessionId || "未打开")),
+			React.createElement("div", { className: "dsh-mg-inline-actions" },
+				React.createElement("button", { type: "button", className: "dsh-mg-retry", disabled: !!switching, onClick: retry }, "重新读取"),
+				snap.pendingWrite.sourceSessionId && snap.pendingWrite.sourceSessionId !== snap.sessionId
+					? React.createElement("button", { type: "button", className: "dsh-mg-retry", disabled: !!switching, onClick: goOriginal }, "返回原会话")
+					: null)));
+	}
+	if (snap.pendingTaskChoice) {
+		menuItems.push(React.createElement("div", { key: "pending-task", role: "dialog", "aria-label": "切换场景时如何处理正在运行的任务", className: "dsh-mg-section" },
+			React.createElement("p", { style: { margin: "0 0 8px", fontSize: "12px" } }, "旧任务仍在运行。选择切换后的处理方式："),
+			React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("continue"); } }, "保留旧任务继续，在新会话打开所选场景"),
+			React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("pause"); } }, "暂停旧任务后切换"),
+			React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("cancel"); } }, "取消旧任务后切换")));
+	}
 	return React.createElement(React.Fragment, null,
-		React.createElement("button", { ref: btnRef, type: "button", className: "dsh-mg-chip", title: snap.error || "选择会话类型", "aria-label": "会话类型：" + label, "aria-haspopup": "menu", "aria-expanded": open, disabled: snap.busy, onClick: function () { setOpen(!open); } },
-			label, React.createElement("span", { className: "dsh-mg-caret" }, "▾")),
-		open ? React.createElement("div", { ref: menuRef, className: "dsh-mg-menu", role: "menu" },
-			SCENE_DEFS.map(function (scene) {
-				return React.createElement("button", { key: scene.id, type: "button", role: "menuitem", className: "dsh-mg-item" + (scene.id === snap.currentScene ? " is-cur" : ""), onClick: function () { setOpen(false); ctl.select(scene.id); } },
-					React.createElement("span", { className: "dsh-mg-name" }, scene.label), React.createElement("span", { className: "dsh-mg-desc" }, scene.desc));
-			}),
-			extras.map(function (item) {
-				var meta = PRESET_META[item.id] || {};
-				return React.createElement("button", { key: item.id, type: "button", role: "menuitem", className: "dsh-mg-item" + (!snap.currentScene && item.id === snap.currentPreset ? " is-cur" : ""), onClick: function () { setOpen(false); ctl.select(item.id); } },
-					React.createElement("span", { className: "dsh-mg-name" }, meta.label || item.name),
-					(meta.desc || item.description) ? React.createElement("span", { className: "dsh-mg-desc" }, meta.desc || item.description) : null);
-			}),
-			snap.pendingTaskChoice ? React.createElement("div", { role: "dialog", "aria-label": "切换场景时如何处理正在运行的任务", style: { padding: "10px 12px 4px", borderTop: "1px solid var(--dsw-alias-border-l1,#e9e9ec)", marginTop: "8px" } },
-				React.createElement("p", { style: { margin: "0 0 8px", fontSize: "12px" } }, "旧任务仍在运行。选择切换后的处理方式："),
-				React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("continue"); } }, "保留旧任务继续，在新会话打开所选场景"),
-				React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("pause"); } }, "暂停旧任务后切换"),
-				React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("cancel"); } }, "取消旧任务后切换")) : null,
-		snap.error ? React.createElement("div", { role: "alert", className: "dsh-mg-desc", style: { padding: "8px 12px" } }, snap.error) : null
-		) : null);
+		React.createElement("button", { ref: btnRef, type: "button", className: "dsh-mg-chip",
+			title: switching ? "正在保存会话模式" : (locked ? "当前轮进行中，结束后可切换" : (statusError || "切换当前会话模式")),
+			"aria-label": "会话模式：" + (pendingLabel ? "正在保存到 " + pendingLabel : label),
+			"aria-haspopup": "menu", "aria-expanded": menuOpen,
+			"aria-disabled": locked ? "true" : "false", disabled: switching,
+			onKeyDown: function (event) {
+				if (event.isComposing || event.keyCode === 229) return;
+				if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+					event.preventDefault();
+					var arrowKey = event.key;
+					focusSearchOnOpen.current = false;
+					setOpen(true);
+					setTimeout(function () {
+						var items = menuRef.current && Array.prototype.slice.call(menuRef.current.querySelectorAll("button:not(:disabled)"));
+						if (items && items.length) items[arrowKey === "ArrowUp" ? items.length - 1 : 0].focus();
+					}, 30);
+				}
+			},
+			onClick: function () {
+				if (switching) return;
+				var next = !open;
+				focusSearchOnOpen.current = next;
+				setOpen(next);
+				if (!next) setModeQuery("");
+			} },
+			React.createElement("span", { className: "dsh-mg-chip-label" }, "会话模式"),
+			pendingLabel ? ("保存中 · " + pendingLabel) : label,
+			React.createElement("span", { className: "dsh-mg-caret" }, "▾")),
+		menuOpen ? portalToBody(React.createElement("div", { ref: menuRef, className: "dsh-mg-menu", role: "menu", "aria-label": "会话模式选项" },
+			React.createElement("label", { className: "dsh-mg-search" },
+				React.createElement("span", { className: "dsh-mg-sr" }, "搜索会话模式"),
+				React.createElement("input", {
+					ref: searchRef, type: "search", value: modeQuery, placeholder: "搜索会话模式", autoComplete: "off",
+					"aria-label": "搜索会话模式", onKeyDown: function (event) {
+						if (event.isComposing || event.keyCode === 229) return;
+						if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeMenu(true); }
+						if ((event.key === "ArrowDown" || event.key === "ArrowUp") && menuRef.current) {
+							event.preventDefault(); event.stopPropagation();
+							var targets = Array.prototype.slice.call(menuRef.current.querySelectorAll("button:not(:disabled)"))
+								.filter(function (item) { return item.getClientRects().length > 0; });
+							if (targets.length) targets[event.key === "ArrowUp" ? targets.length - 1 : 0].focus();
+						}
+					},
+					onChange: function (event) { setModeQuery(event.target.value); }
+				})),
+			menuItems)) : null);
 }
 
 function installStyles() {
 	if (document.getElementById("dsh-mg-style")) return function () {};
 	var css = [
-		".dsh-mg-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--dsw-alias-border-l1,#e9e9ec);background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1a1a1a);border-radius:6px;padding:5px 10px;font-size:inherit;cursor:pointer;max-width:min(260px,60vw);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;transition:background .12s ease}",
+		".dsh-mg-chip{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:7px;width:max-content;max-width:min(260px,60vw);height:32px;flex:none;border:1px solid var(--dsw-alias-border-l1,#e9e9ec);background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1a1a1a);border-radius:6px;padding:0 10px;font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:500;line-height:20px;cursor:pointer;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;transition:background .12s ease}",
 		".dsh-mg-chip:hover{background:var(--dsw-alias-interactive-bg-hover,#f4f4f5)}",
 		".dsh-mg-chip:disabled{opacity:.5;cursor:default}",
+		".dsh-mg-chip-label{flex:none;font-size:12px;font-weight:400;color:var(--dsw-alias-label-secondary,#666)}",
 		".dsh-mg-chip:focus-visible,.dsh-mg-item:focus-visible{outline:2px solid var(--dsw-alias-accent,#4c6ef5);outline-offset:1px}",
-		".dsh-mg-caret{font-size:12px;color:var(--dsw-alias-label-tertiary,#8a8a8f);flex:none}",
-		".dsh-mg-menu{position:fixed;z-index:300;width:min(max-content,92vw);min-width:min(300px,92vw);max-width:min(440px,92vw);overflow:auto;overscroll-behavior:contain;background:var(--dsw-specific-menu,var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-base,#fff)));border:1px solid var(--dsw-alias-border-l2,#e4e4e7);border-radius:12px;box-shadow:0 10px 32px rgba(0,0,0,.14);padding:8px;display:none;animation:dsh-mg-in .1s ease}",
+		".dsh-mg-caret{font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary,#8a8a8f);flex:none}",
+		".dsh-mg-menu{position:fixed;z-index:300;box-sizing:border-box;width:min(360px,92vw);min-width:min(300px,92vw);max-width:min(460px,92vw);overflow:auto;overscroll-behavior:contain;background:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l2,#e4e4e7);border-radius:12px;box-shadow:0 10px 32px rgba(0,0,0,.14);padding:8px;display:none;font-size:var(--dsh-content-font-size-secondary,13px);line-height:20px;animation:dsh-mg-in .1s ease}",
 		"@keyframes dsh-mg-in{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}",
 		".dsh-mg-sub{min-width:min(320px,92vw)}",
-		".dsh-mg-item{display:flex;flex-direction:column;gap:4px;width:100%;text-align:left;border:none;background:none;border-radius:6px;padding:7px 10px;cursor:pointer;font-size:inherit;color:var(--dsw-alias-label-primary,#1a1a1a)}",
+		".dsh-mg-item{display:flex;flex-direction:column;gap:3px;width:100%;box-sizing:border-box;text-align:left;border:none;background:none;border-radius:6px;padding:8px 10px;cursor:pointer;font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:20px;color:var(--dsw-alias-label-primary,#1a1a1a)}",
 		".dsh-mg-item:hover{background:var(--dsw-alias-interactive-bg-hover,#f4f4f5)}",
+		".dsh-mg-item:disabled{opacity:.55;cursor:default}",
 		".dsh-mg-item.is-cur{outline:1px solid color-mix(in srgb,var(--dsw-alias-accent,#4c6ef5) 45%,transparent)}",
+		".dsh-mg-row{display:grid;grid-template-columns:minmax(0,1fr) auto 16px;align-items:center;gap:8px;min-width:0;width:100%;min-height:20px}",
+		".dsh-mg-name{min-width:0;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:500;line-height:20px}",
+		".dsh-mg-owner{flex:none;display:inline-flex;align-items:center;justify-content:center;height:16px;box-sizing:border-box;padding:0 6px;border:1px solid var(--dsw-alias-border-l1,#e9e9ec);border-radius:999px;color:var(--dsw-alias-label-tertiary,#8a8a8f);font-size:11px;font-weight:400;line-height:14px;white-space:nowrap}",
+		".dsh-mg-check{grid-column:3;justify-self:end;width:16px;color:var(--dsw-alias-state-business-primary,#4c6ef5);font-size:12px;font-weight:600;line-height:20px;text-align:center}",
+		".dsh-mg-section{margin-top:8px;padding:7px 10px 4px;border-top:1px solid var(--dsw-alias-border-l1,#e9e9ec);color:var(--dsw-alias-label-tertiary,#8a8a8f);font-size:11px;font-weight:600;line-height:16px}",
+		".dsh-mg-error{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0;padding:8px 10px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-error-primary,#c84040) 30%,transparent);border-radius:6px;color:var(--dsw-alias-state-error-primary,#c84040);font-size:12px;line-height:18px}",
+		".dsh-mg-search{display:block;padding:2px 2px 8px}",
+		".dsh-mg-search input{box-sizing:border-box;width:100%;height:36px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2,#e4e4e7);border-radius:7px;background:var(--dsw-alias-bg-base,#fff);color:inherit;font:inherit}",
+		".dsh-mg-search input:focus-visible,.dsh-mg-retry:focus-visible{outline:2px solid var(--dsw-alias-accent,#4c6ef5);outline-offset:1px}",
+		".dsh-mg-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}",
+		".dsh-mg-empty{padding:8px 10px;color:var(--dsw-alias-label-secondary,#666);font-size:12px;line-height:18px}",
+		".dsh-mg-inline-actions{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}",
+		".dsh-mg-locknote{margin:4px 4px 8px;padding:7px 10px;border:1px solid var(--dsw-alias-border-l1,#e9e9ec);border-radius:6px;background:var(--dsw-alias-bg-hover,#f6f6f7);color:var(--dsw-alias-label-secondary,#666);font-size:12px;line-height:18px}",
+		".dsh-mg-retry{flex:none;padding:3px 8px;border:1px solid var(--dsw-alias-border-l2,#e4e4e7);border-radius:5px;background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1a1a1a);cursor:pointer;font:inherit}",
 		".dsh-mg-more{margin-top:8px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,#e9e9ec)}",
 		".dsh-mg-more>summary{cursor:pointer;padding:4px 8px;font-size:12px;color:var(--dsw-alias-label-secondary,#666);list-style:none}",
 		".dsh-mg-more>summary::-webkit-details-marker{display:none}.dsh-mg-more>summary:before{content:'›';display:inline-block;margin-right:8px}.dsh-mg-more[open]>summary:before{transform:rotate(90deg)}",
 		".dsh-mg-group{position:relative;align-items:baseline;flex-direction:row;justify-content:space-between;gap:8px}",
 		".dsh-mg-group .dsh-mg-desc{flex:1}",
 		".dsh-mg-name{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}",
-		".dsh-mg-desc{font-size:12px;color:var(--dsw-alias-label-tertiary,#8a8a8f);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}",
+		".dsh-mg-desc{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-tertiary,#8a8a8f);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}",
 		".dsh-mg-group.is-open{background:var(--dsw-alias-interactive-bg-hover,#f4f4f5)}",
 		"@media (pointer:coarse){.dsh-mg-item{padding:11px 12px}.dsh-mg-chip{padding:8px 12px}}",
 		"@media (prefers-reduced-motion:reduce){.dsh-mg-menu{animation:none}}"
@@ -549,6 +1283,19 @@ function installStyles() {
 
 function apply(ctx) {
 	ctx.effect(function () { return installStyles(); }, "dsh-mode-group: styles");
+	ctx.effect(function () {
+		var onFocusSelector = function () {
+			try {
+				var chip = document.querySelector(".dsh-mg-chip");
+				if (chip && typeof chip.focus === "function") {
+					chip.scrollIntoView({ block: "nearest" });
+					chip.focus();
+				}
+			} catch { /* focus is best-effort */ }
+		};
+		window.addEventListener("saker-focus-mode-selector", onFocusSelector);
+		return function () { window.removeEventListener("saker-focus-mode-selector", onFocusSelector); };
+	}, "dsh-mode-group: focus selector");
 	ctx.inject(["slots", "conversation", "sessions", "workspaces", "connection", "remote", "uiWorkspace"], function (scope) {
 		var active = true;
 		var stops = [];
@@ -559,6 +1306,21 @@ function apply(ctx) {
 			try {
 				var state = scope.sessions.list.getSnapshot();
 				var s = state.current === undefined ? undefined : state.byId[state.current];
+				if (!s && typeof document !== "undefined") {
+					try {
+						var visibleId = document.querySelector("[data-conversation-session]")?.getAttribute("data-conversation-session");
+						if (visibleId) s = state.byId[visibleId];
+					} catch { /* the DOM is an optional authority for the visible main Session */ }
+				}
+				if (!s) {
+					s = Object.keys(state.byId || {}).map(function (id) { return state.byId[id]; }).find(function (row) {
+						if (!row) return false;
+						try {
+							var info = scope.sessions.retainInfo(row.id).getSnapshot();
+							return info && info.retainedBy && (info.retainedBy.mainView || 0) > 0;
+						} catch { return false; }
+					});
+				}
 				if (!s) {
 					var blanks = Object.keys(state.byId || {}).map(function (id) { return state.byId[id]; }).filter(function (row) {
 						return row && row.blank;
@@ -571,10 +1333,17 @@ function apply(ctx) {
 					});
 					s = retained[0] || blanks[0];
 				}
-				return s === undefined ? undefined : { id: s.id, blank: s.blank, cwd: s.cwd, workspaceId: s.workspaceId, agentPreset: s.projectionValues && s.projectionValues.agentPreset };
+				return s === undefined ? undefined : {
+					id: s.id, blank: s.blank, running: s.running === true,
+					cwd: s.cwd || (s.header && s.header.cwd) || (s.projectionValues && s.projectionValues.cwd) || '',
+					workspaceId: s.workspaceId || (s.header && s.header.workspaceId)
+						|| (s.projectionValues && s.projectionValues.workspaceId) || '',
+					agentPreset: s.projectionValues && s.projectionValues.agentPreset,
+				};
 			} catch { return undefined; }
 		});
 		activeSceneController = ctl;
+		try { if (typeof window !== "undefined") window.__sakerModeCtl = ctl; } catch { /* debug/test inspection only */ }
 		if (!workspaceHookInstalled && scope.uiWorkspace && typeof scope.uiWorkspace.openWorkspace === "function") {
 			var originalOpenWorkspace = scope.uiWorkspace.openWorkspace;
 			scope.uiWorkspace.openWorkspace = function (workspaceId, beforeOpen) {
@@ -610,6 +1379,15 @@ function apply(ctx) {
 				console.warn("[dsh-mode-group] priority -1 已被占用，回退 -2：", e1 && e1.message);
 				try { return make(-2); } catch (e2) { console.warn("[dsh-mode-group] 注册放弃（槽竞争失败），官方选择器保持：", e2 && e2.message); return function () { return null; }; }
 			}
+		});
+		scope.slots.inject("conversation.input.left", function () {
+			return scope.slots.register({ name: "conversation.input.left", id: "dsh-mode-group", order: 8 }, function (slotProps) {
+				var sessionId = slotProps && (slotProps.sessionId || slotProps.session && (slotProps.session.sessionId || slotProps.session.id));
+				if (!sessionId || typeof slotProps.useSessions !== "function") return null;
+				var live = slotProps.useSessions(function (sessions) { return sessions.byId[sessionId]; });
+				if (!live || live.blank === true) return null;
+				return React.createElement(SceneChip, { ctl: ctl, key: "dsh-mg-scene-input" });
+			});
 		});
 		return function () {
 			active = false;

@@ -40,13 +40,13 @@ export function builtinTemplates({ scene = '' } = {}) {
   return scene ? rows.filter(t => t.scene.includes('all') || t.scene.includes(scene)) : rows
 }
 
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const PROMPT_TEMPLATE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** 模板结构校验：id/标题/分组/正文/必填项都要有界且自洽。 */
 export function validateTemplate(template, { builtin = false } = {}) {
   if (!template || typeof template !== 'object' || Array.isArray(template)) throw new Error('模板需要对象');
   const id = String(template.id ?? '').trim();
-  if (!ID_RE.test(id)) throw new Error('模板 ID 格式错误：' + id);
+  if (!PROMPT_TEMPLATE_ID_RE.test(id)) throw new Error('模板 ID 格式错误：' + id);
   const title = String(template.title ?? '').trim();
   if (!title || title.length > 60) throw new Error('模板名称需为 1–60 字');
   const text = String(template.text ?? '');
@@ -123,9 +123,34 @@ export function missingRequired(template, values = {}) {
     .map(key => fields[key]?.label ?? key);
 }
 
+function previewCopyId(base, seen) {
+  if (!seen.has(base)) return base;
+  for (let ordinal = 1; ordinal < 1000000; ordinal += 1) {
+    const suffix = '-copy-' + ordinal;
+    const candidate = base.slice(0, Math.max(1, 64 - suffix.length)) + suffix;
+    if (PROMPT_TEMPLATE_ID_RE.test(candidate) && !seen.has(candidate)) return candidate;
+  }
+  throw new Error('无法生成不冲突的模板 ID');
+}
+
+function safeImportReason(error) {
+  const message = String(error?.message || '');
+  if (message.startsWith('模板 ID')) return '模板 ID 格式不符合要求';
+  if (message.startsWith('模板名称')) return '模板名称需为 1–60 字';
+  if (message === '模板正文不能为空') return '模板正文不能为空';
+  if (message === '模板正文超过上限') return '模板正文超过 16,000 字节上限';
+  if (message.includes('字段声明')) return '模板字段声明必须是数组';
+  if (message.includes('未定义字段') || message.includes('未定义的占位字段')) return '模板引用了未定义的占位字段';
+  if (message.includes('同时是必填与可选')) return '同一字段不能同时为必填和可选';
+  if (message.includes('没有引用')) return '模板声明了正文未引用的字段';
+  if (message === '模板需要对象') return '模板条目必须是对象';
+  return '模板格式无效';
+}
+
 /**
- * 校验用户导入的模板文件：schema、字段、重复 ID 与正文大小，逐条报告结果。
- * 重 ID 作为新副本导入；返回 { accepted, rejected }。
+ * 纯校验用户导入的模板文件：schema、字段与正文大小，逐条报告。
+ * accepted 仅是“可导入”的规范化条目，persisted 成功数必须由存储层提交后回读。
+ * rejected 只返回序号与简短原因，不回显正文或原始字段内容。
  */
 export function importTemplates(doc, existingIds = new Set()) {
   const rows = Array.isArray(doc) ? doc : (Array.isArray(doc?.templates) ? doc.templates : null);
@@ -135,11 +160,16 @@ export function importTemplates(doc, existingIds = new Set()) {
     const raw = rows[index];
     try {
       const record = validateTemplate(raw);
-      let id = record.id;
-      if (seen.has(id)) id = id + '-' + Math.random().toString(36).slice(2, 8); // 重复 ID 导入为新副本
+      const originalId = record.id;
+      const id = previewCopyId(originalId, seen);
       seen.add(id);
-      accepted.push({ ...record, id, builtin: false, readOnly: false, importedFrom: raw.id });
-    } catch (error) { rejected.push({ index, id: raw?.id ?? '', reason: error.message }); }
+      accepted.push({
+        ...record, id, originalId, rowIndex: index,
+        builtin: false, readOnly: false, importedFrom: originalId,
+      });
+    } catch (error) {
+      rejected.push({ index, rowIndex: index + 1, code: 'invalid_template', reason: safeImportReason(error) });
+    }
   }
   return { accepted, rejected };
 }

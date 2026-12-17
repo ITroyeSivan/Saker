@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js';
 import { dispatch } from '../plugins/dsh-redteam-results/lib/index.js';
-import { listKnowledgeEntries } from '../plugins/dsh-redteam-results/lib/knowledge-index.js';
+import {
+  listKnowledgeEntries, saveKnowledgePackageBatch,
+} from '../plugins/dsh-redteam-results/lib/knowledge-index.js';
 
 const home = process.env.DSH_HOME;
 const store = openStore(path.join(home, 'redteam-results', 'results.db'));
@@ -130,11 +132,21 @@ try {
     acknowledgeRejected: false,
   });
   assert.equal(publicImport.imported, 1);
-  const publicRollback = await dispatch(ctx, store, 'knowledge.package-rollback', {
+  await assert.rejects(
+    dispatch(ctx, store, 'knowledge.package-rollback', {
+      sessionId: 'scope-a', scope: 'public', visibility: 'global', batchId: publicImport.batchId,
+    }),
+    error => error.code === 'preview_required',
+  );
+  const publicRollbackPreview = await dispatch(ctx, store, 'knowledge.package-rollback-preview', {
     sessionId: 'scope-a',
     scope: 'public',
     visibility: 'global',
     batchId: publicImport.batchId,
+  });
+  const publicRollback = await dispatch(ctx, store, 'knowledge.package-rollback', {
+    sessionId: 'scope-a', scope: 'public', visibility: 'global', batchId: publicImport.batchId,
+    previewId: publicRollbackPreview.previewId, operationId: 'scope-public-rollback',
   });
   assert.equal(publicRollback.state, 'rolled_back');
   assert.equal(publicRollback.removed, 1);
@@ -172,15 +184,129 @@ try {
     }),
     /不属于当前范围/,
   );
+  const projectRollbackPreview = await dispatch(ctx, store, 'knowledge.package-rollback-preview', {
+    sessionId: 'scope-a', scope: 'project', visibility: 'project', batchId: projectImport.batchId,
+  });
   const projectRollback = await dispatch(ctx, store, 'knowledge.package-rollback', {
     sessionId: 'scope-a',
     scope: 'project',
     visibility: 'project',
     batchId: projectImport.batchId,
+    previewId: projectRollbackPreview.previewId,
+    operationId: 'scope-project-rollback',
   });
   assert.equal(projectRollback.state, 'rolled_back');
   assert.equal(projectRollback.removed, 1);
   ok('project batch rollback rejects another project and succeeds only in its own project');
+
+  await assert.rejects(
+    dispatch(ctx, store, 'knowledge.list', { sessionId: 'scope-a', scope: 'public', visibility: 'project' }),
+    error => error.code === 'scope_conflict',
+  );
+  await assert.rejects(
+    dispatch(ctx, store, 'knowledge.package-history', {
+      sessionId: 'scope-a', scope: 'project', visibility: 'global',
+    }),
+    error => error.code === 'scope_conflict',
+  );
+  await assert.rejects(
+    dispatch(ctx, store, 'knowledge.package-preview', {
+      packageScope: 'project', visibility: 'global', base64: projectBuffer.toString('base64'),
+    }),
+    error => error.code === 'scope_conflict',
+  );
+  await assert.rejects(
+    dispatch(ctx, store, 'knowledge.list', { scope: 'project', visibility: 'project' }),
+    error => error.code === 'scope_session_required',
+  );
+  ok('contradictory scope/visibility and sessionless project reads are rejected explicitly');
+
+  const threeScopeBody = '# Three independent scopes\n\nTHREE_SCOPE_SHARED_PACKAGE';
+  const threeScopeBuffer = packageBuffer(threeScopeBody, {
+    sourceId: 'scope:three-way', title: 'Three scope fixture',
+  });
+  const importScope = async (sessionId, packageScope) => {
+    const preview = await dispatch(ctx, store, 'knowledge.package-preview', {
+      sessionId, packageScope, base64: threeScopeBuffer.toString('base64'),
+    });
+    const imported = await dispatch(ctx, store, 'knowledge.package-import', {
+      sessionId, packageScope, base64: threeScopeBuffer.toString('base64'),
+      expectedTargetKey: preview.targetKey, expectedPackageDigest: preview.packageDigest,
+      expectedIndexRevision: preview.indexRevision,
+    });
+    return { preview, imported };
+  };
+  const threePublic = await importScope('scope-a', 'public');
+  const threeA = await importScope('scope-a', 'project');
+  const threeB = await importScope('scope-b', 'project');
+  assert.notEqual(threeA.preview.projectKey, threeB.preview.projectKey);
+  assert.equal(new Set([
+    threePublic.imported.batchId, threeA.imported.batchId, threeB.imported.batchId,
+  ]).size, 3);
+  assert.equal(threePublic.imported.imported, 1);
+  assert.equal(threeA.imported.imported, 1);
+  assert.equal(threeB.imported.imported, 1);
+  const digest = threePublic.preview.packageDigest;
+  const publicHistory = await dispatch(ctx, store, 'knowledge.package-history', {
+    scope: 'public', visibility: 'global',
+  });
+  const aHistory = await dispatch(ctx, store, 'knowledge.package-history', {
+    sessionId: 'scope-a', scope: 'project', visibility: 'project',
+  });
+  const bHistory = await dispatch(ctx, store, 'knowledge.package-history', {
+    sessionId: 'scope-b', scope: 'project', visibility: 'project',
+  });
+  assert.equal(publicHistory.rows.filter(row => row.packageDigest === digest).length, 1);
+  assert.equal(aHistory.rows.filter(row => row.packageDigest === digest).length, 1);
+  assert.equal(bHistory.rows.filter(row => row.packageDigest === digest).length, 1);
+  assert.equal(publicHistory.rows.some(row => row.projectKey), false);
+  assert.equal(aHistory.rows[0].projectKey, threeA.preview.projectKey);
+  assert.equal(bHistory.rows[0].projectKey, threeB.preview.projectKey);
+  assert.equal(listKnowledgeEntries('__public__', { visibility: 'global' })
+    .rows.filter(row => row.sourceId === 'scope:three-way').length, 1);
+  assert.equal(listKnowledgeEntries(threeA.preview.projectKey, { visibility: 'project' })
+    .rows.filter(row => row.sourceId === 'scope:three-way').length, 1);
+  assert.equal(listKnowledgeEntries(threeB.preview.projectKey, { visibility: 'project' })
+    .rows.filter(row => row.sourceId === 'scope:three-way').length, 1);
+  ok('public, project A and project B keep the same package as three independent records and batches');
+
+  const pagerHome = path.join(home, 'pagination');
+  const previousHome = process.env.DSH_HOME;
+  try {
+    process.env.DSH_HOME = pagerHome;
+    for (let index = 0; index < 52; index += 1) {
+      saveKnowledgePackageBatch({
+        batchId: 'scope-page-' + String(index).padStart(4, '0'),
+        packageDigest: sha('scope-page-' + index),
+        projectKey: '__public__', visibility: 'global', scope: 'public',
+        state: index % 2 ? 'completed_with_exceptions' : 'completed',
+        total: 1, succeeded: 1, failed: 0, snapshotPath: '',
+        createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+        record: { publisher: 'Dispatch pager', packageVersion: '1' },
+      });
+    }
+    const seen = new Set();
+    const sizes = [];
+    let cursor;
+    for (let guard = 0; guard < 10; guard += 1) {
+      const page = await dispatch(ctx, store, 'knowledge.package-batches', {
+        scope: 'public', visibility: 'global', ...(cursor ? { cursor } : {}),
+      });
+      sizes.push(page.rows.length);
+      page.rows.forEach(row => {
+        assert.equal(seen.has(row.batchId), false);
+        seen.add(row.batchId);
+      });
+      cursor = page.nextCursor;
+      if (!cursor) break;
+    }
+    assert.deepEqual(sizes, [20, 20, 12]);
+    assert.equal(seen.size, 52);
+    assert.equal(cursor || '', '');
+  } finally {
+    process.env.DSH_HOME = previousHome;
+  }
+  ok('knowledge.package-batches dispatch traverses 52 batches as 20+20+12');
 } finally {
   store.close();
   fs.rmSync(home, { recursive: true, force: true });

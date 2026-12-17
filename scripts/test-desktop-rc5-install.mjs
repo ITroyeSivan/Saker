@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { backupDesktopProfile } from './lib/desktop-backup.mjs'
 import { prepareDesktopInstallTransaction, recoverInterruptedDesktopInstall } from './lib/desktop-rollback.mjs'
@@ -185,6 +186,30 @@ process.exit(2)
     assert.match(result.stdout, /Desktop 0\.3\.0-rc\.1: 11 packages/)
     assert.match(result.stdout, /embedded Node 24\.22\.3/)
     assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+  })
+
+  test('0.3.0-rc.2 check accepts the embedded 24.22.3 runtime after authorized desktop acceptance', () => {
+    const result = run({ TEST_VERSION: '0.3.0-rc.2', TEST_EMBEDDED_NODE: '24.22.3' }, ['--check'])
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.match(result.stdout, /Desktop 0\.3\.0-rc\.2: 11 packages/)
+    assert.match(result.stdout, /embedded Node 24\.22\.3/)
+    assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+  })
+
+  test('a non-x64 host architecture is rejected before touching the profile', () => {
+    const preload = join(fixture, 'force-arm64.mjs')
+    writeFileSync(preload, "Object.defineProperty(process, 'arch', { value: 'arm64' })\n")
+    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, join(fixture, 'scripts', 'install-desktop.mjs'),
+      '--desktop-dir', desktop, '--check'], {
+      cwd: fixture, encoding: 'utf8', timeout: 30000,
+      env: { ...process.env, DSH_HOME: home, TEMP: boundary, TMP: boundary, TMPDIR: boundary,
+        SAKER_EMBEDDED_NODE_VERSION: '24.22.3', TEST_PACKAGES: join(fixture, 'packages.json'),
+        TEST_PROFILE: profile, TEST_DISABLED: disabled, TEST_VERSION: '0.3.0-rc.2' },
+    })
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Windows x64/)
+    assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+    assert.equal(readFileSync(join(profile, 'pnpm-lock.yaml'), 'utf8'), 'old-lock\n')
   })
 
   test('0.3.0-rc.1 refuses an embedded Node below 24.22.3 without touching the profile', () => {

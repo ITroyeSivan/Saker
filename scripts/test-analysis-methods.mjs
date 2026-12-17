@@ -41,12 +41,33 @@ try {
     assert.doesNotMatch(prompt, /5步|web-default|action=start/)
   })
 
-  test('explicit legacy recommend stays explicit and is consumed after one turn', () => {
+  test('explicit recommend stays selected across turns until changed', () => {
     selectAnalysisMethod(store, 'explicit-recommend', { mode: 'recommend', expectedRevision: 0 })
-    assert.match(analysisMethodPrompt(store, 'explicit-recommend'), /按问题推荐/)
+    assert.match(analysisMethodPrompt(store, 'explicit-recommend'), /智能判断/)
     lockAnalysisSelection(store, 'explicit-recommend', { messageId: 'recommend-1', turn: 1 })
     finishAnalysisTurn(store, 'explicit-recommend', 'normal')
-    assert.equal(analysisMethodSelection(store, 'explicit-recommend').selection.methodRef.id, 'wish-review')
+    assert.equal(analysisMethodSelection(store, 'explicit-recommend').selection.mode, 'recommend')
+    lockAnalysisSelection(store, 'explicit-recommend', { messageId: 'recommend-2', turn: 2 })
+    assert.match(analysisMethodPrompt(store, 'explicit-recommend'), /智能判断/)
+    assert.doesNotMatch(analysisMethodPrompt(store, 'explicit-recommend'), /首选方法：Web 安全测试/)
+  })
+
+  test('session selection persists across normal, cancelled and failed turns and stays per session', () => {
+    const triage = listAnalysisMethods(store).find(row => row.id === 'triage-evidence').ref
+    const wish = listAnalysisMethods(store).find(row => row.id === 'wish-review').ref
+    selectAnalysisMethod(store, 'persist-a', { mode: 'reference', methodRef: triage, expectedRevision: 0 })
+    selectAnalysisMethod(store, 'persist-b', { mode: 'reference', methodRef: wish, expectedRevision: 0 })
+    for (const reason of ['normal', 'aborted', 'error']) {
+      lockAnalysisSelection(store, 'persist-a', { messageId: 'a-' + reason, turn: 1 })
+      assert.match(analysisMethodPrompt(store, 'persist-a'), /漏洞疑点复核/)
+      finishAnalysisTurn(store, 'persist-a', reason)
+      assert.equal(analysisMethodSelection(store, 'persist-a').selection.methodRef.id, 'triage-evidence')
+      assert.match(analysisMethodPrompt(store, 'persist-a'), /漏洞疑点复核/)
+    }
+    assert.equal(analysisMethodSelection(store, 'persist-b').selection.methodRef.id, 'wish-review')
+    assert.match(analysisMethodPrompt(store, 'persist-b'), /Web 安全测试/)
+    const lazy = lockAnalysisSelection(store, 'persist-a', { messageId: 'a-again', turn: 2 })
+    assert.equal(lazy.selection.methodRef.id, 'triage-evidence')
   })
 
   test('built-in methods are immutable and selectable by exact version', () => {
@@ -220,56 +241,43 @@ try {
     finishAnalysisTurn(store, 'f03-session', 'normal')
   })
 
-  test('slow A then fast B leaves the last work-mode choice in state and storage', async () => {
+  test('selecting the already confirmed method is a zero-write no-op', () => {
+    const wish = listAnalysisMethods(store).find(row => row.id === 'wish-review')
+    const first = selectAnalysisMethod(store, 'same-selection', {
+      mode: 'reference', methodRef: wish.ref, expectedRevision: 0,
+    })
+    const before = analysisMethodSelection(store, 'same-selection')
+    const second = selectAnalysisMethod(store, 'same-selection', {
+      mode: 'reference', methodRef: wish.ref, expectedRevision: first.revision,
+    })
+    const after = analysisMethodSelection(store, 'same-selection')
+    assert.equal(second.reused, true)
+    assert.equal(second.revision, first.revision)
+    assert.equal(after.revision, before.revision)
+    assert.equal(after.nextChoice.methodRef.id, 'wish-review')
+  })
+
+  test('single session-mode surface owns host presets and Saker methods', () => {
     const source = readFileSync(join(root, 'src', 'client', 'index.js'), 'utf8')
-    const start = source.indexOf('function chooseWorkMode(')
-    const end = source.indexOf('useEffect(function(){', start)
-    assert.ok(start > 0 && end > start, 'chooseWorkMode source located')
-    const calls = []
-    let resolveA
-    let resolveB
-    const state = {
-      methodChoice: [{ mode: 'reference', methodRef: { id: 'wish-review' } }, value => { state.methodChoice[0] = value }],
-      methodCatalog: [[
-        { id: 'wish-review', ref: { ownerKey: 'builtin', id: 'wish-review' } },
-        { id: 'triage-evidence', ref: { ownerKey: 'builtin', id: 'triage-evidence' } },
-      ]],
-      busy: [false, value => { state.busy[0] = value }],
-      error: ['', value => { state.error[0] = value }],
-      notice: ['', value => { state.notice[0] = value }],
-      methodRevision: [1, value => { state.methodRevision[0] = value }],
-      methodRevisionRef: { current: 1 },
-      props: { sessionId: 'session-a' },
-      scopeContextFor: async () => ({}),
-      wbCommand: (_ctx, _endpoint, _context, payload) => {
-        calls.push(payload)
-        return new Promise(resolve => {
-          if (calls.length === 1) resolveA = resolve
-          else resolveB = resolve
-        })
-      },
-      workModeSeq: { current: 0 },
-      pendingWorkMode: { current: null },
-      workModeBusy: { current: false },
-      setTimeout: (fn, ms) => setTimeout(fn, ms),
-      Number,
-    }
-    vm.runInNewContext(source.slice(start, end), state)
-    state.chooseWorkMode('chat')
-    state.chooseWorkMode('web')
-    await new Promise(resolve => setTimeout(resolve, 10))
-    assert.equal(calls.length, 1, 'only A is sent while it is in flight')
-    assert.equal(calls[0].mode, 'raw')
-    resolveA({ selection: { mode: 'raw' }, selectionRevision: 2 })
-    await new Promise(resolve => setTimeout(resolve, 30))
-    assert.equal(calls.length, 2, 'B is sent after A settles')
-    assert.equal(calls[1].mode, 'reference')
-    assert.equal(calls[1].expectedRevision, 2, 'B uses the revision produced by A, not the stale one')
-    resolveB({ selection: { mode: 'reference', methodRef: { id: 'wish-review' } }, selectionRevision: 3 })
-    await new Promise(resolve => setTimeout(resolve, 20))
-    assert.equal(state.methodChoice[0].mode, 'reference')
-    assert.equal(state.methodRevision[0], 3)
-    assert.match(state.notice[0], /Web 安全测试方法/)
+    const modeGroup = readFileSync(join(root, 'plugins', 'dsh-mode-group', 'lib', 'client.js'), 'utf8')
+    const chatSetup = source.slice(source.indexOf('function ChatSetup(props)'), source.indexOf('function ChatSetupEntry(props)'))
+    assert.doesNotMatch(chatSetup, /dsh-chat-method-select|dsh-chat-method-trigger|dsh-chat-method-menu/)
+    assert.doesNotMatch(chatSetup, /本次参考/)
+    assert.match(modeGroup, /aria-label": "会话模式："/)
+    assert.match(modeGroup, /name: "conversation\.hero\.agentPreset"/)
+    assert.match(modeGroup, /name: "conversation\.input\.left"/)
+    assert.match(modeGroup, /live\.blank === true/)
+    assert.match(modeGroup, /analysisMethods\.list/)
+    assert.match(modeGroup, /analysisMethod\.select/)
+    assert.match(modeGroup, /智能判断/)
+    assert.match(modeGroup, /Web 安全测试/)
+    assert.match(modeGroup, /通用对话/)
+    assert.match(modeGroup, /内置方法/)
+    assert.match(modeGroup, /个人方法/)
+    assert.match(modeGroup, /新会话打开/)
+    assert.match(modeGroup, /未读取 · 重试/)
+    assert.match(modeGroup, /methodLocked/)
+    assert.match(modeGroup, /lastAttempt/)
   })
 
   test('F01 copying a method writes a new object with only its own v1', () => {
@@ -430,6 +438,18 @@ try {
       assert.equal(yesterdayRow.unknownCalls, 1)
       assert.equal(yesterdayRow.totalTokens, 0)
       assert.equal(yesterdayRow.available, false)
+      assert.equal(response.data.tokenUsage.state, 'partial')
+      assert.equal(response.data.tokenUsage.stateLabel, '部分结算')
+      const pendingStore = openStore(':memory:')
+      try {
+        startTaskPolicy(pendingStore, 'pending-root', { mode: 'regular', target: 'https://pending.example', budget: { workers: 0 } })
+        const pendingAt = Number(JSON.parse(pendingStore.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get('pending-root').record).startedAt)
+        pendingStore.db.prepare('INSERT INTO task_model_calls(id,root_session,round_at,session_id,state,record) VALUES(?,?,?,?,?,?)')
+          .run('p-1', 'pending-root', pendingAt, 'pending-root', 'dispatched', JSON.stringify({ id: 'p-1', state: 'dispatched', at: Date.now() }))
+        const pending = workbenchQuery({}, pendingStore, { kind: 'dashboard.summary', context: { timezone: 'Asia/Shanghai' } })
+        assert.equal(pending.data.tokenUsage.state, 'unsettled')
+        assert.equal(pending.data.tokenUsage.available, false)
+      } finally { pendingStore.close() }
     } finally {
       usageStore.close()
     }
@@ -535,18 +555,23 @@ try {
 
   test('method library keeps the primary card and lists all searchable methods plus module and workflow views', () => {
     const source = readFileSync(join(root, 'src', 'client', 'index.js'), 'utf8')
-    const browse = source.slice(source.indexOf('function browse(method)'), source.indexOf('function applyChoice(method)'))
+    const browse = source.slice(source.indexOf('function browse(method)'), source.indexOf('function focusModeSelector()'))
     assert.ok(browse.length > 0)
     assert.doesNotMatch(browse, /analysisMethod\.select/)
     assert.doesNotMatch(browse, /setEditor\(false\)|setDraft\(null\)/,
       'browsing another method must preserve the current editor draft')
     assert.match(source, /onClick:function\(\)\{browse\(method\);\}/)
-    const apply = source.slice(source.indexOf('function applyChoice(method)'), source.indexOf('function beginEdit(method,copy)'))
-    assert.match(apply, /请在会话输入框上方选择要使用的方法/)
+    const locate = source.slice(source.indexOf('function focusModeSelector()'), source.indexOf('function beginEdit(method,copy)'))
+    assert.doesNotMatch(locate, /analysisMethod\.select/, 'the method page must never write the session selection')
+    assert.match(locate, /saker-focus-mode-selector/)
+    assert.match(source, /定位到会话模式/)
+    assert.match(source, /key:"locate",type:"button",className:"saker-settings-button",onClick:focusModeSelector\},"定位到会话模式"/)
+    assert.doesNotMatch(source, /用于下一回合/)
     assert.match(source, /analysisMethodApplicability\(method\)/)
     assert.match(source, /analysisMethodApplicability\(displayed\)/)
-    assert.match(source, /在会话输入框上方点「方法」即可选择；选择后面板自动关闭/)
-    assert.match(source, /!props\.settingsMode&&props\.rootId\?h\("button"/)
+    assert.match(source, /在会话输入框上方的「会话模式」里选择；这里只管理正文、适用说明和分类/)
+    assert.match(source, /props\.settingsMode\?h\("button",\{type:"button",className:"saker-wb-btn",onClick:focusModeSelector\},"定位到会话模式"\):null/)
+    assert.match(source, /if\(props\.settingsMode\)\{[\s\S]*?closeBtn\.click\(\); setTimeout\(fire,260\)/)
     assert.doesNotMatch(source, /\["session", "Saker 会话设置"\]/)
     assert.match(source, /\[\s*\["methods", "Saker 方法库"\],\s*\["knowledge", "Saker 知识库"\]\s*\]\.forEach/,
       'settings.section 必须只注册方法库和知识库')
@@ -573,13 +598,13 @@ try {
     assert.match(source, /className: "saker-flow-row"/)
     assert.match(source, /className:"saker-settings-disclosure saker-method-fullbody"/)
     const chatSetup = source.slice(source.indexOf('function ChatSetup(props)'), source.indexOf('function ChatSetupEntry(props)'))
-    assert.match(chatSetup, /className:'dsh-chat-method-select'/)
-    assert.match(chatSetup, /className:'dsh-chat-method-trigger'/)
-    assert.match(chatSetup, /className:'dsh-chat-method-menu'/)
-    assert.match(chatSetup, /mode:'recommend',label:'智能判断'/)
-    assert.match(chatSetup, /mode:'raw',label:'原生一次'/)
-    assert.match(chatSetup, /\(methodCatalog\[0\]\|\|\[\]\)\.map\(function\(method\)/)
-    assert.match(chatSetup, /会话类型由 dsh 预设决定/)
+    const modeGroup = readFileSync(join(root, 'plugins', 'dsh-mode-group', 'lib', 'client.js'), 'utf8')
+    assert.doesNotMatch(chatSetup, /dsh-chat-method-select|dsh-chat-method-trigger|dsh-chat-method-menu/)
+    assert.doesNotMatch(chatSetup, /本次参考/)
+    assert.match(modeGroup, /aria-label": "会话模式："/)
+    assert.match(modeGroup, /analysisMethods\.list/)
+    assert.match(modeGroup, /analysisMethod\.select/)
+    assert.match(modeGroup, /conversation\.input\.left/)
     assert.doesNotMatch(chatSetup, /React\.createElement\(ChatAnalysisMethodPanel/)
     const methodStart = source.indexOf('function SakerMethodsPage(props)')
     const methodPage = source.slice(methodStart, source.indexOf('function SakerWorkbenchSettings(props)', methodStart))

@@ -11,6 +11,7 @@ import { readTaskPolicy, taskPolicyStatus, taskOverview, startTaskPolicy, pauseT
 import { taskTransaction } from './task-policy-record.js'
 import { writeTaskPolicy } from './task-policy-record.js'
 import { readChecks } from './checked.js'
+import { knowledgeReadiness } from './knowledge-index.js'
 import { taskCostOverview } from './task-cost.js'
 import { taskElapsed } from './task-duration.js'
 import { listRoleSpecs, listWorkItems, listRoleInstances, listAttempts, listRoleMessages, readRoleSpec, readWorkItem, createRoleSpec, createWorkItem, updateWorkItem, roleStatus, reconcileReleasedRoleSettlements } from './role-orchestration.js'
@@ -171,6 +172,7 @@ function pageResult(data, query, sourceRevision, extra = {}) {
     ...(extra.selectedMethod !== undefined ? { selectedMethod: extra.selectedMethod } : {}),
     ...(extra.selectionRevision !== undefined ? { selectionRevision: extra.selectionRevision } : {}),
     ...(extra.selectionLocked !== undefined ? { selectionLocked: extra.selectionLocked } : {}),
+    ...(extra.snapshotId !== undefined ? { snapshotId: extra.snapshotId, filterDigest: extra.filterDigest || '' } : {}),
   }
 }
 
@@ -314,7 +316,12 @@ function decorateFindingRow(store, owner, row) {
   const deliveryKey = method
     ? JSON.stringify([String(owner || full?.sessionId || ''), String(method.endpoint || ''), String(method.mechanism || '')])
     : ''
-  return { ...row, evidenceCount: refs.length, evidenceState,
+  const concise = value => String(value || '').trim().slice(0, 600)
+  return { ...row,
+    description: concise(row.description || full?.description || ''),
+    impact: concise(row.impact || full?.impact || ''),
+    chain: concise(row.chain || full?.chain || ''),
+    evidenceCount: refs.length, evidenceState,
     evidenceHint: refs.length ? '查看依据' : '原件未保存',
     referenceState,
     delivery: delivery ? { ready: delivery.ready === true, gaps,
@@ -1270,6 +1277,7 @@ function trafficRows(store, rootId, roundId = '') {
       status: projection.statusCode, identity: row.identity || '',
       source: record.source || '', outcome: record.outcome || '', current: projection.requestVersionState === 'current',
       integrityValid: projection.receiptCheck === 'passed', requestId: record.requestId || '', requestRevision: record.requestRevision || '',
+      receiptRowId: row.receipt_rowid ?? null,
       bytes: projection.responseBytes ?? 0,
       ...projection,
     }
@@ -1281,16 +1289,34 @@ function trafficRows(store, rootId, roundId = '') {
 // reclassifying the global receipt set by a second timestamp heuristic.
 function visibleTrafficRows(store, ctx, scope = 'current') {
   const rounds = rootsData(store, ctx, { history: true, scope: 'all' })
-  const visibleRounds = rounds.filter(round => scope === 'all' || round.managementState === scope)
   const rows = []
-  const seen = new Set()
+  const byKey = new Map()
+  let missingSequence = 0
+  const rowKey = row => {
+    const root = String(row.rootId || '')
+    const id = String(row.id || '').trim()
+    if (root && id) return root + '\0' + id
+    if (row.receiptRowId !== null && row.receiptRowId !== undefined) return 'receipt:' + String(row.receiptRowId)
+    return 'missing:' + String(++missingSequence)
+  }
   const add = (row, round) => {
-    const key = String(row.rootId || '') + '\0' + String(row.id || '')
-    if (seen.has(key)) return
-    seen.add(key)
+    const key = rowKey(row)
+    if (byKey.has(key)) {
+      const existing = byKey.get(key)
+      const prevState = existing.roundState
+      const nextState = round?.managementState || 'unassigned'
+      if ((prevState === 'current' && nextState === 'archived')
+        || (prevState === 'archived' && nextState === 'current')) {
+        existing.roundState = 'unassigned'
+        existing.roundArchived = false
+        existing.attributionConflict = true
+        existing.attribution = { ...(existing.attribution || {}), state: 'unassigned', conflict: true }
+      }
+      return
+    }
     const roundId = round?.roundId || ''
     const roundState = round?.managementState || 'unknown'
-    rows.push({
+    const entry = {
       ...row,
       ownerRootId: round?.rootId || row.rootId || '',
       roundId,
@@ -1301,9 +1327,11 @@ function visibleTrafficRows(store, ctx, scope = 'current') {
         rootId: round.rootId || '', roundId, state: roundState,
         label: round.title || round.targetLabel || '',
       } : { rootId: row.rootId || '', roundId: '', state: 'unknown', label: '轮次未归属' },
-    })
+    }
+    rows.push(entry)
+    byKey.set(key, entry)
   }
-  for (const round of visibleRounds) {
+  for (const round of rounds) {
     for (const row of trafficRows(store, round.rootId, round.roundId)) add(row, round)
   }
   // "全部" is the only scope that also answers the unattributed question.
@@ -1312,16 +1340,38 @@ function visibleTrafficRows(store, ctx, scope = 'current') {
   if (scope === 'all') {
     for (const row of trafficRows(store, '')) add(row, null)
   }
-  return rows.sort((left, right) => sortableTime(right.at) - sortableTime(left.at)
+  const selected = scope === 'all' ? rows
+    : rows.filter(row => !row.attributionConflict && row.roundState === scope)
+  return selected.sort((left, right) => sortableTime(right.at) - sortableTime(left.at)
     || String(left.id).localeCompare(String(right.id)))
+}
+
+function trafficSnapshotId(scope, rows) {
+  const occurrences = new Map()
+  const items = (rows || []).map(row => {
+    const root = String(row.rootId || '')
+    const id = String(row.id || '').trim()
+    const base = root && id ? root + '\0' + id
+      : row.receiptRowId !== null && row.receiptRowId !== undefined ? 'receipt:' + String(row.receiptRowId)
+        : 'anonymous:' + [row.method || '', row.url || '', row.at || '', row.status || '', row.statusState || ''].join('\0')
+    const occurrence = (occurrences.get(base) || 0) + 1
+    occurrences.set(base, occurrence)
+    return [base, occurrence, String(row.status ?? ''), String(row.statusState ?? ''),
+      String(row.receiptCheck ?? ''), String(row.roundState ?? ''), row.attributionConflict === true,
+      String(row.at ?? '')]
+  }).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
+  return digest([String(scope || ''), items])
 }
 
 function queryTraffic(store, query, ctx) {
   const requestedScope = String(query.context?.scope || '').toLowerCase()
-  let rows = query.context?.rootId
-    ? trafficRows(store, query.context.rootId, String(query.context?.roundId || ''))
-    : visibleTrafficRows(store, ctx, requestedScope === 'unattributed' ? 'all' : scopeModeOf(query))
-  if (requestedScope === 'unattributed') rows = rows.filter(row => !row.roundId)
+  const scopeMode = requestedScope === 'unattributed' ? 'all' : scopeModeOf(query)
+  const rootId = String(query.context?.rootId || '')
+  const roundId = String(query.context?.roundId || '')
+  const sourceRows = rootId
+    ? trafficRows(store, rootId, roundId)
+    : visibleTrafficRows(store, ctx, scopeMode)
+  let rows = requestedScope === 'unattributed' ? sourceRows.filter(row => !row.roundId) : sourceRows
   const filter = query.filter || {}
   if (filter.text) {
     const text = String(filter.text).toLowerCase()
@@ -1333,7 +1383,13 @@ function queryTraffic(store, query, ctx) {
   else if (filter.status) rows = rows.filter(row => String(row.status || '') === String(filter.status))
   if (filter.receiptCheck) rows = rows.filter(row => row.receiptCheck === filter.receiptCheck)
   if (filter.identity) rows = rows.filter(row => row.identity === filter.identity)
-  return pageResult(rows, query, digest(rows.map(row => [row.id, row.status, row.at])))
+  const snapshotId = trafficSnapshotId(rootId
+    ? ['root', rootId, roundId].join(':')
+    : requestedScope === 'unattributed' ? 'unattributed' : scopeMode, rows)
+  const filterDigest = digest({
+    scope: requestedScope || scopeMode, rootId, roundId, filter,
+  })
+  return pageResult(rows, query, snapshotId, { snapshotId, filterDigest })
 }
 
 function relatedEndpoint(endpoint, base) {
@@ -2806,8 +2862,18 @@ function dashboardTokenUsage(store, timeZone, scope = 'current', ctx = null) {
   for (const day of days) {
     day.available = day.settledCalls > 0
     day.partial = day.unknownCalls > 0 || day.unsettledCalls > 0
+    day.settledTotalValid = day.available && Number.isFinite(Number(day.totalTokens)) && Number(day.totalTokens) >= 0
   }
   const available = settledUsageCount > 0
+  const settledTotalValid = available && Number.isFinite(Number(totals.totalTokens)) && Number(totals.totalTokens) >= 0
+  let state = 'empty'
+  let stateLabel = '暂无 Token 记录'
+  if (available && !settledTotalValid) { state = 'needs_review'; stateLabel = '用量待核对' }
+  else if (settledUsageCount === 0 && unknownCount === 0 && unsettledCount === 0) { state = 'empty'; stateLabel = '暂无 Token 记录' }
+  else if (settledUsageCount === 0 && unknownCount > 0) { state = 'incomplete'; stateLabel = '用量暂不完整' }
+  else if (settledUsageCount === 0 && unsettledCount > 0) { state = 'unsettled'; stateLabel = '等待结算' }
+  else if (settledUsageCount > 0 && (unknownCount > 0 || unsettledCount > 0)) { state = 'partial'; stateLabel = '部分结算' }
+  else if (settledUsageCount > 0) { state = 'settled'; stateLabel = '已结算' }
   const scopeLabel = scope === 'archived' ? '已归档范围' : scope === 'all' ? '全部范围' : '当前范围'
   return {
     scope,
@@ -2815,6 +2881,9 @@ function dashboardTokenUsage(store, timeZone, scope = 'current', ctx = null) {
     scopeNote: 'Token 使用当前轮次范围；上方当前/已归档/全部切换会同步过滤 Token 统计，未归属账本的调用单独保留。',
     timezone: zone,
     available,
+    state,
+    stateLabel,
+    settledTotalValid,
     days,
     totals: available ? totals : {
       inputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, outputTokens: null, totalTokens: null,
@@ -2826,6 +2895,424 @@ function dashboardTokenUsage(store, timeZone, scope = 'current', ctx = null) {
     outsideRangeCount,
     outsideScopeCount,
     partial: unknownCount > 0 || unsettledCount > 0 || undatedCount > 0,
+  }
+}
+
+function safeContextText(value, limit = 160) {
+  return typeof value === 'string' ? value.trim().slice(0, limit) : ''
+}
+
+function safeContextTokenCount(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : null
+  if (typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value)) {
+    const number = Number(value)
+    return Number.isSafeInteger(number) && number >= 0 ? number : null
+  }
+  return null
+}
+
+function contextTimestamp(value) {
+  const maxDateMs = 8640000000000000
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0 || value > maxDateMs) return null
+    const date = new Date(value)
+    return Number.isFinite(date.getTime()) ? { ms: value, text: date.toISOString() } : null
+  }
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$/i.exec(text)
+  if (!match) return null
+  const year = Number(match[1]), month = Number(match[2]), day = Number(match[3])
+  const hour = Number(match[4]), minute = Number(match[5]), second = Number(match[6])
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) return null
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const monthDays = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+  if (day > monthDays) return null
+  const zone = match[8]
+  if (zone.toUpperCase() !== 'Z') {
+    const digits = zone.slice(1).replace(':', '')
+    if (Number(digits.slice(0, 2)) > 23 || Number(digits.slice(2, 4)) > 59) return null
+  }
+  const ms = Date.parse(text)
+  return Number.isFinite(ms) ? { ms, text } : null
+}
+
+function contextSequence(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : null
+  if (typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value.trim())) {
+    const parsed = Number(value.trim())
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
+  }
+  return null
+}
+
+function contextEventScope(base, item) {
+  const values = {
+    sessionId: safeContextText(item?.sessionId || item?.sessionID || item?.session, 256),
+    rootId: safeContextText(item?.rootId, 256),
+    roundId: safeContextText(item?.roundId, 256),
+  }
+  for (const key of ['sessionId', 'rootId', 'roundId']) {
+    if (base[key] && values[key] && base[key] !== values[key]) return null
+  }
+  return {
+    sessionId: values.sessionId || base.sessionId || '',
+    rootId: values.rootId || base.rootId || '',
+    roundId: values.roundId || base.roundId || '',
+  }
+}
+
+function contextCompactionSummary(raw, fallbackScope) {
+  const empty = {
+    status: 'none_observed', observed: false, count: 0, failedOrCancelled: 0,
+    pending: 0, uncertain: 0, total: 0, events: [], truncated: false, complete: false,
+    failed: 0, cancelled: 0, sourceTruncated: false, sourceComplete: true,
+    displayTruncated: false, orderKnown: true, orderBasis: 'none', latest: null,
+    latestKnown: false, latestStatus: 'none_observed', latestReason: 'none',
+    counts: { completed: 0, failed: 0, cancelled: 0, failedOrCancelled: 0, pending: 0, uncertain: 0, total: 0 },
+    shownCount: 0, totalLogicalCount: 0, ignoredForeignCount: 0, scopeConflict: false,
+  }
+  if (!raw || typeof raw !== 'object') return empty
+  const input = Array.isArray(raw.compactionEvents) ? raw.compactionEvents
+    : Array.isArray(raw.events)
+      ? raw.events.filter(item => item && (item.type === 'compaction' || item.kind === 'compaction'))
+      : raw.compactionEvent && typeof raw.compactionEvent === 'object' ? [raw.compactionEvent] : []
+  const sourceTruncated = raw.truncated === true || raw.complete === false || raw.sourceTruncated === true
+  const declaredOrder = String(raw.eventOrder || raw.eventsOrder || raw.compactionOrder || raw.arrayOrder || '').trim().toLowerCase()
+  const arrayOrder = ['ascending', 'asc', 'oldest-first', 'chronological'].includes(declaredOrder) ? 'ascending'
+    : ['descending', 'desc', 'newest-first', 'reverse-chronological'].includes(declaredOrder) ? 'descending' : ''
+  const base = {
+    sessionId: safeContextText(raw.sessionId || raw.sessionID || raw.session || fallbackScope?.sessionId, 256),
+    rootId: safeContextText(raw.rootId || fallbackScope?.rootId, 256),
+    roundId: safeContextText(raw.roundId || fallbackScope?.roundId, 256),
+  }
+  for (const [key, reader] of [
+    ['sessionId', item => item?.sessionId || item?.sessionID || item?.session],
+    ['rootId', item => item?.rootId],
+    ['roundId', item => item?.roundId],
+  ]) {
+    if (base[key]) continue
+    const explicit = new Set(input.filter(item => item && typeof item === 'object')
+      .map(item => safeContextText(reader(item), 256)).filter(Boolean))
+    if (explicit.size > 1) {
+      return {
+        ...empty,
+        latestStatus: 'unknown',
+        latestReason: 'scope_unknown',
+        sourceTruncated,
+        sourceComplete: !sourceTruncated,
+        orderKnown: false,
+        scopeConflict: true,
+        ignoredForeignCount: input.filter(item => item && typeof item === 'object').length,
+        truncated: sourceTruncated,
+      }
+    }
+    if (explicit.size === 1) base[key] = [...explicit][0]
+  }
+  const groups = new Map()
+  let ignoredForeignCount = 0
+  let invalidOrdinal = 0
+  const addStage = (group, outcome, seq, time, index) => {
+    group.outcomes.add(outcome)
+    group.stages.push({ outcome, seq, time })
+    if (seq !== null) group.maxSeq = group.maxSeq === null ? seq : Math.max(group.maxSeq, seq)
+    if (time) group.maxTime = !group.maxTime || time.ms > group.maxTime.ms ? time : group.maxTime
+    group.lastIndex = index
+  }
+  input.forEach((item, index) => {
+    if (!item || typeof item !== 'object') {
+      invalidOrdinal += 1
+      groups.set('invalid\0' + index, {
+        eventId: '未记录事件', requestId: '未记录请求', eventSource: '未记录来源',
+        scope: base, outcomes: new Set(['unknown']),
+        stages: [{ outcome: 'unknown', seq: null, time: null }],
+        maxSeq: null, maxTime: null, firstIndex: index, lastIndex: index, identityComplete: false,
+      })
+      return
+    }
+    const scope = contextEventScope(base, item)
+    if (!scope) { ignoredForeignCount += 1; return }
+    const eventId = safeContextText(item.eventId || item.compactionId || item.attemptId || item.id, 128)
+    const eventSource = safeContextText(item.eventSource || item.source || raw.eventSource, 128)
+    const requestId = safeContextText(item.requestId || item.request || raw.requestId || raw.request, 128)
+    const rawOutcome = safeContextText(item.outcome ?? item.state, 64).toLowerCase()
+    const outcome = ({
+      completed: 'completed', complete: 'completed', done: 'completed', success: 'completed', succeeded: 'completed',
+      pending: 'pending', running: 'pending', started: 'pending', queued: 'pending',
+      failed: 'failed', failure: 'failed', error: 'failed',
+      cancelled: 'cancelled', canceled: 'cancelled',
+    })[rawOutcome] || 'unknown'
+    const seq = contextSequence(item.eventSeq ?? item.sequence ?? item.seq ?? item.hostSeq)
+    const time = contextTimestamp(item.occurredAt ?? item.eventAt ?? item.timestamp ?? item.reportedAt ?? item.at)
+    const completeIdentity = !!(eventId && eventSource && requestId)
+    const key = completeIdentity
+      ? [scope.sessionId || '', scope.rootId || '', scope.roundId || '', eventSource, requestId, eventId].join('\0')
+      : 'invalid\0' + index
+    if (!groups.has(key)) {
+      groups.set(key, {
+        eventId: eventId || '未记录事件', requestId: requestId || '未记录请求',
+        eventSource: eventSource || '未记录来源', scope, outcomes: new Set(), stages: [],
+        maxSeq: null, maxTime: null, firstIndex: index, lastIndex: index, identityComplete: completeIdentity,
+      })
+    }
+    const group = groups.get(key)
+    if (!completeIdentity) group.outcomes.add('unknown')
+    addStage(group, completeIdentity ? outcome : 'unknown', seq, time, index)
+  })
+  let completed = 0
+  let failed = 0
+  let cancelled = 0
+  let pending = 0
+  let uncertain = 0
+  const details = []
+  for (const group of groups.values()) {
+    const states = group.outcomes
+    const terminal = ['completed', 'failed', 'cancelled'].filter(state => states.has(state))
+    let outcome = 'uncertain'
+    if (!group.identityComplete || states.has('unknown') || terminal.length > 1) outcome = 'uncertain'
+    else if (terminal.length === 1) outcome = terminal[0]
+    else if (states.has('pending')) outcome = 'pending'
+    if (outcome === 'completed') completed += 1
+    else if (outcome === 'failed') failed += 1
+    else if (outcome === 'cancelled') cancelled += 1
+    else if (outcome === 'pending') pending += 1
+    else uncertain += 1
+    const chosen = outcome === 'uncertain' ? group.stages : group.stages.filter(stage => stage.outcome === outcome)
+    const sequenced = chosen.length > 0 && chosen.every(stage => stage.seq !== null)
+    const timed = chosen.length > 0 && chosen.every(stage => !!stage.time)
+    const pickedSeq = sequenced ? Math.max(...chosen.map(stage => stage.seq)) : null
+    const pickedTime = timed ? chosen.reduce((latest, stage) => (
+      !latest || stage.time.ms > latest.ms ? stage.time : latest
+    ), null) : null
+    details.push({
+      eventId: group.eventId,
+      requestId: group.requestId,
+      eventSource: group.eventSource,
+      reportedAt: pickedTime ? pickedTime.text : '',
+      occurredAt: pickedTime ? pickedTime.ms : null,
+      eventSeq: pickedSeq,
+      orderIndex: arrayOrder === 'descending' ? group.firstIndex : group.lastIndex,
+      outcome,
+      identityComplete: group.identityComplete,
+    })
+  }
+  if (invalidOrdinal > 0 && uncertain === 0) uncertain += invalidOrdinal
+  const failedOrCancelled = failed + cancelled
+  const total = completed + failed + cancelled + pending + uncertain
+  const orderCandidates = details
+  let ordered = details.slice()
+  let orderKnown = details.length <= 1
+  let orderBasis = 'none'
+  let latest = null
+  let latestKnown = false
+  let latestReason = 'none'
+  if (details.length > 0) {
+    const allSequenced = details.every(item => item.eventSeq !== null)
+    const allTimed = details.every(item => item.occurredAt !== null)
+    if (allSequenced) {
+      orderKnown = true
+      orderBasis = 'sequence'
+      ordered = details.slice().sort((left, right) => left.eventSeq - right.eventSeq)
+      const max = ordered[ordered.length - 1].eventSeq
+      const leaders = ordered.filter(item => item.eventSeq === max)
+      if (leaders.length === 1) { latest = leaders[0]; latestKnown = true }
+      else latestReason = 'same_sequence'
+    } else if (allTimed) {
+      orderKnown = true
+      orderBasis = 'time'
+      ordered = details.slice().sort((left, right) => left.occurredAt - right.occurredAt)
+      const max = ordered[ordered.length - 1].occurredAt
+      const leaders = ordered.filter(item => item.occurredAt === max)
+      if (leaders.length === 1) { latest = leaders[0]; latestKnown = true }
+      else latestReason = 'same_time'
+    } else if (arrayOrder) {
+      orderKnown = true
+      orderBasis = 'array'
+      ordered = details.slice().sort((left, right) => (
+        arrayOrder === 'descending' ? right.orderIndex - left.orderIndex : left.orderIndex - right.orderIndex
+      ))
+      const newestIndex = arrayOrder === 'descending'
+        ? Math.min(...details.map(item => item.orderIndex))
+        : Math.max(...details.map(item => item.orderIndex))
+      const leaders = details.filter(item => item.orderIndex === newestIndex)
+      if (leaders.length === 1) { latest = leaders[0]; latestKnown = true }
+      else latestReason = 'same_order'
+    } else {
+      latestReason = details.some(item => item.occurredAt === null) ? 'missing_or_invalid_time' : 'order_unknown'
+    }
+    if (details.length === 1 && !latestKnown) {
+      latest = details[0]
+      latestKnown = true
+      orderBasis = allSequenced ? 'sequence' : allTimed ? 'time' : arrayOrder ? 'array' : 'single'
+      latestReason = 'none'
+    }
+    if (sourceTruncated) {
+      latest = null
+      latestKnown = false
+      latestReason = 'source_partial'
+    }
+  } else {
+    latestReason = sourceTruncated ? 'source_partial' : 'none'
+  }
+  const displayTruncated = orderCandidates.length > 50
+  const visible = orderKnown ? ordered.slice(Math.max(0, ordered.length - 50)) : ordered.slice(0, 50)
+  const status = completed > 0 ? 'observed' : failedOrCancelled > 0 ? 'failed' : pending > 0 ? 'pending'
+    : uncertain > 0 ? 'uncertain' : 'none_observed'
+  const latestStatus = latestKnown && latest ? latest.outcome : sourceTruncated ? 'unknown'
+    : total > 0 ? 'unknown' : 'none_observed'
+  return {
+    status, observed: completed > 0, count: completed, failedOrCancelled,
+    pending, uncertain, total, failed, cancelled,
+    counts: { completed, failed, cancelled, failedOrCancelled, pending, uncertain, total },
+    events: visible, truncated: sourceTruncated || displayTruncated,
+    complete: !sourceTruncated && uncertain === 0, sourceTruncated, sourceComplete: !sourceTruncated,
+    displayTruncated, orderKnown, orderBasis, latest, latestKnown, latestStatus, latestReason,
+    shownCount: visible.length, totalLogicalCount: details.length, ignoredForeignCount, scopeConflict: false,
+  }
+}
+
+// This is a metadata-only contract. It deliberately accepts no prompts, model
+// output, headers or arbitrary extension fields, and it never invents 128k.
+export function normalizeContextUsage(raw, scope) {
+  const compaction = contextCompactionSummary(raw, scope)
+  if (!raw || typeof raw !== 'object') {
+    return {
+      status: 'unknown',
+      reason: '当前请求未提供容量信息',
+      window: null,
+      reservedCompletion: null,
+      policySource: '',
+      effectiveThreshold: null,
+      retainTarget: null,
+      modelVersion: '',
+      eventSource: '',
+      reportedAt: '',
+      requestId: '',
+      surfaceTokens: null,
+      compaction,
+    }
+  }
+  const value = raw.capacity && typeof raw.capacity === 'object' ? raw.capacity : raw
+  const window = safeContextTokenCount(value.window ?? value.windowTokens)
+  const reservedCompletion = safeContextTokenCount(
+    value.reservedCompletion ?? value.outputReserve ?? value.reservedCompletionTokens,
+  )
+  const effectiveThreshold = safeContextTokenCount(
+    value.effectiveThreshold ?? value.thresholdTokens ?? value.threshold,
+  )
+  const retainTarget = safeContextTokenCount(
+    value.retainTarget ?? value.retainTokens ?? value.retain,
+  )
+  const policySource = safeContextText(value.policySource || value.source, 128)
+  const modelVersion = safeContextText(value.modelVersion || raw.modelVersion, 128)
+  const eventSource = safeContextText(value.eventSource || raw.eventSource, 128)
+  const reportedAt = safeContextText(value.reportedAt || raw.reportedAt, 64)
+  const requestId = safeContextText(value.requestId || raw.requestId || raw.request, 128)
+  const surfaceTokens = safeContextTokenCount(raw.surfaceTokens ?? value.surfaceTokens)
+  const capacitySpecified = [window, reservedCompletion, effectiveThreshold, retainTarget].some(item => item !== null)
+    || !!policySource
+  const capacityKeysPresent = [
+    'window', 'windowTokens', 'reservedCompletion', 'outputReserve', 'reservedCompletionTokens',
+    'effectiveThreshold', 'thresholdTokens', 'threshold', 'retainTarget', 'retainTokens', 'retain',
+  ].some(key => Object.prototype.hasOwnProperty.call(value, key))
+  const explicitInvalid = raw.valid === false || value.valid === false
+    || ['invalid', 'error'].some(status => [String(raw.status || '').toLowerCase(), String(value.status || '').toLowerCase()].includes(status))
+  let status = 'observed'
+  let reason = ''
+  if (explicitInvalid) {
+    status = 'invalid'
+    reason = safeContextText(value.reason || raw.reason, 200) || '当前上下文配置无法计算有效保留空间'
+  } else if (!capacitySpecified && !capacityKeysPresent) {
+    status = 'unknown'
+    reason = safeContextText(value.reason || raw.reason, 200) || '当前请求未提供容量信息'
+  } else if ([window, reservedCompletion, effectiveThreshold, retainTarget].some(item => item === null) || !policySource) {
+    status = 'incomplete'
+    reason = '当前上下文配置字段不完整，无法确认有效保留空间'
+  } else if (window <= reservedCompletion || effectiveThreshold <= retainTarget
+    || effectiveThreshold > window - reservedCompletion) {
+    status = 'invalid'
+    reason = '当前上下文配置无法计算有效保留空间'
+  }
+  return {
+    status,
+    reason,
+    window,
+    reservedCompletion,
+    policySource,
+    effectiveThreshold,
+    retainTarget,
+    modelVersion,
+    eventSource,
+    reportedAt,
+    requestId,
+    surfaceTokens,
+    compaction,
+  }
+}
+
+function hostContextUsage(ctx, queryContext = {}) {
+  const sessionId = String(queryContext.sessionId || queryContext.rootId || '')
+  const binding = {
+    selected: !!sessionId, bound: false, sessionId,
+    rootId: safeContextText(queryContext.rootId || sessionId, 256),
+    roundId: safeContextText(queryContext.roundId, 256),
+    requestId: '', reportedAt: '', source: '',
+    reason: sessionId ? '' : '未选择具体会话',
+  }
+  if (!sessionId) return { usage: null, binding }
+  try {
+    const agent = ctx?.agents?.get?.(sessionId)
+    const session = agent?.session || ctx?.sessions?.get?.(sessionId)
+    const projection = session?.projectionValues || session?.projections || session?.snapshot || {}
+    const raw = projection.contextUsage || session?.contextUsage
+    if (!raw || typeof raw !== 'object') {
+      binding.reason = '宿主未提供数据'
+      return { usage: null, binding }
+    }
+    const rawSessionId = safeContextText(raw.sessionId || raw.sessionID || raw.session, 256)
+    const rawRootId = safeContextText(raw.rootId, 256)
+    const rawRoundId = safeContextText(raw.roundId, 256)
+    if ((rawSessionId && rawSessionId !== sessionId) || (rawRootId && rawRootId !== sessionId)
+      || (rawRootId && queryContext.rootId && rawRootId !== String(queryContext.rootId))
+      || (queryContext.roundId && rawRoundId && rawRoundId !== String(queryContext.roundId))) {
+      binding.reason = '计量与会话或轮次不匹配，已忽略'
+      return { usage: null, binding }
+    }
+    binding.bound = true
+    binding.requestId = safeContextText(raw.requestId || raw.request, 128)
+    binding.reportedAt = safeContextText(raw.reportedAt || raw.at, 64)
+    binding.source = safeContextText(raw.metricSource || raw.measurementSource || raw.policySource, 128)
+    return { usage: raw, binding }
+  } catch {
+    binding.reason = '宿主未提供数据'
+    return { usage: null, binding }
+  }
+}
+
+function runtimeStatusSummary() {
+  let localDocuments
+  try {
+    localDocuments = knowledgeReadiness()
+  } catch {
+    localDocuments = { status: 'unavailable', documents: null, checkedAt: nowIso(), note: '本地资料索引暂不可读' }
+  }
+  return {
+    hostAuthorization: {
+      status: 'host-managed',
+      label: '由桌面宿主管理',
+      note: '插件不读取、不复制也不改变登录与授权状态',
+    },
+    localDocuments,
+    internalTextService: {
+      status: 'not-verified',
+      label: '未验证',
+      note: '本次没有内网文本服务的服务端回执',
+    },
+    optionalOnline: {
+      status: 'not-checked',
+      label: '未检查',
+      note: '可选联网内容不阻塞本地资料列表',
+    },
   }
 }
 
@@ -2858,20 +3345,66 @@ function dashboard(store, ctx = null, query = {}) {
   const deliverable = new Set(findings.filter(row => row.delivery?.ready === true)
     .map(row => row.deliveryKey).filter(Boolean)).size
   const assetMap = queryAssetMap(store, { context: { scope: scopeMode }, filter: {}, page: { limit: 20 } }, ctx)
-  const httpRows = visibleTrafficRows(store, ctx, scopeMode)
+  const allHttpRows = visibleTrafficRows(store, ctx, 'all')
+  const httpRows = scopeMode === 'current'
+    ? allHttpRows.filter(row => row.roundState === 'current')
+    : scopeMode === 'archived'
+      ? allHttpRows.filter(row => row.roundState === 'archived')
+      : allHttpRows
+  const currentHttpCount = allHttpRows.filter(row => row.roundState === 'current').length
+  const archivedHttpCount = allHttpRows.filter(row => row.roundState === 'archived').length
+  const unassignedHttpCount = allHttpRows.filter(row => !['current', 'archived'].includes(row.roundState)).length
+  const httpSplit = {
+    current: currentHttpCount, archived: archivedHttpCount, unassigned: unassignedHttpCount,
+    all: allHttpRows.length,
+  }
+  const httpStatusNumber = row => Number(row.status)
+  const httpHasStatus = row => row.status !== '' && row.status !== null && row.status !== undefined && Number.isFinite(httpStatusNumber(row))
+  const httpIsNoResponse = row => row.statusState === 'no-response'
+  const httpIsUnrecorded = row => row.statusState === 'unrecorded'
+  const httpStatusGroups = {
+    success2xx: httpRows.filter(row => httpHasStatus(row) && httpStatusNumber(row) >= 200 && httpStatusNumber(row) < 300).length,
+    client4xx: httpRows.filter(row => httpHasStatus(row) && httpStatusNumber(row) >= 400 && httpStatusNumber(row) < 500).length,
+    other: httpRows.filter(row => httpHasStatus(row) && !(httpStatusNumber(row) >= 200 && httpStatusNumber(row) < 300)
+      && !(httpStatusNumber(row) >= 400 && httpStatusNumber(row) < 500)).length,
+    noResponse: httpRows.filter(httpIsNoResponse).length,
+    unrecorded: httpRows.filter(httpIsUnrecorded).length,
+    noStatus: httpRows.filter(row => !httpHasStatus(row) && !httpIsNoResponse(row) && !httpIsUnrecorded(row)).length,
+  }
+  const httpIdentityErrors = httpRows.filter(row => !String(row.id || '').trim() || !String(row.rootId || '').trim()).length
   const activityCounts = {
     assets: Number(assetMap.summary?.assets) || 0,
     endpoints: Number(assetMap.summary?.endpoints) || 0,
     http: {
       total: httpRows.length,
-      success2xx: httpRows.filter(row => Number(row.status) >= 200 && Number(row.status) < 300).length,
-      client4xx: httpRows.filter(row => Number(row.status) >= 400 && Number(row.status) < 500).length,
-      noResponse: httpRows.filter(row => row.statusState === 'no-response').length,
-      unrecorded: httpRows.filter(row => row.statusState === 'unrecorded').length,
+      success2xx: httpStatusGroups.success2xx,
+      client4xx: httpStatusGroups.client4xx,
+      other: httpStatusGroups.other,
+      noStatus: httpStatusGroups.noStatus,
+      noResponse: httpStatusGroups.noResponse,
+      unrecorded: httpStatusGroups.unrecorded,
+      statusGroups: httpStatusGroups,
+      current: httpSplit.current,
+      archived: httpSplit.archived,
+      unassigned: httpSplit.unassigned,
+      all: httpSplit.all,
+      identityErrors: httpIdentityErrors,
+      snapshotId: trafficSnapshotId(scopeMode, httpRows),
+      filterDigest: digest({ scopeMode, rootId: String(query.context?.rootId || ''), filter: query.filter || {} }),
       receiptFailed: httpRows.filter(row => row.receiptCheck === 'failed').length,
     },
   }
   const tokenUsage = dashboardTokenUsage(store, query.context?.timezone || query.context?.timeZone, tokenScope, ctx)
+  const contextProbe = hostContextUsage(ctx, query.context)
+  const contextScope = contextProbe.binding.bound ? {
+    sessionId: contextProbe.binding.sessionId,
+    rootId: contextProbe.binding.rootId,
+    roundId: contextProbe.binding.roundId,
+  } : null
+  const contextUsage = Object.assign(normalizeContextUsage(contextProbe.usage, contextScope), {
+    binding: contextProbe.binding,
+  })
+  const runtimeStatus = runtimeStatusSummary()
   return {
     ok: true,
     data: {
@@ -2893,12 +3426,16 @@ function dashboard(store, ctx = null, query = {}) {
           total: priorityCounts.get(severity) || 0 })) },
       activityCounts,
       tokenUsage,
+      contextUsage,
+      runtimeStatus,
       recentRoots: roots.slice(0, 5),
       recentFindings: findings.slice().sort((left, right) => sortableTime(right.updatedAt) - sortableTime(left.updatedAt)
         || String(left.findingId).localeCompare(String(right.findingId))).slice(0, 5),
     },
     sourceRevision: digest([roots.length, findings.length, findingSeverities, priorityRows.map(row => row.findingId),
-      activityCounts, tokenScope, tokenUsage.totals, tokenUsage.settledUsageCount, tokenUsage.outsideScopeCount]),
+      activityCounts, tokenScope, tokenUsage.totals, tokenUsage.settledUsageCount, tokenUsage.outsideScopeCount,
+      contextUsage, runtimeStatus.localDocuments?.status, runtimeStatus.localDocuments?.documents,
+      runtimeStatus.localDocuments?.checkedAt]),
     revisionVector: { saker: digest([roots.length, findings.length]) }, updatedAt: nowIso(), stale: false,
     page: { nextCursor: null, hasMore: false, total: 1, totalKnown: true }, capabilities: {}, notices: [],
   }

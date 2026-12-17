@@ -18,6 +18,22 @@ var dshCsrf = {};
 // 先探测两个候选，命中后固定本次会话的 base；不把端口或前缀写死在每个调用点。
 var SAKER_API_BASES = ["/dsh-redteam-results", "/api/dsh-redteam-results"];
 var sakerApiBase = null;
+var SAKER_API_PROBE_TIMEOUT_MS = 8000;
+var SAKER_API_TIMEOUT_MS = 300000;
+function fetchSaker(url, options, timeoutMs) {
+	options = options || {};
+	if (typeof AbortController !== "function") return fetch(url, options);
+	var controller = new AbortController();
+	var timer = setTimeout(function () { try { controller.abort(); } catch (_error) {} }, timeoutMs);
+	var merged = Object.assign({}, options, { signal: controller.signal });
+	return fetch(url, merged).then(function (response) {
+		clearTimeout(timer);
+		return response;
+	}, function (error) {
+		clearTimeout(timer);
+		throw error;
+	});
+}
 function readJsonResponse(response, label) {
 	return response.text().catch(function () { throw Error(label + "失败：HTTP " + response.status + " · 响应体不可读"); }).then(function (text) {
 		var body = String(text || ""), type = response.headers && response.headers.get ? (response.headers.get("content-type") || "") : "";
@@ -27,6 +43,7 @@ function readJsonResponse(response, label) {
 			if (problem && typeof problem.error === 'string' && problem.error.trim()) {
 				var failure = Error(problem.error.trim() + '（HTTP ' + response.status + '）');
 				failure.code = problem.code;
+				failure.details = problem.details;
 				failure.requestId = problem.requestId;
 				failure.status = response.status;
 				throw failure;
@@ -42,7 +59,13 @@ function readJsonResponse(response, label) {
 /** CSRF token 懒加载（同源 GET /csrf，跨源页面读不到）；POST 回带 x-dsh-csrf 头。
  *  token 缓存遇 403 即失效重取一次——宿主重启轮换 token 后已开标签页自愈，不再永久 403。 */
 function csrfOf(base) {
-	if (!dshCsrf[base]) dshCsrf[base] = fetch(base + "/csrf", { credentials: "same-origin" }).then(function (r) { return readJsonResponse(r, "读取 CSRF"); }).then(function (r) { return r && r.token ? r.token : ""; }).catch(function () { return ""; });
+	if (!dshCsrf[base]) {
+		var pending = fetchSaker(base + "/csrf", { credentials: "same-origin" }, SAKER_API_PROBE_TIMEOUT_MS)
+			.then(function (r) { return readJsonResponse(r, "读取 CSRF"); })
+			.then(function (r) { return r && r.token ? r.token : ""; })
+			.catch(function () { if (dshCsrf[base] === pending) delete dshCsrf[base]; return ""; });
+		dshCsrf[base] = pending;
+	}
 	return dshCsrf[base];
 }
 function detectApiBase() {
@@ -51,7 +74,7 @@ function detectApiBase() {
 	function next() {
 		if (index >= SAKER_API_BASES.length) throw Error("Saker 接口不可用：CSRF 获取失败");
 		var base = SAKER_API_BASES[index++];
-		return fetch(base + "/csrf", { credentials: "same-origin" }).then(function (r) {
+		return fetchSaker(base + "/csrf", { credentials: "same-origin" }, SAKER_API_PROBE_TIMEOUT_MS).then(function (r) {
 			if (!r.ok) return next();
 			return readJsonResponse(r, "探测 Saker 接口").then(function (json) {
 				if (!json || !json.token) return next();
@@ -64,12 +87,12 @@ function detectApiBase() {
 	return Promise.resolve().then(next);
 }
 function postJson(tok, endpoint, payload) {
-	return fetch((sakerApiBase || SAKER_API_BASES[0]) + "/" + endpoint, {
+	return fetchSaker((sakerApiBase || SAKER_API_BASES[0]) + "/" + endpoint, {
 		method: "POST",
 		headers: tok ? { "content-type": "application/json", "x-dsh-csrf": tok } : { "content-type": "application/json" },
 		credentials: "same-origin",
 		body: JSON.stringify(payload || {})
-	});
+	}, SAKER_API_TIMEOUT_MS);
 }
 function api(endpoint, payload) {
 	return detectApiBase().then(function (base) {
@@ -82,6 +105,14 @@ function api(endpoint, payload) {
 				return readJsonResponse(r, "Saker " + endpoint);
 			});
 		});
+	}).catch(function (failure) {
+		if (failure && failure.name === "AbortError") {
+			var timeoutError = Error("Saker 本机接口响应超时；本次结果未知，请刷新并核对原记录，未自动重发");
+			timeoutError.code = "timeout";
+			timeoutError.requestId = endpoint;
+			throw timeoutError;
+		}
+		throw failure;
 	});
 }
 
@@ -202,7 +233,7 @@ var CLOUDPATH_STATUS_LABEL = { pending: "待验证", verified: "已证实", "fal
 function fmtTime(iso) {
 	if (!iso) return "";
 	var d = new Date(iso);
-	if (isNaN(d.getTime())) return String(iso).replace("T", " ").slice(0, 16);
+	if (isNaN(d.getTime())) return "时间未知";
 	var p = function (n) { return (n < 10 ? "0" : "") + n; };
 	return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
 }
@@ -1669,298 +1700,2054 @@ function loadPromptFavorites() { try { return JSON.parse(window.localStorage.get
 function savePromptFavorites(list) { try { window.localStorage.setItem(PROMPT_FAVORITES_KEY, JSON.stringify(list)); } catch (error) { /* localStorage 不可用则仅本次会话有效 */ } }
 function promptVisibleRows(rows, scope, query, favorites) {
   var q=String(query||'').trim().toLowerCase(), favoriteIds=favorites||[];
+  var synonyms={
+    '越权':['access-control','IDOR','BOLA'],'idor':['越权','access-control'],'bola':['越权','access-control'],
+    '接口':['js-api','API','OpenAPI','Swagger'],'api':['接口','js-api'],'openapi':['接口','A05'],'swagger':['接口','A05'],
+    'xss':['xss','DOM','网页脚本'],'dom':['XSS','xss'],
+    '继续':['F03','恢复'],'恢复':['F03','继续'],
+    'nday':['N01','N02','CVE'],'cve':['N01','Nday'],
+    'exp':['N01'],'漏洞':['N01','N02'],'公告':['N01'],
+    'sql':['sqli','Z06','S04'],'注入':['sqli','S04','Z06'],
+    '子域名':['R02','subdomain'],'端口':['R03'],'后台':['R04'],'fofa':['R05','R06'],
+    '源码':['A03','Z02'],'har':['S02','A01'],'流量':['A01'],'扫描':['A04'],
+    '报告':['F04'],'复测':['F02'],'复核':['F01'],'学习':['F05'],
+    '资料':['A06'],'文档':['P01'],'案例':['P01'],'逐项':['P01']
+  };
+  var terms=q?[q].concat(synonyms[q]||[]).concat(q.split(/[\s,，、/]+/).filter(Boolean)):[];
+  function matches(row){
+    if(!q)return true;
+    var hay=[row.id,row.title,row.group].concat(row.scene||[],row.keywords||[],row.required||[],row.optional||[]).join(' ').toLowerCase();
+    return terms.some(function(term){return hay.indexOf(String(term).toLowerCase())>=0;});
+  }
   return rows.filter(function(row){
     if(scope==='mine'&&row.builtin)return false;
-    if(q)return [row.id,row.title,row.group].concat(row.keywords||[]).join(' ').toLowerCase().indexOf(q)>=0;
-    if(scope==='common')return row.common===true||favoriteIds.indexOf(row.id)>=0;
-    return true;
+    if(scope==='common'&&!(row.common===true||favoriteIds.indexOf(row.id)>=0))return false;
+    return matches(row);
   }).slice().sort(function(a,b){return (favoriteIds.indexOf(a.id)>=0?0:1)-(favoriteIds.indexOf(b.id)>=0?0:1);});
 }
+var PROMPT_TEMPLATE_ID_CLIENT_RE=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function promptRandomToken(prefix){
+  var value='';
+  try{if(typeof crypto!=='undefined'&&crypto&&typeof crypto.randomUUID==='function')value=crypto.randomUUID();}catch(_error){/* fallback below */}
+  if(!value)value=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12)+'-'+Math.random().toString(36).slice(2,8);
+  return String(prefix||'')+value;
+}
+function promptSakerApi(endpoint,payload){
+  return Promise.resolve().then(function(){return api(endpoint,payload);}).then(function(result){
+    if(result&&result.ok===false){
+      var error=Error(chatError(result));
+      error.code=result.code;error.details=result.details;error.result=result;
+      throw error;
+    }
+    if(!result||typeof result!=='object')throw Error('接口返回格式异常');
+    return result;
+  });
+}
+function promptRecordKey(sessionId,recordId){return String(sessionId||'')+'\0'+String(recordId||'');}
+function promptCloneMap(value){var out={};if(value&&typeof value==='object'&&!Array.isArray(value))Object.keys(value).forEach(function(key){out[key]=value[key];});return out;}
+function promptCloneDraftHistory(value){
+  if(!value||typeof value!=='object'||Array.isArray(value)||typeof value.text!=='string')return null;
+  var out={text:value.text,editMode:value.editMode==='manual'?'manual':'fields',fields:promptCloneMap(value.fields)};
+  if(typeof value.nameDraft==='string')out.nameDraft=value.nameDraft;
+  if(typeof value.titleDraft==='string')out.titleDraft=value.titleDraft;
+  return out;
+}
+function promptStableFieldJson(value){
+  var text='{',keys=Object.keys(value||{}).sort();
+  keys.forEach(function(key,index){if(index)text+=',';text+=JSON.stringify(key)+':'+JSON.stringify(value[key]);});
+  return text+'}';
+}
+function promptNormalizeUser(value){
+  var user=value&&typeof value==='object'?value:{};
+  var templates=Array.isArray(user.templates)?user.templates.filter(function(row){return row&&row.id;}):[];
+  return {
+    templates:templates,
+    total:Number.isFinite(Number(user.total))?Number(user.total):templates.length,
+    libraryTotal:Number.isFinite(Number(user.libraryTotal))?Number(user.libraryTotal):templates.length,
+    remaining:Number.isFinite(Number(user.remaining))?Number(user.remaining):Number(user.more)||0,
+    more:Number.isFinite(Number(user.more))?Number(user.more):Number(user.remaining)||0,
+    nextCursor:user.nextCursor||null,
+    returned:Number(user.returned)||templates.length,
+    offset:Number(user.offset)||0,
+    limit:Number(user.limit)||30
+  };
+}
+function promptDownloadAvailable(){
+  try{
+    return typeof download==='function'&&typeof Blob==='function'&&typeof URL!=='undefined'&&URL&&typeof URL.createObjectURL==='function'
+      &&typeof document!=='undefined'&&document&&typeof document.createElement==='function'&&document.body&&typeof document.body.appendChild==='function';
+  }catch(_error){return false;}
+}
+function promptCheckExportResult(result){
+  if(!result||result.ok===false)throw Error(chatError(result));
+  if(result.verified!==true)throw Error('导出核对失败：服务端未确认完整记录');
+  var documentValue=result.document;
+  if(!documentValue||documentValue.schemaVersion!==1||!Array.isArray(documentValue.templates))throw Error('导出文件结构无效，未生成文件');
+  var templates=documentValue.templates,expected=Number(result.expectedCount),exported=Number(result.exportedCount),unique=Number(result.uniqueIds);
+  if(!Number.isInteger(expected)||expected!==templates.length||exported!==templates.length||unique!==templates.length)throw Error('导出核对失败：记录条数或唯一标识不一致，未生成文件');
+  var ids={};
+  for(var index=0;index<templates.length;index+=1){
+    var item=templates[index];
+    if(!item||typeof item!=='object')throw Error('导出记录格式无效，未生成文件');
+    if(typeof item.id!=='string'||!PROMPT_TEMPLATE_ID_CLIENT_RE.test(item.id))throw Error('导出记录标识无效，未生成文件');
+    if(ids[item.id])throw Error('导出记录存在重复标识，未生成文件');
+    ids[item.id]=true;
+    if(typeof item.title!=='string'||!item.title||item.title.length>60)throw Error('导出记录名称无效，未生成文件');
+    if(typeof item.text!=='string'||!item.text.trim())throw Error('导出记录正文无效，未生成文件');
+    ['required','optional','scene','keywords'].forEach(function(key){if(item[key]!==undefined&&!Array.isArray(item[key]))throw Error('导出记录字段无效，未生成文件');});
+  }
+  return {document:documentValue,count:templates.length,uniqueIds:unique};
+}
 function ChatPromptEditor(props) {
-  var lib=useState(null), query=useState(''), queryDraft=useState(''), scope=useState('common'), selectedId=useState('');
-  var values=useState({}), text=useState(''), editMode=useState('fields');
-  var saveState=useState(''), notice=useState(''), busy=useState(false), optional=useState(false);
-  var importNotice=useState(''), importRef=useRef(null);
-  var drafts=useRef({}), favorites=useState(loadPromptFavorites()), conflicts=useState({}), saveAsName=useState('');
-  var archiveConfirm=useState(false);
-  var browsing=useState(false), templateSearch=useRef(null), templateHeading=useRef(null);
-  var templateFocus=useRef('');
-  var alive=useRef(true), pending=useRef(Promise.resolve()), focusDone=useRef(false), composing=useRef(false);
-  var overlayRef=useRef(null);
+  var currentSession=String(props.sessionId||'');
+  var currentScene=String(props.scene||'');
+  var initialLibrary={loaded:false,loading:false,error:'',scene:'',fields:{},builtin:[],user:{templates:[],total:0,libraryTotal:0,remaining:0,nextCursor:null,more:0,returned:0,offset:0,limit:30}};
+  var libraryState=useState(initialLibrary);
+  var selectedState=useState('');
+  var scopeState=useState('common');
+  var queryState=useState('');
+  var queryDraftState=useState('');
+  var favoritesState=useState(loadPromptFavorites());
+  var browsingState=useState(false), optionalState=useState(false);
+  var renderState=useState(0);
+  var loadMoreBusyState=useState(false), loadMoreErrorState=useState('');
+  var importState=useState({busy:false,notice:'',pending:false,refreshFailed:false,savedIds:[],savedCount:0,rejected:[],matchScene:null});
+  var exportState=useState({busy:false,pending:false,notice:''});
+  var restoreBlockedState=useState(null), storageNoticeState=useState('');
+
+  var alive=useRef(true);
+  var libraryRef=useRef(libraryState[0]);
   var selectedRef=useRef('');
-  var dirty=useRef(false), debounce=useRef(0), flushOnExit=useRef(null);
-  var fields=lib[0]?lib[0].fields:{};
-  var all=lib[0]?lib[0].builtin.concat(lib[0].user.templates):[];
-  if(selectedId[0]==='__new_prompt__')all=all.concat([{id:'__new_prompt__',title:'空白模板',group:'自定义',text:'',required:[],optional:[],draftOnly:true}]);
-  var selected=all.find(function(row){return row.id===selectedId[0];})||null;
-  var conflict=conflicts[0][selectedId[0]];
-  function persist(id, body) {
-    // The editor reads its latest local text immediately. Only the acknowledged
-    // revision changes when an earlier save finishes.
-    drafts.current[id]=Object.assign({},body,{revision:drafts.current[id]?.revision||0});
-    pending.current=pending.current.then(function(){
-      return api('prompt.draft',{sessionId:props.sessionId,action:'save',templateId:id,expectedRevision:drafts.current[id].revision,mode:props.mode,editMode:body.editMode,fields:body.fields,text:body.text});
+  var scopeRef=useRef('common'), queryRef=useRef(''), favoritesRef=useRef(favoritesState[0]);
+  var browsingRef=useRef(false);
+  var knownTemplates=useRef({});
+  var recordStates=useRef({});
+  var draftsRef=useRef({});
+  var sessionMountedKey=useRef('__uninitialized__');
+  var initialLoadDone=useRef(false);
+  var listGeneration=useRef(0), listRequestedKey=useRef(''), listFiltersRef=useRef(null);
+  var loadMoreGeneration=useRef(0), loadMoreInFlight=useRef(null);
+  var listLoadMoreBusyRef=useRef(false);
+  var composingRef=useRef(''), searchComposingRef=useRef(false), pendingActionRef=useRef(null);
+  var debounceToken=useRef(0), debounceTimer=useRef(null);
+  var importBusyRef=useRef(false), pendingImportRef=useRef(null), exportBusyRef=useRef(false), exportPendingRef=useRef(null);
+  var templateSearch=useRef(null), templateHeading=useRef(null), overlayRef=useRef(null), importRef=useRef(null);
+  var bodyInputRef=useRef(null), regenerateKeepRef=useRef(null);
+  var templateFocus=useRef(''), focusDone=useRef(false);
+  var wasOpenRef=useRef(props.open===true);
+  var renderCounter=useRef(renderState[0]);
+  var storageNoticeRef=useRef('');
+
+  libraryRef.current=libraryState[0];
+  if(selectedRef.current!==selectedState[0])selectedRef.current=selectedState[0]||'';
+  if(scopeRef.current!==scopeState[0])scopeRef.current=scopeState[0]||'common';
+  if(queryRef.current!==queryState[0])queryRef.current=queryState[0]||'';
+  browsingRef.current=browsingState[0]===true;
+
+  function rerender(){renderCounter.current+=1;renderState[1](renderCounter.current);}
+  function updateLibrary(next){libraryRef.current=next;libraryState[1](next);}
+  function updateSelected(next){selectedRef.current=next||'';selectedState[1](next||'');}
+  function updateScope(next){scopeRef.current=next;scopeState[1](next);}
+  function updateQuery(next){queryRef.current=next;queryState[1](next);}
+  function updateQueryDraft(next){queryDraftState[1](next);}
+  function updateFavorites(next){favoritesRef.current=next;favoritesState[1](next);}
+  function updateBrowsing(next){browsingRef.current=next===true;browsingState[1](next===true);}
+  function updateStorageNotice(next){storageNoticeRef.current=next||'';storageNoticeState[1](next||'');}
+  function updateImportState(next){importState[1](Object.assign({},importState[0],next));}
+  function updateExportState(next){exportState[1](Object.assign({},exportState[0],next));}
+  function updateLoadMoreBusy(next){listLoadMoreBusyRef.current=next===true;loadMoreBusyState[1](next===true);}
+  function updateLoadMoreError(next){loadMoreErrorState[1](next||'');}
+
+  function mergeKnown(template){if(template&&template.id)knownTemplates.current[template.id]=Object.assign({},template);}
+  function mergeKnownList(list){if(Array.isArray(list))list.forEach(mergeKnown);}
+  function recordEntry(recordId){return recordStates.current[promptRecordKey(currentSession,recordId)]||null;}
+  function isRecordCurrent(record){return !!record&&recordStates.current[promptRecordKey(record.sessionId,record.recordId)]===record&&sessionMountedKey.current===record.sessionId;}
+  function activeRecord(){var id=selectedRef.current;return id?recordEntry(id):null;}
+
+  function makeDraftTemplate(id,title,archived){
+    return {id:id,title:title||'未命名模板',group:archived?'已归档草稿':'草稿',text:'',required:[],optional:[],scene:['all'],keywords:[],builtin:false,readOnly:false,draftOnly:true,archived:archived===true};
+  }
+  function templateTextIsManual(template){
+    return !/\{\{[a-zA-Z0-9_]+\}\}/.test(String(template&&template.text||''))&&!((template&&template.required||[]).length)&&!((template&&template.optional||[]).length);
+  }
+  function draftBodyMatchesTemplate(template,draft){
+    if(!template||!draft||typeof draft.text!=='string')return false;
+    var editMode=draft.editMode==='manual'?'manual':'fields';
+    if(editMode==='manual'||template.draftOnly||templateTextIsManual(template))return draft.text===String(template.text||'');
+    var preview=promptSubstitute(template,draft.fields||{},libraryRef.current.fields||{});
+    return draft.text===preview||draft.text===String(template.text||'');
+  }
+  function draftCanApply(template,draft){
+    if(!draft)return false;
+    if(template.draftOnly||template.builtin)return true;
+    var base=draft.baseTemplateRevision;
+    if(Number.isInteger(base)&&base===template.revision)return true;
+    return draftBodyMatchesTemplate(template,draft);
+  }
+  function ensureRecord(template){
+    if(!template||!template.id)return null;
+    var key=promptRecordKey(currentSession,template.id);
+    var existing=recordStates.current[key];
+    if(existing){
+      if(!existing.dirty&&!existing.templateBusy&&!existing.templateConflict&&existing.editGeneration===0&&!existing.restoredDraft&&!existing.pendingDraft){
+        existing.template=Object.assign({},template);
+        if(Number.isInteger(template.revision)){
+          existing.templateRevision=template.revision;
+          existing.draftBaseTemplateRevision=template.revision;
+        }
+        if(!template.draftOnly){
+          existing.text=templateTextIsManual(template)?String(template.text||''):promptSubstitute(template,existing.fields||{},libraryRef.current.fields||{});
+          existing.editMode=templateTextIsManual(template)?'manual':'fields';
+        }
+      }
+      return existing;
+    }
+    var draft=draftsRef.current[template.id]||null;
+    var draftApplicable=draftCanApply(template,draft);
+    var fields=draftApplicable?promptCloneMap(draft.fields):{};
+    var editMode=templateTextIsManual(template)?'manual'
+      :(draftApplicable&&(draft.editMode==='manual'||draft.editMode==='fields')?draft.editMode:(template.draftOnly?'manual':'fields'));
+    var textVal;
+    if(draftApplicable&&typeof draft.text==='string')textVal=draft.text;
+    else if(template.draftOnly)textVal='';
+    else textVal=editMode==='fields'?promptSubstitute(template,fields,libraryRef.current.fields||{}):String(template.text||'');
+    var templateRevision=Number.isInteger(template.revision)?template.revision:0;
+    var record={
+      sessionId:currentSession,recordId:template.id,mode:props.mode||'regular',template:Object.assign({},template),
+      fields:fields,text:textVal,editMode:editMode,saveAsName:draftApplicable&&typeof draft.nameDraft==='string'?draft.nameDraft:'',
+      titleDraft:draftApplicable&&typeof draft.titleDraft==='string'?draft.titleDraft:'',
+      dirty:false,status:draftApplicable?'restored':'clean',failure:'',notice:'',storageUnavailable:storageNoticeRef.current.indexOf('尚未持久化')>=0,
+      editGeneration:0,draftRevision:draft&&Number.isInteger(draft.revision)?draft.revision:0,
+      draftWriteId:null,pendingSnapshot:null,draftConflict:null,conflict:null,unknownSnapshot:null,
+      draftBaseTemplateRevision:draftApplicable&&Number.isInteger(draft.baseTemplateRevision)?draft.baseTemplateRevision:templateRevision,
+      draftSavedGeneration:0,pendingDraft:draft&&!draftApplicable?draft:null,staleDraftPreview:false,draftSyncFailure:'',
+      previousDraft:draftApplicable?promptCloneDraftHistory(draft.previousDraft):null,
+      regenerateConfirm:null,regenerateError:'',regenerateSaving:false,
+      formalSavedGeneration:-1,awaitingFormalAfterDraft:false,
+      templateRevision:templateRevision,templateBusy:false,templateFailure:'',
+      templateConflict:null,archiveConfirm:false,templateArchived:template.archived===true,archived:template.archived===true,
+      restoredDraft:draftApplicable,inFlight:0,saveQueue:Promise.resolve(),verifying:null,failedGeneration:0
+    };
+    if(record.pendingDraft)record.notice='发现基于旧版本的草稿；当前显示已保存正文，草稿原件仍保留，请选择如何处理。';
+    recordStates.current[key]=record;
+    return record;
+  }
+
+  function currentFilterSnapshot(override){
+    override=override||{};
+    return {
+      sessionId:currentSession,
+      scene:currentScene,
+      scope:override.scope!==undefined?override.scope:scopeRef.current,
+      query:override.query!==undefined?override.query:queryRef.current,
+      favoriteIds:(override.favoriteIds!==undefined?override.favoriteIds:favoritesRef.current||[]).slice()
+    };
+  }
+  function filterKeyOf(filters){
+    return JSON.stringify([filters.sessionId,filters.scene,filters.scope,filters.query,filters.favoriteIds.slice().sort()]);
+  }
+
+  function requestList(override,force){
+    var filters=currentFilterSnapshot(override);
+    var key=filterKeyOf(filters);
+    if(!force&&listRequestedKey.current===key&&libraryRef.current.loaded)return Promise.resolve({ok:true,skipped:true,user:libraryRef.current.user});
+    listRequestedKey.current=key;
+    var generation=++listGeneration.current;
+    ++loadMoreGeneration.current;
+    loadMoreInFlight.current=null;
+    if(listLoadMoreBusyRef.current)updateLoadMoreBusy(false);
+    updateLoadMoreError('');
+    var previous=libraryRef.current;
+    updateLibrary(Object.assign({},previous,{
+      loading:true,error:'',
+      user:{templates:[],total:0,libraryTotal:previous&&previous.user?previous.user.libraryTotal||0:0,remaining:0,nextCursor:null,more:0,returned:0,offset:0,limit:30}
+    }));
+    var isInitial=!initialLoadDone.current;
+    var listPromise=promptSakerApi('prompt.library',{
+      sessionId:filters.sessionId,scene:filters.scene,action:'list',scope:filters.scope,query:filters.query,
+      favoriteIds:filters.favoriteIds,limit:30
+    });
+    var draftsPromise=isInitial?promptSakerApi('prompt.draft',{sessionId:filters.sessionId,action:'list'}).then(
+      function(result){return {ok:true,result:result};},
+      function(error){return {ok:false,error:error};}
+    ):Promise.resolve(null);
+    return Promise.all([listPromise,draftsPromise]).then(function(values){
+      if(generation!==listGeneration.current||!alive.current||sessionMountedKey.current!==filters.sessionId)return {ok:false,stale:true};
+      var response=values[0];
+      var fields=response.fields&&typeof response.fields==='object'?response.fields:{};
+      var builtin=Array.isArray(response.builtin)?response.builtin:[];
+      var user=promptNormalizeUser(response.user);
+      mergeKnownList(builtin);
+      mergeKnownList(user.templates);
+      var nextLibrary={loaded:true,loading:false,error:'',scene:String(response.scene||filters.scene||''),fields:fields,builtin:builtin,user:user};
+      updateLibrary(nextLibrary);
+      listFiltersRef.current=filters;
+      var draftOutcome=values[1];
+      if(draftOutcome){
+        if(!draftOutcome.ok){
+          updateStorageNotice('读取草稿暂不可用：'+(draftOutcome.error&&draftOutcome.error.message||'请检查存储')+'；编辑内容可能仅本次窗口保留。');
+        }else{
+          var draftResult=draftOutcome.result||{};
+          if(draftResult.persistent===false){
+            updateStorageNotice(draftResult.reason||'当前会话尚未持久化：草稿仅本次窗口保留。');
+          }else{
+            updateStorageNotice('');
+          }
+          var drafts=Array.isArray(draftResult.drafts)?draftResult.drafts:[];
+          if(draftResult.persistent!==false){
+            drafts.forEach(function(item){if(item&&item.templateId)draftsRef.current[item.templateId]=item;});
+            if(!selectedRef.current){
+              if(drafts.length)restoreLatestDraft(drafts,generation,filters.sessionId);
+              else initialLoadDone.current=true;
+            }else initialLoadDone.current=true;
+          }
+        }
+      }else if(!initialLoadDone.current&&!selectedRef.current){initialLoadDone.current=true;}
+      return {ok:true,result:response,user:user};
+    },function(error){
+      if(generation===listGeneration.current&&alive.current&&sessionMountedKey.current===filters.sessionId){
+        updateLibrary(Object.assign({},libraryRef.current,{loading:false,error:error&&error.message||String(error)}));
+      }
+      return {ok:false,error:error};
+    });
+  }
+
+  function restoreLatestDraft(list,generation,sessionId){
+    var sorted=list.slice().sort(function(left,right){
+      var leftAt=Date.parse(left&&left.updatedAt||'')||0,rightAt=Date.parse(right&&right.updatedAt||'')||0;
+      if(rightAt!==leftAt)return rightAt-leftAt;
+      return String(right&&right.templateId||'').localeCompare(String(left&&left.templateId||''));
+    });
+    var latest=sorted[0];
+    if(!latest||!latest.templateId){initialLoadDone.current=true;return;}
+    promptSakerApi('prompt.draft',{sessionId:sessionId,action:'read',templateId:latest.templateId}).then(function(result){
+      if(generation!==listGeneration.current||!alive.current||sessionMountedKey.current!==sessionId||selectedRef.current)return;
+      var draft=result.draft||draftsRef.current[latest.templateId]||latest;
+      if(!draft){initialLoadDone.current=true;return;}
+      draftsRef.current[latest.templateId]=draft;
+      var state=result.templateState;
+      if(state==='active'&&result.template){
+        mergeKnown(result.template);
+        var record=ensureRecord(knownTemplates.current[result.template.id]);
+        if(record){
+          if(record.pendingDraft){
+            record.status='clean';record.restoredDraft=false;
+            record.notice='发现基于旧版本的草稿；当前显示已保存正文，草稿原件仍保留，请选择如何处理。';
+          }else{
+            record.status='restored';record.restoredDraft=true;record.notice='';
+          }
+          var scenes=Array.isArray(record.template.scene)&&record.template.scene.length?record.template.scene:['all'];
+          if(currentScene&&!scenes.includes('all')&&!scenes.includes(currentScene)&&record.restoredDraft)record.notice='已恢复上次编辑；该模板不在当前筛选列表中。';
+          updateSelected(record.recordId);updateBrowsing(false);templateFocus.current='body';
+        }
+      }else if(state==='draft_only'){
+        var virtual=makeDraftTemplate(latest.templateId,draft.titleDraft||'未命名模板',false);
+        knownTemplates.current[virtual.id]=virtual;
+        var draftRecord=ensureRecord(virtual);
+        if(draftRecord){
+          draftRecord.status='restored';draftRecord.restoredDraft=true;draftRecord.notice='已恢复未保存为模板的草稿';
+          updateSelected(draftRecord.recordId);updateBrowsing(false);templateFocus.current='body';
+        }
+      }else if(state==='archived'||state==='missing'){
+        restoreBlockedState[1]({templateId:latest.templateId,templateState:state,draft:draft});
+      }
+      initialLoadDone.current=true;
+      rerender();
+    }).catch(function(error){
+      if(generation===listGeneration.current&&alive.current&&sessionMountedKey.current===sessionId){
+        initialLoadDone.current=true;
+        updateStorageNotice('恢复上次草稿失败：'+(error&&error.message||'请重试'));
+        rerender();
+      }
+    });
+  }
+
+  function loadMoreUser(){
+    if(loadMoreInFlight.current)return loadMoreInFlight.current;
+    var current=libraryRef.current;
+    var user=current&&current.user?current.user:null;
+    if(!user||!user.nextCursor)return Promise.resolve({ok:false,error:Error('没有更多模板')});
+    var cursor=user.nextCursor;
+    var generation=listGeneration.current;
+    var filters=listFiltersRef.current||currentFilterSnapshot();
+    var request=promptSakerApi('prompt.library',{
+      sessionId:filters.sessionId,scene:filters.scene,action:'list',scope:filters.scope,query:filters.query,
+      favoriteIds:filters.favoriteIds,limit:30,cursor:cursor
     }).then(function(result){
-      if(!result.ok)throw Error(chatError(result));
-      if(result.draft.conflict){
-        if(alive.current)conflicts[1](function(previous){return Object.assign({},previous,{[id]:result.draft});});
+      if(generation!==listGeneration.current||!alive.current||sessionMountedKey.current!==filters.sessionId)return {ok:false,stale:true};
+      var responseUser=promptNormalizeUser(result.user);
+      if(responseUser.nextCursor&&responseUser.nextCursor===cursor)throw Error('分页位置未前进，已停止继续加载');
+      mergeKnownList(responseUser.templates);
+      var latestLibrary=libraryRef.current;
+      var existing=latestLibrary&&latestLibrary.user&&Array.isArray(latestLibrary.user.templates)?latestLibrary.user.templates:[];
+      var merged=existing.slice(),indexById={};
+      existing.forEach(function(row,index){indexById[row.id]=index;});
+      responseUser.templates.forEach(function(row){
+        if(indexById[row.id]===undefined){indexById[row.id]=merged.length;merged.push(row);}
+        else merged[indexById[row.id]]=row;
+      });
+      var seen={};merged=merged.filter(function(row){if(!row||!row.id||seen[row.id])return false;seen[row.id]=true;return true;});
+      var nextUser=Object.assign({},responseUser,{templates:merged,more:responseUser.remaining});
+      updateLibrary(Object.assign({},latestLibrary,{loading:false,error:'',user:nextUser}));
+      updateLoadMoreBusy(false);updateLoadMoreError('');
+      rerender();
+      return {ok:true,result:result,user:nextUser};
+    }).catch(function(error){
+      if(generation===listGeneration.current&&alive.current&&sessionMountedKey.current===filters.sessionId){
+        updateLoadMoreBusy(false);
+        updateLoadMoreError('加载更多失败：'+(error&&error.message||'请重试'));
+        rerender();
+      }
+      return {ok:false,error:error};
+    });
+    loadMoreInFlight.current=request;
+    if(!listLoadMoreBusyRef.current)updateLoadMoreBusy(true);
+    var clear=function(){if(loadMoreInFlight.current===request)loadMoreInFlight.current=null;};
+    request.then(clear,clear);
+    return request;
+  }
+
+  function persistDraftDirectory(record,snapshot,serverDraft){
+    var stored={
+      templateId:record.recordId,mode:snapshot.mode,editMode:snapshot.editMode,fields:promptCloneMap(snapshot.fields),
+      text:snapshot.text,scrollTop:0,revision:serverDraft&&serverDraft.revision||record.draftRevision,
+      updatedAt:serverDraft&&serverDraft.updatedAt||new Date().toISOString()
+    };
+    if(snapshot.nameDraft)stored.nameDraft=snapshot.nameDraft;
+    if(snapshot.titleDraft)stored.titleDraft=snapshot.titleDraft;
+    if(serverDraft&&Number.isInteger(serverDraft.baseTemplateRevision))stored.baseTemplateRevision=serverDraft.baseTemplateRevision;
+    else if(Number.isInteger(snapshot.baseTemplateRevision))stored.baseTemplateRevision=snapshot.baseTemplateRevision;
+    var history=promptCloneDraftHistory(serverDraft&&serverDraft.previousDraft)||promptCloneDraftHistory(snapshot.previousDraft);
+    if(history)stored.previousDraft=history;
+    if(serverDraft&&serverDraft.lastWriteId)stored.lastWriteId=serverDraft.lastWriteId;
+    draftsRef.current[record.recordId]=stored;
+  }
+  function snapshotLocal(snapshot){
+    return {
+      templateId:snapshot.templateId||'',mode:snapshot.mode,editMode:snapshot.editMode,fields:promptCloneMap(snapshot.fields),
+      text:snapshot.text,revision:snapshot.expectedRevision,baseTemplateRevision:snapshot.baseTemplateRevision,
+      previousDraft:promptCloneDraftHistory(snapshot.previousDraft),
+      nameDraft:snapshot.nameDraft,titleDraft:snapshot.titleDraft,lastWriteId:snapshot.writeId
+    };
+  }
+  function draftMatchesSnapshot(draft,snapshot){
+    return !!draft&&draft.lastWriteId===snapshot.writeId&&Number(draft.revision)>Number(snapshot.expectedRevision)
+      &&(!Number.isInteger(snapshot.baseTemplateRevision)||Number(draft.baseTemplateRevision)===Number(snapshot.baseTemplateRevision))
+      &&String(draft.text||'')===String(snapshot.text||'')&&String(draft.editMode||'fields')===String(snapshot.editMode||'fields')
+      &&promptStableFieldJson(draft.fields||{})===promptStableFieldJson(snapshot.fields||{});
+  }
+  function sameDraftContent(left,right){
+    return !!left&&!!right&&String(left.mode||'regular')===String(right.mode||'regular')
+      &&String(left.editMode||'fields')===String(right.editMode||'fields')
+      &&promptStableFieldJson(left.fields||{})===promptStableFieldJson(right.fields||{})
+      &&String(left.text||'')===String(right.text||'')
+      &&(typeof left.nameDraft==='string'?left.nameDraft:'')===(typeof right.nameDraft==='string'?right.nameDraft:'')
+      &&(typeof left.titleDraft==='string'?left.titleDraft:'')===(typeof right.titleDraft==='string'?right.titleDraft:'');
+  }
+  function recordDraftSnapshot(record,writeId){
+    return {
+      templateId:record.recordId,generation:record.editGeneration,expectedRevision:record.draftRevision,writeId:writeId,
+      baseTemplateRevision:Number.isInteger(record.templateRevision)?record.templateRevision:0,
+      mode:record.mode,editMode:record.editMode,fields:promptCloneMap(record.fields),text:record.text,
+      nameDraft:record.saveAsName||'',titleDraft:record.titleDraft||'',
+      previousDraft:promptCloneDraftHistory(record.previousDraft),retryCount:0
+    };
+  }
+  function statusLabelFor(record){
+    if(!record)return '';
+    if(record.storageUnavailable&&record.dirty)return '内容仅本次窗口保留';
+    if(record.pendingDraft)return '旧草稿待处理，当前显示已保存正文';
+    if(record.conflict)return '草稿有冲突，需选择保留哪一版';
+    if(record.draftSyncFailure)return '正文已保存，草稿尚未同步';
+    if(record.templateConflict)return '模板有冲突，需选择保留哪一版';
+    if(record.status==='unknown')return '保存结果待确认';
+    if(record.status==='failed'&&record.dirty)return '保存失败，重试';
+    if(record.templateBusy)return '正在保存模板…';
+    if(record.inFlight>0||record.status==='saving')return record.dirty?'保存中（仍有新改动）':'保存中';
+    if(record.dirty)return '未保存';
+    if(record.awaitingFormalAfterDraft&&Number(record.draftSavedGeneration||0)>Number(record.formalSavedGeneration))return '新改动已存为草稿，尚未更新正式记录';
+    if(record.status==='saved'){
+      if(Number(record.formalSavedGeneration||-1)>=0
+        &&Number(record.formalSavedGeneration)>=Number(record.editGeneration||0)
+        &&Number(record.draftSavedGeneration||0)>=Number(record.editGeneration||0))return '未修改';
+      return '草稿已保存';
+    }
+    if(record.status==='restored')return '已恢复草稿';
+    if(record.templateArchived)return '模板已归档';
+    if(record.template&&record.template.draftOnly&&!record.restoredDraft)return '未保存为模板';
+    return record.restoredDraft?'已恢复草稿':'未修改';
+  }
+  function isStorageFailure(error){
+    var text=String(error&&error.message||'');
+    return /请选择当前可用的 Saker 会话|会话尚未持久化|sessionId required|草稿存储/.test(text);
+  }
+  function handleDraftConflict(record,draftResult){
+    record.conflict=draftResult;
+    record.inFlight=Math.max(0,(record.inFlight||1)-1);
+    record.status='conflict';record.failure='';
+    record.pendingSnapshot=null;
+    if(isRecordCurrent(record))rerender();
+  }
+  function confirmDraftCommitted(record,snapshot,draft){
+    var revision=Number(draft.revision);
+    if(!Number.isInteger(revision)||revision<0)throw Error('草稿回执缺少有效修订号');
+    if(snapshot.applyRegenerate&&(record.regenerateCancelledWriteId===snapshot.writeId
+      ||Number(record.editGeneration)>Number(snapshot.generation))){
+      if(record.regenerateCancelledWriteId===snapshot.writeId)record.regenerateCancelledWriteId=null;
+      var hasNewerRegenerateEdit=Number(record.editGeneration)>Number(snapshot.generation)
+        ||!!(record.pendingSnapshot&&Number(record.pendingSnapshot.generation)>Number(snapshot.generation));
+      record.draftRevision=revision;
+      if(Number.isInteger(draft.baseTemplateRevision))record.draftBaseTemplateRevision=draft.baseTemplateRevision;
+      record.draftSavedGeneration=Math.max(Number(record.draftSavedGeneration)||0,Number(snapshot.generation)||0);
+      record.regenerateSaving=false;record.regenerateError='';record.dirty=true;record.status='dirty';
+      if(record.draftWriteId===snapshot.writeId)record.draftWriteId=null;
+      if(record.pendingSnapshot===snapshot)record.pendingSnapshot=null;
+      record.unknownSnapshot=null;record.failure='';
+      record.notice='已保留手改稿，正在同步回草稿。';
+      if(hasNewerRegenerateEdit&&record.inFlight>0&&record.pendingSnapshot)record.status='saving';
+      if(isRecordCurrent(record))rerender();
+      if(record.inFlight===0){
+        Promise.resolve().then(function(){return startSaveRecord(record,{force:true,forceWrite:true,afterFormal:true});});
+      }
+      return;
+    }
+    if(snapshot.applyRegenerate){
+      record.fields=promptCloneMap(snapshot.fields);
+      record.editMode=snapshot.editMode==='manual'?'manual':'fields';
+      record.text=typeof snapshot.text==='string'?snapshot.text:'';
+      record.previousDraft=promptCloneDraftHistory((draft&&draft.previousDraft)||snapshot.previousDraft);
+      record.editGeneration=snapshot.generation;
+      record.regenerateConfirm=null;record.regenerateSaving=false;record.regenerateError='';
+      record.dirty=false;record.status='saved';record.draftWriteId=null;record.pendingSnapshot=null;
+      record.notice='已使用'+(snapshot.regenerateLabel||'生成稿')+'；可使用“恢复上一稿”找回上一稿。';
+    }
+    record.draftRevision=revision;
+    if(Number.isInteger(draft.baseTemplateRevision))record.draftBaseTemplateRevision=draft.baseTemplateRevision;
+    record.draftSavedGeneration=Math.max(Number(record.draftSavedGeneration)||0,Number(snapshot.generation)||0);
+    record.conflict=null;record.unknownSnapshot=null;record.failure='';record.storageUnavailable=false;
+    persistDraftDirectory(record,snapshot,Object.assign({},draft,{revision:revision}));
+    if(snapshot.generation===record.editGeneration){
+      record.dirty=false;record.status='saved';record.draftWriteId=null;record.pendingSnapshot=null;
+    }else{
+      if(record.draftWriteId===snapshot.writeId)record.draftWriteId=null;
+      if(record.pendingSnapshot&&record.pendingSnapshot.generation===snapshot.generation)record.pendingSnapshot=null;
+      record.status=(record.inFlight||0)>0?'saving':'dirty';
+    }
+    if(isRecordCurrent(record))rerender();
+  }
+  function executeDraftSnapshot(record,snapshot){
+    if(!isRecordCurrent(record)){
+      record.inFlight=Math.max(0,(record.inFlight||1)-1);
+      return Promise.resolve({ok:false,stale:true});
+    }
+    var regenerateCancelled=snapshot.applyRegenerate
+      &&(record.regenerateCancelledWriteId===snapshot.writeId||Number(record.editGeneration)>Number(snapshot.generation));
+    if(regenerateCancelled){
+      record.inFlight=Math.max(0,(record.inFlight||1)-1);
+      if(record.regenerateCancelledWriteId===snapshot.writeId)record.regenerateCancelledWriteId=null;
+      if(record.draftWriteId===snapshot.writeId)record.draftWriteId=null;
+      if(record.pendingSnapshot&&record.pendingSnapshot.writeId===snapshot.writeId)record.pendingSnapshot=null;
+      record.regenerateSaving=false;
+      if(record.editGeneration===snapshot.generation){
+        record.editGeneration=Number.isInteger(snapshot.beforeGeneration)?snapshot.beforeGeneration:Math.max(0,snapshot.generation-1);
+        record.dirty=snapshot.beforeDirty===true;
+        record.status=record.inFlight>0?'saving':((snapshot.beforeStatus&&snapshot.beforeStatus!=='saving')
+          ?snapshot.beforeStatus:(record.dirty?'dirty':'saved'));
+        record.failure=snapshot.beforeFailure||'';
+      }else if(record.status==='saving'&&record.inFlight===0){
+        record.status=record.dirty?'dirty':'saved';
+      }
+      if(isRecordCurrent(record))rerender();
+      return Promise.resolve({ok:false,cancelledRegenerate:true});
+    }
+    if(!snapshot.forceWrite&&Number(snapshot.generation)<=Number(record.draftSavedGeneration||0)){
+      record.inFlight=Math.max(0,(record.inFlight||1)-1);
+      if(record.pendingSnapshot&&record.pendingSnapshot.writeId===snapshot.writeId)record.pendingSnapshot=null;
+      if(record.draftWriteId===snapshot.writeId)record.draftWriteId=null;
+      if(record.editGeneration===snapshot.generation&&record.status!=='conflict'&&record.status!=='unknown')record.status='saved';
+      else if(record.editGeneration>snapshot.generation&&record.status!=='conflict'&&record.status!=='unknown')record.status=(record.inFlight||0)>0?'saving':'dirty';
+      rerender();
+      return Promise.resolve({ok:true,superseded:true});
+    }
+    if(record.status==='unknown'||record.status==='conflict'
+      ||(record.status==='failed'&&snapshot.generation<=(record.failedGeneration||0))){
+      record.inFlight=Math.max(0,(record.inFlight||1)-1);
+      rerender();
+      return Promise.resolve({ok:false,skipped:true});
+    }
+    snapshot.expectedRevision=record.draftRevision;
+    record.status='saving';record.failure='';record.failedGeneration=0;
+    rerender();
+    return promptSakerApi('prompt.draft',{
+      sessionId:record.sessionId,action:'save',templateId:record.recordId,
+      expectedRevision:snapshot.expectedRevision,writeId:snapshot.writeId,mode:snapshot.mode,editMode:snapshot.editMode,
+      fields:snapshot.fields,text:snapshot.text,scrollTop:0,nameDraft:snapshot.nameDraft,titleDraft:snapshot.titleDraft,
+      baseTemplateRevision:snapshot.baseTemplateRevision,previousDraft:snapshot.previousDraft||null
+    }).then(function(result){
+      var draftResult=result.draft||{};
+      if(draftResult.conflict){
+        var staleConflict=Number(snapshot.expectedRevision)<Number(record.draftRevision)
+          &&Number(snapshot.generation)<=Number(record.draftSavedGeneration||0);
+        if(staleConflict){
+          record.inFlight=Math.max(0,(record.inFlight||1)-1);
+          if(record.pendingSnapshot&&record.pendingSnapshot.writeId===snapshot.writeId)record.pendingSnapshot=null;
+          if(record.draftWriteId===snapshot.writeId)record.draftWriteId=null;
+          if(record.editGeneration===snapshot.generation&&record.status!=='conflict'&&record.status!=='unknown')record.status='saved';
+          else if(record.editGeneration>snapshot.generation&&record.status!=='conflict'&&record.status!=='unknown')record.status=(record.inFlight||0)>0?'saving':'dirty';
+          rerender();
+          return {ok:false,staleConflict:true};
+        }
+        handleDraftConflict(record,draftResult);
+        return {ok:false,conflict:true};
+      }
+      record.inFlight=Math.max(0,(record.inFlight||1)-1);
+      try{confirmDraftCommitted(record,snapshot,draftResult);}catch(error){
+        record.status='failed';record.failedGeneration=snapshot.generation;
+        record.failure='保存回执无效：'+(error.message||'请重试');rerender();
+        return {ok:false,error:error};
+      }
+      if(snapshot.generation!==record.editGeneration&&record.inFlight===0&&record.status==='saving')record.status='dirty';
+      rerender();
+      return {ok:true,result:result};
+    },function(error){
+      record.inFlight=Math.max(0,(record.inFlight||1)-1);
+      var cancelledRegenerate=snapshot.applyRegenerate
+        &&(record.regenerateCancelledWriteId===snapshot.writeId||Number(record.editGeneration)>Number(snapshot.generation));
+      if(cancelledRegenerate){
+        if(record.regenerateCancelledWriteId===snapshot.writeId)record.regenerateCancelledWriteId=null;
+        if(record.draftWriteId===snapshot.writeId)record.draftWriteId=null;
+        if(record.pendingSnapshot&&record.pendingSnapshot.writeId===snapshot.writeId)record.pendingSnapshot=null;
+        record.regenerateSaving=false;
+        if(record.editGeneration===snapshot.generation){
+          record.editGeneration=Number.isInteger(snapshot.beforeGeneration)?snapshot.beforeGeneration:Math.max(0,snapshot.generation-1);
+          record.dirty=snapshot.beforeDirty===true;
+          record.status=record.inFlight>0?'saving':((snapshot.beforeStatus&&snapshot.beforeStatus!=='saving')
+            ?snapshot.beforeStatus:(record.dirty?'dirty':'saved'));
+          record.failure=snapshot.beforeFailure||'';
+        }else if(record.status==='saving'&&record.inFlight===0){
+          record.status=record.dirty?'dirty':'saved';
+        }
+        if(isRecordCurrent(record))rerender();
+        return {ok:false,cancelledRegenerate:true,error:error};
+      }
+      if(Number(snapshot.generation)<=Number(record.draftSavedGeneration||0)
+        &&Number(snapshot.expectedRevision)<Number(record.draftRevision)){
+        if(record.editGeneration>snapshot.generation&&record.status!=='conflict'&&record.status!=='unknown')record.status=(record.inFlight||0)>0?'saving':'dirty';
+        rerender();
+        return {ok:false,staleError:true};
+      }
+      var explicitError=!!(error&&(error.result||error.status));
+      if(snapshot.applyRegenerate&&(isStorageFailure(error)||explicitError)){
+        settleRegenerateFailure(record,snapshot,error&&error.message||'请重试');
+        return {ok:false,error:error};
+      }
+      if(isStorageFailure(error)){
+        record.storageUnavailable=true;record.status='failed';record.failedGeneration=snapshot.generation;
+        record.failure='草稿存储不可用：内容仅本次窗口保留，可复制正文或重试保存。';
+        record.unknownSnapshot=null;
+        rerender();return {ok:false,error:error,storageUnavailable:true};
+      }
+      if(!explicitError){
+        record.status='unknown';record.unknownSnapshot=snapshot;record.failure='保存结果待确认，正在读回核对…';
+        if(snapshot.applyRegenerate)record.regenerateError='生成稿保存结果待确认，正在读回核对…';
+        rerender();
+        verifyUnknownRecord(record,snapshot,{manual:false,automatic:true});
+        return {ok:false,error:error,unknown:true};
+      }
+      record.status='failed';record.failedGeneration=snapshot.generation;
+      record.failure='保存失败：'+(error&&error.message||'请重试')+'（正文仍保留，可重试）';
+      rerender();
+      return {ok:false,error:error};
+    });
+  }
+  function settleRegenerateFailure(record,snapshot,message){
+    record.regenerateSaving=false;
+    record.regenerateError=(snapshot.regenerateLabel||'生成稿')+'保存失败，原稿未改动，可重试：'+(message||'请重试');
+    if(record.editGeneration===snapshot.generation&&Number.isInteger(snapshot.beforeGeneration)){
+      record.editGeneration=snapshot.beforeGeneration;
+    }
+    record.dirty=snapshot.beforeDirty===true;
+    record.status=snapshot.beforeStatus||(record.dirty?'dirty':'saved');
+    record.failure=snapshot.beforeFailure||'';
+    record.notice=snapshot.beforeNotice||'';
+    record.unknownSnapshot=null;record.failedGeneration=0;record.draftWriteId=null;
+    if(record.pendingSnapshot&&record.pendingSnapshot.writeId===snapshot.writeId)record.pendingSnapshot=null;
+    if(isRecordCurrent(record))rerender();
+  }
+  function queueDraftSnapshot(record,snapshot,options){
+    options=options||{};
+    record.draftWriteId=snapshot.writeId;
+    record.pendingSnapshot=snapshot;
+    record.inFlight=(record.inFlight||0)+1;
+    if(record.status!=='unknown'||options.manual)record.status='saving';
+    if(!record.storageUnavailable||options.manual)record.failure='';
+    rerender();
+    var previous=record.saveQueue&&typeof record.saveQueue.then==='function'?record.saveQueue:Promise.resolve();
+    var task=previous.then(function(){return executeDraftSnapshot(record,snapshot);},function(){return executeDraftSnapshot(record,snapshot);});
+    record.saveQueue=task.then(function(){return null;},function(){return null;});
+    return task;
+  }
+  function startSaveRecord(record,options){
+    options=options||{};
+    if(!record||!isRecordCurrent(record))return Promise.resolve({ok:false,stale:true});
+    if(composingRef.current===promptRecordKey(record.sessionId,record.recordId))return Promise.resolve({ok:false,composing:true});
+    if(record.templateBusy&&!options.afterFormal){
+      var formal=record.formalSavePromise||Promise.resolve();
+      return formal.then(function(){return startSaveRecord(record,Object.assign({},options,{afterFormal:true}));},function(){return startSaveRecord(record,Object.assign({},options,{afterFormal:true}));});
+    }
+    if(record.pendingDraft&&!options.allowPendingDraft)return Promise.resolve({ok:false,pendingDraft:true});
+    if(record.status==='unknown'||record.status==='conflict'){
+      if(!options.manual&&!options.fromVerification)return Promise.resolve({ok:false,blocked:true});
+    }
+    if(!record.dirty&&!options.force)return Promise.resolve({ok:true,noop:true});
+    if(record.pendingSnapshot&&record.pendingSnapshot.generation===record.editGeneration
+      &&record.pendingSnapshot.writeId===record.draftWriteId&&record.inFlight>0){
+      return record.saveQueue||Promise.resolve({ok:true,queued:true});
+    }
+    var writeId=record.draftWriteId||promptRandomToken('dw-');
+    var snapshot=recordDraftSnapshot(record,writeId);
+    if(options.forceWrite)snapshot.forceWrite=true;
+    return queueDraftSnapshot(record,snapshot,options);
+  }
+  function verifyUnknownRecord(record,snapshot,options){
+    options=options||{};
+    if(!record||!snapshot)return Promise.resolve();
+    if(record.verifying&&!options.manual)return record.verifying;
+    var task=promptSakerApi('prompt.draft',{sessionId:record.sessionId,action:'read',templateId:record.recordId}).then(function(result){
+      if(!isRecordCurrent(record))return;
+      var draft=result.draft||null;
+      if(draftMatchesSnapshot(draft,snapshot)){
+        record.inFlight=Math.max(0,record.inFlight||0);
+        record.verifying=null;
+        confirmDraftCommitted(record,snapshot,draft);
+        if(record.dirty&&record.status==='dirty'&&record.editGeneration>snapshot.generation)startSaveRecord(record,{fromVerification:true});
         return;
       }
-      var latest=drafts.current[id];
-      drafts.current[id]=Object.assign({},latest,{revision:result.draft.revision});
-      if(alive.current&&id===selectedRef.current&&latest.text===body.text&&!dirty.current)saveState[1]('草稿已保存');
-    }).catch(function(error){if(alive.current&&id===selectedRef.current)saveState[1]('草稿保存失败：'+error.message);});
-    return pending.current;
+      if(draft&&Number(draft.revision)>Number(snapshot.expectedRevision)){
+        if(snapshot.applyRegenerate){
+          record.verifying=null;record.inFlight=0;record.pendingSnapshot=null;
+          settleRegenerateFailure(record,snapshot,'草稿已被另一窗口更新');
+          return;
+        }
+        record.verifying=null;record.inFlight=0;record.pendingSnapshot=null;
+        record.conflict={conflict:true,server:draft,local:snapshotLocal(snapshot)};
+        record.status='conflict';record.failure='';record.unknownSnapshot=null;
+        rerender();return;
+      }
+      record.verifying=null;
+      if((snapshot.retryCount||0)<1||options.manual){
+        record.status='failed';record.unknownSnapshot=null;
+        record.failure='已核对：本次写入未落盘，正在用原快照重试。';rerender();
+        var retrySnapshot=Object.assign({},snapshot,{retryCount:(snapshot.retryCount||0)+1,manual:true});
+        queueDraftSnapshot(record,retrySnapshot,{manual:true});
+      }else{
+        if(snapshot.applyRegenerate)settleRegenerateFailure(record,snapshot,'保存未确认，读回确认尚未落盘');
+        else{
+          record.status='failed';record.unknownSnapshot=null;record.failedGeneration=snapshot.generation;
+          record.failure='保存未确认；已读回确认尚未落盘，可重试保存。';rerender();
+        }
+      }
+    },function(error){
+      record.verifying=null;
+      if(!isRecordCurrent(record))return;
+      record.status='unknown';record.failure='保存结果待确认；读回核对失败：'+(error&&error.message||'请重试')+'。';
+      if(snapshot.applyRegenerate)record.regenerateError='生成稿保存结果待确认；读回核对失败：'+(error&&error.message||'请重试')+'。';
+      rerender();
+    });
+    record.verifying=task;
+    return task;
   }
-  // 500ms 防抖保存 + 关闭时提交最后一版（v6 第 3.3 节第 7 条）：编辑停下就落一次，
-  // 关抽屉/切模板/插入都不丢稿。dirty 只由真实编辑置位，避免"打开就写一次"。
-  function markDirty(){dirty.current=true;}
-  function flushDraft(){
-    if(!dirty.current||!selectedId[0])return pending.current;
-    dirty.current=false;
-    return persist(selectedId[0],{editMode:editMode[0],fields:values[0],text:text[0]});
+  function retryUnknownRecord(record){
+    var snapshot=record.unknownSnapshot||record.pendingSnapshot;
+    if(!snapshot)return Promise.resolve();
+    return verifyUnknownRecord(record,snapshot,{manual:true});
   }
-  flushOnExit.current=flushDraft;
+  function retryFailedRecord(record){
+    if(!record)return Promise.resolve();
+    if(record.status==='unknown')return retryUnknownRecord(record);
+    if(record.status==='conflict'||record.templateConflict)return Promise.resolve();
+    record.failure='';record.failedGeneration=0;
+    return startSaveRecord(record,{manual:true,force:true});
+  }
+  function resolveDraftConflict(record,mode){
+    if(!record||!record.conflict)return;
+    var data=record.conflict;
+    record.conflict=null;record.unknownSnapshot=null;record.failure='';
+    record.pendingDraft=null;record.staleDraftPreview=false;record.draftSyncFailure='';
+    if(mode==='server'&&data.server){
+      var server=data.server;
+      record.fields=promptCloneMap(server.fields);record.text=typeof server.text==='string'?server.text:'';
+      record.editMode=server.editMode==='manual'?'manual':'fields';
+      record.saveAsName=typeof server.nameDraft==='string'?server.nameDraft:'';
+      record.titleDraft=typeof server.titleDraft==='string'?server.titleDraft:'';
+      record.previousDraft=promptCloneDraftHistory(server.previousDraft);
+      record.draftRevision=Number.isInteger(server.revision)?server.revision:record.draftRevision;
+      record.draftBaseTemplateRevision=Number.isInteger(server.baseTemplateRevision)?server.baseTemplateRevision:record.templateRevision;
+      record.draftWriteId=null;record.dirty=false;record.status='saved';
+      record.draftSavedGeneration=Math.max(Number(record.draftSavedGeneration)||0,Number(record.editGeneration)||0);
+      draftsRef.current[record.recordId]=Object.assign({},server);
+      record.notice=data.kind==='draft-sync'?'已载入另一窗口草稿；正式模板未改变':'已载入另一窗口版本';
+      rerender();
+    }else{
+      record.draftRevision=data.server&&Number.isInteger(data.server.revision)?data.server.revision:record.draftRevision;
+      record.draftBaseTemplateRevision=record.templateRevision;
+      record.dirty=true;record.status='dirty';record.draftWriteId=promptRandomToken('dw-');
+      rerender();
+      startSaveRecord(record,{manual:true,force:true,forceWrite:true});
+    }
+  }
+  function commitLocalChange(record,mutator,duringComposition){
+    if(!record)return;
+    clearArchiveConfirm(record);
+    if(record.regenerateSaving&&record.pendingSnapshot&&record.pendingSnapshot.applyRegenerate){
+      record.regenerateCancelledWriteId=record.pendingSnapshot.writeId;
+    }
+    record.regenerateConfirm=null;record.regenerateError='';record.regenerateSaving=false;
+    mutator();
+    record.editGeneration+=1;record.dirty=true;record.draftWriteId=null;
+    if(record.status!=='unknown'&&record.status!=='conflict'){
+      record.status=record.storageUnavailable?'failed':'dirty';
+    }
+    if(!record.storageUnavailable&&record.status!=='unknown')record.failure='';
+    if(record.status!=='unknown')record.unknownSnapshot=null;
+    record.templateFailure='';
+    record.notice=record.pendingDraft?'旧草稿仍待处理；当前编辑只保存在草稿中，尚未覆盖原稿。':'';
+    if(record.draftSyncFailure)record.notice='正文已保存，草稿尚未同步；当前新改动仍保留。';
+    if(!duringComposition&&record.conflict)record.notice='当前本地改动仍保留；请选择保留本地版本或载入另一窗口版本。';
+    rerender();
+  }
+  function beginComposition(record){
+    if(!record||composingRef.current)return;
+    if(record.dirty&&record.status==='dirty')startSaveRecord(record,{});
+    composingRef.current=promptRecordKey(record.sessionId,record.recordId);
+  }
+  function finishComposition(record,finalMutator){
+    if(!record)return;
+    var key=promptRecordKey(record.sessionId,record.recordId);
+    if(composingRef.current===key)composingRef.current='';
+    commitLocalChange(record,function(){if(finalMutator)finalMutator();},false);
+    startSaveRecord(record,{force:true});
+    var pending=pendingActionRef.current;
+    pendingActionRef.current=null;
+    if(pending&&pending.type==='close')performClose(record);
+    else if(pending&&pending.type==='switch')switchTo(pending.id);
+    else if(pending&&pending.type==='new')newTemplateNow();
+  }
+  function applyFieldValue(record,key,value){
+    var next=promptCloneMap(record.fields);next[key]=value;record.fields=next;
+    if(record.editMode==='fields'&&record.template)record.text=promptSubstitute(record.template,next,libraryRef.current.fields||{});
+  }
+  function applyTextValue(record,value){record.text=value;record.editMode='manual';}
+  function setFieldForRecord(record,key,value,duringComposition){
+    commitLocalChange(record,function(){applyFieldValue(record,key,value);},duringComposition===true);
+  }
+  function setTextForRecord(record,value,duringComposition){
+    commitLocalChange(record,function(){applyTextValue(record,value);},duringComposition===true);
+  }
+  function clearArchiveConfirm(record){
+    if(!record||!record.archiveConfirm)return;
+    record.archiveConfirm=false;
+    if(record.notice&&record.notice.indexOf('再次点击“确认归档”')>=0)record.notice='';
+  }
+  function templateHasVariables(template){
+    return /\{\{[a-zA-Z0-9_]+\}\}/.test(String(template&&template.text||''))
+      || !!((template&&template.required||[]).length)||!!((template&&template.optional||[]).length);
+  }
+  function cancelRegenerate(record,keepFocus){
+    if(!record||!record.regenerateConfirm)return;
+    if(record.regenerateSaving){
+      var pending=record.pendingSnapshot;
+      if(pending&&pending.applyRegenerate&&pending.writeId)record.regenerateCancelledWriteId=pending.writeId;
+    }
+    record.regenerateConfirm=null;record.regenerateError='';record.regenerateSaving=false;record.notice='';
+    if(keepFocus!==false){templateFocus.current='body-input';rerender();}
+  }
+  function beginManualForRecord(record){
+    if(!record||record.editMode==='manual')return;
+    if(record.regenerateConfirm)cancelRegenerate(record,false);
+    record.regenerateError='';record.regenerateSaving=false;
+    record.editMode='manual';record.notice='';templateFocus.current='body-input';rerender();
+  }
+  function useGeneratedForRecord(record){
+    if(!record||!record.template)return;
+    var template=record.template||knownTemplates.current[record.recordId]||{};
+    var plain=!templateHasVariables(template);
+    var targetMode=plain?'manual':'fields';
+    var candidateText=plain?String(template.text||''):promptSubstitute(template,record.fields||{},libraryRef.current.fields||{});
+    var targetLabel=plain?'原文稿':'生成稿';
+    if(candidateText===record.text){
+      if(record.editMode!==targetMode)record.editMode=targetMode;
+      record.regenerateConfirm=null;record.regenerateError='';record.notice='';
+      templateFocus.current='body-input';rerender();return;
+    }
+    record.regenerateConfirm={candidateText:candidateText,targetMode:targetMode,targetFields:promptCloneMap(record.fields),
+      targetLabel:targetLabel,sourceText:record.text,baseGeneration:record.editGeneration,
+      templateRevision:record.templateRevision,recordId:record.recordId};
+    record.regenerateError='';record.notice='';templateFocus.current='regenerate-keep';rerender();
+  }
+  function confirmGeneratedForRecord(record){
+    var confirm=record&&record.regenerateConfirm;
+    if(!record||!confirm||record.regenerateSaving)return Promise.resolve();
+    if(confirm.baseGeneration!==record.editGeneration||confirm.templateRevision!==record.templateRevision||confirm.recordId!==record.recordId){
+      record.regenerateConfirm=null;record.regenerateError='预览期间正文已变化，请重新操作。';templateFocus.current='body-input';rerender();return Promise.resolve();
+    }
+    var snapshot=recordDraftSnapshot(record,promptRandomToken('dw-'));
+    snapshot.generation=record.editGeneration+1;
+    snapshot.beforeGeneration=record.editGeneration;
+    snapshot.editMode=confirm.targetMode;
+    snapshot.fields=promptCloneMap(confirm.targetFields);
+    snapshot.text=confirm.candidateText;
+    snapshot.previousDraft=promptCloneDraftHistory({text:record.text,fields:record.fields,editMode:record.editMode,
+      nameDraft:record.saveAsName,titleDraft:record.titleDraft});
+    snapshot.applyRegenerate=true;snapshot.regenerateLabel=confirm.targetLabel;snapshot.forceWrite=true;
+    snapshot.beforeDirty=record.dirty===true;snapshot.beforeStatus=record.status;snapshot.beforeFailure=record.failure||'';
+    snapshot.beforeNotice=record.notice||'';snapshot.beforeStorageUnavailable=record.storageUnavailable===true;
+    record.editGeneration=snapshot.generation;
+    record.regenerateSaving=true;record.regenerateError='';
+    return queueDraftSnapshot(record,snapshot,{manual:true});
+  }
+  function restorePreviousDraft(record){
+    if(!record||!record.previousDraft)return Promise.resolve();
+    var previous=promptCloneDraftHistory(record.previousDraft);
+    if(!previous)return Promise.resolve();
+    cancelRegenerate(record,false);
+    commitLocalChange(record,function(){
+      record.fields=promptCloneMap(previous.fields);
+      record.editMode=templateTextIsManual(record.template)?'manual':previous.editMode;
+      record.text=previous.text;
+      if(typeof previous.nameDraft==='string')record.saveAsName=previous.nameDraft;
+      if(typeof previous.titleDraft==='string')record.titleDraft=previous.titleDraft;
+      record.previousDraft=null;
+    },false);
+    record.notice='已恢复上一稿；尚未更新正式记录。';templateFocus.current='body-input';rerender();
+    return startSaveRecord(record,{manual:true,force:true,forceWrite:true});
+  }
+
+  function switchToNow(id){
+    if(!id)return;
+    var old=activeRecord();
+    if(old){
+      if(old.regenerateConfirm)cancelRegenerate(old,false);
+      clearArchiveConfirm(old);
+      if(old.dirty&&(old.status==='dirty'||old.status==='saved'||old.status==='restored'))startSaveRecord(old,{});
+    }
+    updateBrowsing(false);templateFocus.current='body';
+    var template=knownTemplates.current[id];
+    if(!template)return;
+    ensureRecord(template);
+    updateSelected(id);
+    restoreBlockedState[1](null);
+    rerender();
+  }
+  function switchTo(id){
+    if(!id)return;
+    if(id===selectedRef.current){
+      if(!browsingRef.current)return;
+      if(composingRef.current){pendingActionRef.current={type:'switch',id:id};return;}
+      updateBrowsing(false);templateFocus.current='body-input';rerender();return;
+    }
+    if(composingRef.current){pendingActionRef.current={type:'switch',id:id};return;}
+    switchToNow(id);
+  }
+  function newTemplateNow(){
+    var old=activeRecord();
+    if(old){if(old.regenerateConfirm)cancelRegenerate(old,false);clearArchiveConfirm(old);if(old.dirty&&(old.status==='dirty'||old.status==='saved'||old.status==='restored'))startSaveRecord(old,{});}
+    var id=promptRandomToken('draft:');
+    var template=makeDraftTemplate(id,'未命名模板',false);
+    knownTemplates.current[id]=template;
+    var record=ensureRecord(template);
+    record.editMode='manual';record.text='';record.notice='写下任务要求，填一个名称即可保存。';record.status='clean';
+    updateBrowsing(false);templateFocus.current='body';updateSelected(id);
+    updateScope('mine');updateQuery('');updateQueryDraft('');restoreBlockedState[1](null);
+    rerender();
+  }
+  function newTemplate(){
+    if(scopeRef.current!=='mine'&&false){/* no-op retained for clarity */}
+    if(composingRef.current){pendingActionRef.current={type:'new'};return;}
+    newTemplateNow();
+  }
+  function performClose(record){
+    if(record){
+      if(record.regenerateConfirm)cancelRegenerate(record,false);
+      clearArchiveConfirm(record);
+    }
+    rerender();
+    if(typeof props.onClose==='function')props.onClose();
+  }
+  function forceCloseFromAlert(){
+    var record=activeRecord();
+    if(record){
+      if(record.regenerateConfirm)cancelRegenerate(record,false);
+      clearArchiveConfirm(record);
+    }
+    rerender();
+    if(typeof props.onClose==='function')props.onClose();
+  }
+  function requestClose(){
+    var record=activeRecord();
+    if(composingRef.current){
+      pendingActionRef.current={type:'close'};
+      if(record){record.notice='正在完成输入法组合，结束后会保存并关闭。';rerender();}
+      return;
+    }
+    if(record){
+      if(record.regenerateConfirm)cancelRegenerate(record,false);
+      clearArchiveConfirm(record);
+      if(record.conflict||record.templateConflict||record.status==='unknown'||(record.dirty&&record.status==='failed')
+        ||(record.pendingDraft&&record.dirty)||(record.draftSyncFailure&&record.dirty)){
+        record.notice='当前内容尚未保存。请先处理提示、重试或复制正文；也可以选择“先关闭（内容仍保留在本次窗口）”。';
+        rerender();return;
+      }
+      if(record.dirty&&record.status==='dirty')startSaveRecord(record,{});
+    }
+    if(typeof props.onClose==='function')props.onClose();
+  }
+  function flushAllRecords(){
+    Object.keys(recordStates.current).forEach(function(key){
+      var record=recordStates.current[key];
+      if(!record||!record.dirty||record.archived)return;
+      if(composingRef.current===key)return;
+      if(record.status==='dirty'||record.status==='saved'||record.status==='restored')startSaveRecord(record,{});
+    });
+  }
+
+  function copyRecord(record){
+    if(!record)return Promise.resolve();
+    return Promise.resolve().then(function(){return navigator.clipboard.writeText(record.text);}).then(function(){
+      record.notice='已复制全文';rerender();
+    }).catch(function(){
+      record.notice='复制失败，请在正文中全选后复制。';rerender();
+    });
+  }
+  function toggleFavorite(id){
+    if(!id)return;
+    var list=favoritesRef.current||[];
+    var next=list.indexOf(id)>=0?list.filter(function(item){return item!==id;}):list.concat([id]);
+    updateFavorites(next);
+    savePromptFavorites(next);
+    rerender();
+  }
+  function replacesSelection(){
+    var state=props.insertion&&props.insertion.current;
+    return !!(state&&typeof state.start==='number'&&typeof state.end==='number'&&state.end>state.start);
+  }
+  function insertRecord(record){
+    if(!record)return;
+    var value=record.text;
+    try{
+      if(!props.inputActions||typeof props.inputActions.insertText!=='function')throw Error('输入框暂不可用，请复制后粘贴');
+      var span=(props.insertion&&props.insertion.current)||props.inputActions.captureInsertion();
+      if(!props.inputActions.insertText(value,span)){
+        var fresh=typeof props.inputActions.captureInsertion==='function'?props.inputActions.captureInsertion():null;
+        if(fresh&&(!span||fresh.draftRev!==span.draftRev)&&props.inputActions.insertText('\n'+value,fresh)){
+          startSaveRecord(record,{});
+          record.notice='输入框已有新内容，已追加到末尾';rerender();
+          if(typeof props.onClose==='function')props.onClose();
+          if(typeof props.onInserted==='function')props.onInserted('输入框已有新内容，模板已追加到末尾');
+          return;
+        }
+        throw Error('输入框正在变化，请稍后重试；编辑内容仍保留');
+      }
+      startSaveRecord(record,{});
+      record.notice='已插入聊天输入框，请检查后自行发送';rerender();
+      if(typeof props.onInserted==='function')props.onInserted('已插入聊天输入框，请检查后自行发送');
+      if(typeof props.onClose==='function')props.onClose();
+    }catch(error){
+      record.notice=error.message;rerender();
+    }
+  }
+
+  function buildTemplateFromRecord(record,id,title,forUpdate,options){
+    options=options||{};
+    var template=record.template||knownTemplates.current[record.recordId]||{};
+    var body=record.editMode==='fields'&&!template.draftOnly&&typeof template.text==='string'?template.text:record.text;
+    var placeholders={};
+    String(body).replace(/\{\{([a-zA-Z0-9_]+)\}\}/g,function(_match,key){placeholders[key]=true;return '';});
+    var required=(template.required||[]).filter(function(key){return placeholders[key];});
+    var optional=(template.optional||[]).filter(function(key){return placeholders[key];});
+    var group=typeof options.group==='string'?options.group.slice(0,40)
+      :(forUpdate&&typeof template.group==='string'?template.group.slice(0,40):'自定义');
+    var built={id:id,title:title,group:group,text:body,required:required,optional:optional,
+      scene:Array.isArray(template.scene)&&template.scene.length?template.scene.slice():['all'],keywords:(template.keywords||[]).slice()};
+    if(forUpdate)built.expectedRevision=record.templateRevision;
+    return built;
+  }
+  function sameTemplateContent(left,right){
+    if(!left||!right)return false;
+    return String(left.id||'')===String(right.id||'')&&String(left.title||'')===String(right.title||'')
+      &&String(left.group||'')===String(right.group||'')&&String(left.text||'')===String(right.text||'')
+      &&JSON.stringify(left.required||[])===JSON.stringify(right.required||[])
+      &&JSON.stringify(left.optional||[])===JSON.stringify(right.optional||[])
+      &&JSON.stringify(left.scene||[])===JSON.stringify(right.scene||[])
+      &&JSON.stringify(left.keywords||[])===JSON.stringify(right.keywords||[]);
+  }
+  function replaceLoadedTemplate(template){
+    if(!template||!template.id)return;
+    var current=libraryRef.current;
+    if(!current||!current.user||!Array.isArray(current.user.templates))return;
+    var found=false;
+    var rows=current.user.templates.map(function(row){if(row.id===template.id){found=true;return Object.assign({},template,{builtin:false,readOnly:false});}return row;});
+    if(!found)return;
+    var next=Object.assign({},current,{user:Object.assign({},current.user,{templates:rows})});
+    updateLibrary(next);
+  }
+  function removeLoadedTemplate(id){
+    var current=libraryRef.current;
+    if(!current||!current.user||!Array.isArray(current.user.templates))return;
+    var rows=current.user.templates.filter(function(row){return row.id!==id;});
+    if(rows.length===current.user.templates.length)return;
+    var next=Object.assign({},current,{user:Object.assign({},current.user,{templates:rows,total:Math.max(0,(current.user.total||0)-1),libraryTotal:Math.max(0,(current.user.libraryTotal||0)-1)})});
+    updateLibrary(next);
+  }
+  function saveAsRecord(record,options){
+    options=options||{};
+    if(!record||record.templateBusy)return Promise.resolve({ok:false,skipped:true});
+    var title=String(options.title!==undefined?options.title:record.saveAsName||'').trim();
+    if(!title||!String(record.text||'').trim())return Promise.resolve({ok:false,validation:true});
+    var newId=promptRandomToken('mine-');
+    var template=buildTemplateFromRecord(record,newId,title,false);
+    var capturedGeneration=record.editGeneration;
+    var localCopyFields=promptCloneMap(record.fields),localCopyText=record.text,localCopyEditMode=record.editMode,localCopyTitleDraft=record.titleDraft||'';
+    clearArchiveConfirm(record);
+    if(record.regenerateConfirm)cancelRegenerate(record,false);
+    record.templateBusy=true;record.templateFailure='';record.notice='正在另存为我的模板…';rerender();
+    return promptSakerApi('prompt.library',{sessionId:record.sessionId,action:'save-as',newId:newId,template:template}).then(function(result){
+      if(!isRecordCurrent(record))return result;
+      record.templateBusy=false;
+      var copy=Object.assign({},result.template,{builtin:false,readOnly:false});
+      mergeKnown(copy);
+      if(typeof options.onSourceCopied==='function')options.onSourceCopied(copy);
+      var stillOnSource=selectedRef.current===record.recordId;
+      if(!stillOnSource){
+        record.notice='已另存副本“'+(copy.title||title)+'”，未切换当前编辑';
+        listRequestedKey.current='';rerender();
+        return result;
+      }
+      var copyRecordState=recordStates.current[promptRecordKey(record.sessionId,copy.id)];
+      if(!copyRecordState)copyRecordState=ensureRecord(copy);
+      copyRecordState.fields=localCopyFields;copyRecordState.text=localCopyText;copyRecordState.editMode=localCopyEditMode;
+      copyRecordState.saveAsName='';copyRecordState.titleDraft=localCopyTitleDraft;copyRecordState.dirty=false;copyRecordState.status='saved';
+      copyRecordState.templateRevision=Number.isInteger(copy.revision)?copy.revision:1;copyRecordState.notice='已保存到“我的”';
+      copyRecordState.storageUnavailable=record.storageUnavailable;
+      copyRecordState.previousDraft=null;copyRecordState.regenerateConfirm=null;copyRecordState.regenerateError='';copyRecordState.regenerateSaving=false;
+      copyRecordState.formalSavedGeneration=-1;copyRecordState.awaitingFormalAfterDraft=false;
+      record.archiveConfirm=false;record.notice='已另存副本“'+(copy.title||title)+'”';
+      updateSelected(copy.id);updateScope('mine');updateQuery('');updateQueryDraft('');updateBrowsing(false);templateFocus.current='body';
+      listRequestedKey.current='';
+      rerender();
+      return result;
+    },function(error){
+      if(!isRecordCurrent(record))return {ok:false,error:error};
+      record.templateBusy=false;
+      if(isStorageFailure(error)){
+        record.storageUnavailable=true;record.templateFailure='另存失败：存储不可用，内容仅本次窗口保留。';
+      }else record.templateFailure='另存失败：'+(error&&error.message||'请重试');
+      rerender();return {ok:false,error:error};
+    });
+  }
+  function draftSyncRequest(record,captured){
+    return {
+      sessionId:record.sessionId,templateId:record.recordId,
+      expectedRevision:captured.expectedRevision,expectedBaseTemplateRevision:captured.baseTemplateRevision,
+      writeId:captured.writeId,mode:captured.mode,editMode:captured.editMode,
+      fields:promptCloneMap(captured.fields),text:captured.text,
+      nameDraft:captured.nameDraft||'',titleDraft:captured.titleDraft||'',
+      previousDraft:promptCloneDraftHistory(captured.previousDraft)
+    };
+  }
+  function settleFormalSave(record,captured,result){
+    if(!isRecordCurrent(record))return result;
+    record.templateBusy=false;record.formalSavePromise=null;
+    var saved=Object.assign({},result.template,{builtin:false,readOnly:false});
+    mergeKnown(saved);replaceLoadedTemplate(saved);
+    var newRevision=Number.isInteger(saved.revision)?saved.revision:record.templateRevision+1;
+    record.template=saved;record.templateRevision=newRevision;
+    record.templateFailure='';record.templateConflict=null;
+    var hasNewer=record.editGeneration>captured.generation;
+    var sync=result.draftSync;
+    if(captured.allowDraftSync&&sync&&sync.state==='synced'&&sync.draft){
+      var draft=sync.draft;
+      record.draftRevision=Number.isInteger(draft.revision)?draft.revision:record.draftRevision;
+      record.draftBaseTemplateRevision=newRevision;
+      record.draftSavedGeneration=captured.generation;
+      record.formalSavedGeneration=captured.generation;
+      record.awaitingFormalAfterDraft=hasNewer;
+      if(draft.previousDraft)record.previousDraft=promptCloneDraftHistory(draft.previousDraft);
+      record.draftWriteId=null;record.pendingSnapshot=null;record.inFlight=0;
+      record.pendingDraft=null;record.staleDraftPreview=false;record.draftSyncFailure='';
+      record.conflict=null;record.unknownSnapshot=null;record.storageUnavailable=false;record.failure='';
+      if(!hasNewer){
+        record.dirty=false;record.status='saved';record.notice='修改已保存';
+        persistDraftDirectory(record,captured,Object.assign({},draft,{revision:record.draftRevision}));
+      }else{
+        record.dirty=true;record.status='dirty';record.notice='';
+      }
+      if(queryRef.current)listRequestedKey.current='';
+      rerender();
+      if(hasNewer)startSaveRecord(record,{force:true,afterFormal:true});
+      return result;
+    }
+    if(captured.allowDraftSync&&sync&&sync.state==='conflict'){
+      record.pendingDraft=null;record.staleDraftPreview=false;record.draftSyncFailure='';
+      record.conflict={kind:'draft-sync',conflict:true,server:sync.server||null,local:snapshotLocal(captured)};
+      record.failure='';record.unknownSnapshot=null;record.draftWriteId=null;record.pendingSnapshot=null;record.inFlight=0;
+      record.dirty=true;record.status='conflict';record.notice='正文已保存，草稿尚未同步';
+      record.formalSavedGeneration=captured.generation;record.awaitingFormalAfterDraft=hasNewer;
+      if(queryRef.current)listRequestedKey.current='';
+      rerender();
+      return result;
+    }
+    if(captured.allowDraftSync&&!record.pendingDraft){
+      record.draftSyncFailure='正文已保存，草稿尚未同步；可复制正文或重试同步草稿。';
+      record.notice='正文已保存，草稿尚未同步';
+    }else if(record.pendingDraft){
+      record.draftSyncFailure='';
+      record.notice='正文已保存，草稿尚未同步；旧草稿仍保留。';
+    }
+    record.formalSavedGeneration=captured.generation;record.awaitingFormalAfterDraft=false;
+    record.dirty=hasNewer;record.status=hasNewer?'dirty':'saved';
+    if(queryRef.current)listRequestedKey.current='';
+    rerender();
+    return result;
+  }
+  function verifyUnknownTemplateSave(record,captured,body,error){
+    var expectedRevision=captured.templateRevision;
+    record.templateFailure='';
+    record.notice='正式保存结果待确认，正在读回核对…';
+    rerender();
+    return promptSakerApi('prompt.library',{sessionId:record.sessionId,action:'get',id:record.recordId}).then(function(read){
+      if(!isRecordCurrent(record))return {ok:false,error:error};
+      var server=read&&read.template?Object.assign({},read.template,{builtin:false,readOnly:false}):null;
+      if(server&&Number(server.revision)===expectedRevision+1&&sameTemplateContent(server,body)){
+        var draftSync=null;
+        return promptSakerApi('prompt.draft',{sessionId:record.sessionId,action:'read',templateId:record.recordId}).then(function(draftRead){
+          var draft=draftRead&&draftRead.draft?draftRead.draft:null;
+          if(draft&&Number.isInteger(draft.baseTemplateRevision)&&draft.baseTemplateRevision===server.revision
+            &&sameDraftContent(draft,captured)){
+            draftSync={state:'synced',draft:draft};
+          }else if(draft){
+            draftSync={state:'conflict',server:draft,local:snapshotLocal(captured)};
+          }
+          record.templateBusy=false;record.formalSavePromise=null;
+          var result={ok:true,template:server,draftSync:draftSync};
+          settleFormalSave(record,captured,result);
+          return result;
+        },function(readError){
+          record.templateBusy=false;record.formalSavePromise=null;
+          record.draftSyncFailure='正文已保存，草稿尚未同步；读回草稿失败：'+(readError&&readError.message||'请重试');
+          record.notice='正文已保存，草稿尚未同步';
+          var result={ok:true,template:server,draftSync:null};
+          settleFormalSave(record,captured,result);
+          return result;
+        });
+      }
+      record.templateBusy=false;record.formalSavePromise=null;
+      if(server&&Number(server.revision)===expectedRevision){
+        record.notice='';record.templateFailure='已核对：本次修改尚未保存，请重试'+(error&&error.message?'（'+error.message+'）':'')+'。';
+        rerender();
+        return {ok:false,error:error,verifiedUnsaved:true};
+      }
+      if(server){
+        record.templateConflict={message:'其他窗口已修改该模板，请选择要保留的版本',server:server};
+        record.notice='';rerender();
+      }else{
+        record.notice='';record.templateFailure='保存结果核对失败：模板不存在或不可读取';
+        rerender();
+      }
+      return {ok:false,error:error};
+    },function(readError){
+      if(!isRecordCurrent(record))return {ok:false,error:error};
+      record.templateBusy=false;record.formalSavePromise=null;
+      record.notice='';record.templateFailure='保存结果待确认；读回核对失败：'+(readError&&readError.message||'请重试')+'。';
+      rerender();
+      return {ok:false,error:error};
+    });
+  }
+  function saveUserRecord(record){
+    if(!record||record.templateBusy)return Promise.resolve({ok:false,skipped:true});
+    var template=record.template||knownTemplates.current[record.recordId];
+    if(!template||template.builtin||template.draftOnly||template.archived||record.templateArchived)return Promise.resolve({ok:false,validation:true});
+    if(!String(record.text||'').trim())return Promise.resolve({ok:false,validation:true});
+    var body=buildTemplateFromRecord(record,record.recordId,template.title,true);
+    clearArchiveConfirm(record);
+    if(record.regenerateConfirm)cancelRegenerate(record,false);
+    var captured=recordDraftSnapshot(record,promptRandomToken('fs-'));
+    captured.allowDraftSync=!record.pendingDraft;
+    captured.templateRevision=Number.isInteger(record.templateRevision)?record.templateRevision:0;
+    var payload={sessionId:record.sessionId,action:'upsert',template:body};
+    if(captured.allowDraftSync)payload.draftSync=draftSyncRequest(record,captured);
+    record.templateBusy=true;record.templateFailure='';record.templateConflict=null;record.notice='正在保存修改…';rerender();
+    var request=promptSakerApi('prompt.library',payload);
+    var completion=request.then(function(result){
+      return settleFormalSave(record,captured,result);
+    },function(error){
+      if(!isRecordCurrent(record))return {ok:false,error:error};
+      var conflict=error&&(error.code==='prompt-template-conflict'||String(error.message||'').indexOf('其他窗口已修改该模板')>=0);
+      if(conflict){
+        record.templateBusy=false;record.formalSavePromise=null;
+        record.templateConflict={message:error.message||'其他窗口已修改该模板，请刷新后重试',server:error.details&&error.details.server||null};
+        record.notice='';rerender();fetchServerTemplateForConflict(record);
+      }else if(isStorageFailure(error)){
+        record.templateBusy=false;record.formalSavePromise=null;
+        record.storageUnavailable=true;record.notice='';record.templateFailure='保存修改失败：存储不可用，内容仅本次窗口保留。';rerender();
+      }else if(!error||!error.result){
+        return verifyUnknownTemplateSave(record,captured,body,error);
+      }else{
+        record.templateBusy=false;record.formalSavePromise=null;
+        record.notice='';record.templateFailure='保存修改失败：'+(error&&error.message||'请重试');rerender();
+      }
+      return {ok:false,error:error};
+    });
+    record.formalSavePromise=completion.then(function(){record.formalSavePromise=null;return null;},function(){record.formalSavePromise=null;return null;});
+    return completion;
+  }
+  function togglePendingDraftPreview(record){
+    if(!record||!record.pendingDraft)return;
+    record.staleDraftPreview=!record.staleDraftPreview;rerender();
+  }
+  function savePendingDraftAsCopy(record){
+    if(!record||!record.pendingDraft||record.templateBusy)return Promise.resolve();
+    var draft=record.pendingDraft;
+    if(!String(draft.text||'').trim()){
+      record.templateFailure='另存旧草稿失败：草稿正文为空';
+      rerender();return Promise.resolve({ok:false,validation:true});
+    }
+    var previousTemplate=record.template||{};
+    var title=(String(previousTemplate.title||'模板').slice(0,52)+'（草稿副本）').slice(0,60);
+    var built={
+      id:promptRandomToken('mine-'),title:title,group:'自定义',text:String(draft.text||''),
+      required:[],optional:[],scene:Array.isArray(previousTemplate.scene)&&previousTemplate.scene.length?previousTemplate.scene.slice():['all'],
+      keywords:Array.isArray(previousTemplate.keywords)?previousTemplate.keywords.slice(0,24):[]
+    };
+    record.templateBusy=true;record.templateFailure='';record.notice='正在另存旧草稿副本…';rerender();
+    return promptSakerApi('prompt.library',{sessionId:record.sessionId,action:'save-as',newId:built.id,template:built}).then(function(result){
+      if(!isRecordCurrent(record))return result;
+      record.templateBusy=false;record.templateFailure='';
+      var copy=Object.assign({},result.template,{builtin:false,readOnly:false});
+      mergeKnown(copy);listRequestedKey.current='';
+      record.pendingDraft=null;record.staleDraftPreview=false;record.draftSyncFailure='';
+      record.draftRevision=Number.isInteger(draft.revision)?draft.revision:record.draftRevision;
+      record.draftBaseTemplateRevision=record.templateRevision;
+      record.draftWriteId=null;record.dirty=true;record.status='dirty';
+      record.notice='旧草稿已另存为“'+(copy.title||title)+'”；正在同步当前草稿。';
+      rerender();
+      startSaveRecord(record,{force:true,forceWrite:true});
+      return result;
+    },function(error){
+      if(!isRecordCurrent(record))return {ok:false,error:error};
+      record.templateBusy=false;
+      record.templateFailure='另存旧草稿副本失败：'+(error&&error.message||'请重试');
+      rerender();return {ok:false,error:error};
+    });
+  }
+  function restorePendingDraft(record){
+    if(!record||!record.pendingDraft)return;
+    var draft=record.pendingDraft;
+    record.fields=promptCloneMap(draft.fields);
+    record.editMode=draft.editMode==='manual'?'manual':'fields';
+    record.text=typeof draft.text==='string'?draft.text:'';
+    record.saveAsName=typeof draft.nameDraft==='string'?draft.nameDraft:'';
+    record.titleDraft=typeof draft.titleDraft==='string'?draft.titleDraft:'';
+    record.draftRevision=Number.isInteger(draft.revision)?draft.revision:record.draftRevision;
+    record.draftBaseTemplateRevision=record.templateRevision;
+    record.pendingDraft=null;record.staleDraftPreview=false;record.draftSyncFailure='';
+    record.conflict=null;record.failure='';record.unknownSnapshot=null;
+    record.editGeneration+=1;record.dirty=true;record.status='dirty';record.draftWriteId=null;
+    record.notice='已将旧草稿恢复到编辑区；正式模板尚未改变，需再点“保存修改”才会覆盖。';
+    rerender();
+    startSaveRecord(record,{force:true,forceWrite:true});
+  }
+  function keepSavedBodyOverPendingDraft(record){
+    if(!record||!record.pendingDraft)return;
+    var draft=record.pendingDraft;
+    var template=record.template||{};
+    record.fields={};
+    record.editMode=templateTextIsManual(template)?'manual':'fields';
+    record.text=record.editMode==='fields'?promptSubstitute(template,record.fields,libraryRef.current.fields||{}):String(template.text||'');
+    record.saveAsName='';record.titleDraft='';
+    record.draftRevision=Number.isInteger(draft.revision)?draft.revision:record.draftRevision;
+    record.draftBaseTemplateRevision=record.templateRevision;
+    record.pendingDraft=null;record.staleDraftPreview=false;record.draftSyncFailure='';
+    record.conflict=null;record.failure='';record.unknownSnapshot=null;
+    record.editGeneration+=1;record.dirty=true;record.status='dirty';record.draftWriteId=null;
+    record.notice='已保留已保存正文；正在按正文同步草稿。';
+    rerender();
+    startSaveRecord(record,{force:true,forceWrite:true});
+  }
+  function retryDraftSync(record){
+    if(!record||!record.draftSyncFailure||record.templateBusy)return Promise.resolve();
+    record.draftSyncFailure='';record.draftBaseTemplateRevision=record.templateRevision;
+    record.conflict=null;record.unknownSnapshot=null;record.failure='';
+    record.dirty=true;record.status='dirty';record.draftWriteId=null;
+    record.notice='正在重新同步草稿…';rerender();
+    return startSaveRecord(record,{manual:true,force:true,forceWrite:true});
+  }
+  function fetchServerTemplateForConflict(record){
+    if(!record||!isRecordCurrent(record)||!record.templateConflict||record.templateConflict.server)return Promise.resolve(null);
+    return promptSakerApi('prompt.library',{sessionId:record.sessionId,action:'get',id:record.recordId}).then(function(result){
+      if(!isRecordCurrent(record)||!record.templateConflict)return null;
+      if(result.template){
+        record.templateConflict.server=result.template;
+        if(result.state==='archived')record.templateConflict.state='archived';
+        mergeKnown(result.template);rerender();
+      }
+      return result.template||null;
+    }).catch(function(){return null;});
+  }
+  function applyServerTemplateToRecord(record,serverTemplate,persistDraft){
+    var template=Object.assign({},serverTemplate,{builtin:false,readOnly:false});
+    mergeKnown(template);replaceLoadedTemplate(template);
+    var mode=templateTextIsManual(template)?'manual':'fields';
+    record.template=template;record.templateRevision=Number.isInteger(template.revision)?template.revision:record.templateRevision;
+    record.fields={};record.editMode=mode;
+    record.text=mode==='fields'?promptSubstitute(template,record.fields,libraryRef.current.fields||{}):String(template.text||'');
+    record.saveAsName='';record.dirty=false;record.status='clean';record.failure='';
+    record.templateFailure='';record.templateConflict=null;record.conflict=null;record.unknownSnapshot=null;record.draftWriteId=null;
+    record.pendingDraft=null;record.staleDraftPreview=false;record.draftSyncFailure='';
+    record.draftBaseTemplateRevision=record.templateRevision;record.draftSavedGeneration=0;
+    record.previousDraft=null;record.regenerateConfirm=null;record.regenerateError='';record.regenerateSaving=false;
+    record.formalSavedGeneration=-1;record.awaitingFormalAfterDraft=false;
+    record.templateArchived=template.archived===true;record.archived=template.archived===true;
+    record.notice='已载入另一窗口版本';
+    if(persistDraft){
+      record.dirty=true;record.editGeneration+=1;record.status='dirty';
+      rerender();startSaveRecord(record,{manual:true,force:true});
+    }else rerender();
+  }
+  function loadServerTemplateFromConflict(record){
+    if(!record||!record.templateConflict)return Promise.resolve();
+    var available=record.templateConflict.server;
+    if(available){applyServerTemplateToRecord(record,available,true);return Promise.resolve(available);}
+    record.templateBusy=true;rerender();
+    return fetchServerTemplateForConflict(record).then(function(server){
+      if(!isRecordCurrent(record))return null;
+      record.templateBusy=false;
+      if(server)applyServerTemplateToRecord(record,server,true);
+      else{record.templateFailure='读取另一窗口版本失败，请刷新后重试';rerender();}
+      return server;
+    });
+  }
+  function keepLocalTemplateAsCopy(record){
+    if(!record||!record.templateConflict)return Promise.resolve();
+    var server=record.templateConflict.server||null;
+    var resolvedServer=server?Promise.resolve(server):promptSakerApi('prompt.library',{sessionId:record.sessionId,action:'get',id:record.recordId})
+      .then(function(result){return result.template||null;}).catch(function(){return null;});
+    var copyTitle=(record.template&&record.template.title||'模板')+'（本地副本）';
+    return saveAsRecord(record,{title:copyTitle,onSourceCopied:function(){
+      resolvedServer.then(function(serverTemplate){
+        if(!isRecordCurrent(record))return;
+        record.templateConflict=null;record.templateFailure='';
+        if(serverTemplate)applyServerTemplateToRecord(record,serverTemplate,false);
+        else{record.notice='本地内容已另存副本；原模板未覆盖，请刷新列表核对';rerender();}
+      });
+    }});
+  }
+  function archiveRecord(record){
+    if(!record||record.templateBusy)return Promise.resolve();
+    var template=record.template||knownTemplates.current[record.recordId]||{};
+    if(template.builtin||template.draftOnly||template.archived||record.templateArchived)return Promise.resolve();
+    if(!record.archiveConfirm){
+      record.archiveConfirm=true;record.notice='再次点击“确认归档”；已有草稿和旧引用不会删除。';rerender();return Promise.resolve();
+    }
+    record.archiveConfirm=false;record.templateBusy=true;record.templateFailure='';record.notice='正在归档模板…';rerender();
+    return promptSakerApi('prompt.library',{sessionId:record.sessionId,action:'archive',id:record.recordId,expectedRevision:record.templateRevision}).then(function(result){
+      if(!isRecordCurrent(record))return result;
+      record.templateBusy=false;
+      var archivedTemplate=Object.assign({},record.template||template,{archived:true,revision:Number.isInteger(result.revision)?result.revision:(record.templateRevision||0)+1});
+      knownTemplates.current[record.recordId]=archivedTemplate;
+      record.template=archivedTemplate;record.templateRevision=archivedTemplate.revision||record.templateRevision;
+      record.templateArchived=true;record.archived=true;record.notice='模板已归档；旧草稿与旧引用仍可读取';
+      removeLoadedTemplate(record.recordId);
+      if(queryRef.current)listRequestedKey.current='';
+      rerender();return result;
+    },function(error){
+      if(!isRecordCurrent(record))return {ok:false,error:error};
+      record.templateBusy=false;record.archiveConfirm=false;
+      if(error&&(error.code==='prompt-template-conflict'||String(error.message||'').indexOf('其他窗口已修改该模板')>=0)){
+        record.templateConflict={message:error.message||'其他窗口已修改该模板，请刷新后重试',server:error.details&&error.details.server||null};
+        rerender();fetchServerTemplateForConflict(record);
+      }else{
+        record.templateFailure='归档失败：'+(error&&error.message||'请重试');rerender();
+      }
+      return {ok:false,error:error};
+    });
+  }
+
+  function formatRejected(rejected){
+    if(!Array.isArray(rejected)||!rejected.length)return '';
+    return '拒绝 '+rejected.length+' 条（'+rejected.map(function(row){
+      var number=Number.isInteger(row&&row.rowIndex)?row.rowIndex:(Number.isInteger(row&&row.index)?row.index+1:0);
+      return '第 '+(number||'?')+' 条 '+String(row&&row.reason||'格式无效');
+    }).join('；')+'）';
+  }
+  function finishImportRefresh(meta){
+    updateScope('mine');updateQuery('');updateQueryDraft('');updateBrowsing(false);
+    updateImportState({busy:true,notice:'已保存 '+meta.savedCount+' 条，正在刷新模板列表…',pending:false,refreshFailed:false,
+      savedIds:meta.savedIds,savedCount:meta.savedCount,rejected:meta.rejected,matchScene:meta.matchScene});
+    return requestList(null,true).then(function(refresh){
+      if(!refresh||!refresh.ok){
+        var errorText=refresh&&refresh.error&&refresh.error.message||'请稍后重试';
+        updateImportState({busy:false,pending:false,refreshFailed:true,
+          notice:'已保存 '+meta.savedCount+' 条，列表刷新失败：'+errorText+'。记录已保存，请点击“刷新模板列表”核对。',
+          savedIds:meta.savedIds,savedCount:meta.savedCount,rejected:meta.rejected,matchScene:meta.matchScene});
+        rerender();return refresh;
+      }
+      var visible=(refresh.user&&refresh.user.templates||[]);
+      var visibleSet={};visible.forEach(function(row){visibleSet[row.id]=true;});
+      var visibleCount=(meta.savedIds||[]).filter(function(id){return visibleSet[id];}).length;
+      var matched=Number.isInteger(meta.matchScene)?meta.matchScene:meta.savedCount;
+      var parts=['已保存 '+meta.savedCount+' 条'];
+      var rejectedText=formatRejected(meta.rejected);
+      if(rejectedText)parts.push(rejectedText);
+      if(matched<meta.savedCount){
+        parts.push('当前分类仅匹配 '+matched+' 条，其余 '+(meta.savedCount-matched)+' 条受当前分类影响未在当前视图显示');
+      }else if(visibleCount<meta.savedCount){
+        parts.push('当前视图首屏显示 '+visibleCount+' 条，其余 '+(meta.savedCount-visibleCount)+' 条受当前筛选或分页影响未显示');
+      }else parts.push('已在个人列表显示');
+      var firstVisibleId=null;
+      for(var i=0;i<(meta.savedIds||[]).length;i+=1){if(visibleSet[meta.savedIds[i]]){firstVisibleId=meta.savedIds[i];break;}}
+      updateImportState({busy:false,notice:parts.join('；')+'。',pending:false,refreshFailed:false,savedIds:[],savedCount:0,rejected:[],matchScene:null});
+      if(firstVisibleId){
+        var template=knownTemplates.current[firstVisibleId];
+        if(template){ensureRecord(template);updateSelected(firstVisibleId);templateFocus.current='body';}
+      }
+      rerender();return refresh;
+    });
+  }
+  function submitImportAttempt(attempt){
+    if(!attempt||importBusyRef.current)return Promise.resolve();
+    importBusyRef.current=true;pendingImportRef.current=attempt;
+    updateImportState({busy:true,notice:'正在校验并保存导入文件…',pending:true,refreshFailed:false});
+    rerender();
+    return promptSakerApi('prompt.library',{
+      sessionId:currentSession,scene:currentScene,action:'import',operationId:attempt.operationId,document:attempt.document
+    }).then(function(result){
+      var savedCount=Number(result.savedCount),savedIds=Array.isArray(result.savedIds)?result.savedIds:[];
+      if(result.verified!==true||!Number.isInteger(savedCount)||savedCount!==savedIds.length||new Set(savedIds).size!==savedCount){
+        throw Error('导入回执核对失败，未确认保存结果');
+      }
+      var rejected=Array.isArray(result.rejected)?result.rejected:[];
+      pendingImportRef.current=null;importBusyRef.current=false;
+      var meta={savedCount:savedCount,savedIds:savedIds,rejected:rejected,
+        matchScene:Number.isInteger(result.savedMatchSceneCount)?result.savedMatchSceneCount:savedCount};
+      return finishImportRefresh(meta);
+    }).catch(function(error){
+      importBusyRef.current=false;
+      updateImportState({busy:false,pending:true,refreshFailed:false,
+        notice:'导入结果待确认：'+(error&&error.message||'请重试')+'。尚未计为成功；可重试核对同一操作，不会重复新增副本。'});
+      rerender();
+      return {ok:false,error:error};
+    });
+  }
+  function importFile(file){
+    if(!file||importBusyRef.current)return Promise.resolve();
+    importBusyRef.current=true;pendingImportRef.current=null;
+    updateImportState({busy:true,notice:'正在读取导入文件…',pending:false,refreshFailed:false,savedIds:[],savedCount:0,rejected:[],matchScene:null});
+    rerender();
+    return Promise.resolve().then(function(){return file.text();}).then(function(raw){
+      var doc;
+      try{doc=JSON.parse(raw);}catch(error){
+        importBusyRef.current=false;
+        updateImportState({busy:false,notice:'导入失败：文件不是合法 JSON（未提交）。',pending:false});
+        rerender();return;
+      }
+      var attempt={operationId:promptRandomToken('import-'),document:doc};
+      importBusyRef.current=false;
+      return submitImportAttempt(attempt);
+    }).catch(function(error){
+      importBusyRef.current=false;
+      updateImportState({busy:false,pending:false,notice:'导入失败：读取文件失败（未提交）：'+(error&&error.message||'请重试')});
+      rerender();
+    });
+  }
+  function retryPendingImport(){
+    if(importBusyRef.current||!pendingImportRef.current)return Promise.resolve();
+    return submitImportAttempt(pendingImportRef.current);
+  }
+  function discardPendingImport(){
+    pendingImportRef.current=null;
+    updateImportState({busy:false,pending:false,refreshFailed:false,
+      notice:'已忽略未确认的导入提示；如记录已保存，可在刷新后的个人列表中核对。'});
+    rerender();
+  }
+  function refreshImportList(){
+    var state=importState[0];
+    if(!state||state.busy)return Promise.resolve();
+    return finishImportRefresh({savedCount:state.savedCount,savedIds:state.savedIds||[],rejected:state.rejected||[],matchScene:state.matchScene});
+  }
+  function exportTemplates(){
+    if(exportBusyRef.current)return Promise.resolve();
+    exportBusyRef.current=true;
+    updateExportState({busy:true,pending:false,notice:'正在读取并核对完整的个人模板记录…'});
+    rerender();
+    return promptSakerApi('prompt.library',{sessionId:currentSession,action:'export'}).then(function(result){
+      exportBusyRef.current=false;
+      var checked=promptCheckExportResult(result);
+      if(checked.count===0){
+        updateExportState({busy:false,pending:false,notice:'没有可导出的个人记录'});rerender();return;
+      }
+      if(!promptDownloadAvailable())throw Error('当前窗口不支持下载，未生成文件');
+      exportPendingRef.current=checked;
+      updateExportState({busy:false,pending:true,notice:''});rerender();
+    }).catch(function(error){
+      exportBusyRef.current=false;exportPendingRef.current=null;
+      updateExportState({busy:false,pending:false,notice:'导出失败：'+(error&&error.message||'请重试')});
+      rerender();
+    });
+  }
+  function confirmExport(){
+    var pending=exportPendingRef.current;
+    if(!pending)return;
+    try{
+      if(!promptDownloadAvailable())throw Error('当前窗口不支持下载，未生成文件');
+      var text=JSON.stringify(pending.document,null,2);
+      download('saker-prompt-templates.json',text,'application/json');
+      exportPendingRef.current=null;
+      updateExportState({busy:false,pending:false,
+        notice:'已发起下载（共 '+pending.count+' 条）。共 '+pending.count+' 条，包含你填写的名称和正文，分享前请检查内容；系统无法确认文件是否已落盘。'});
+      rerender();
+    }catch(error){
+      exportPendingRef.current=null;
+      updateExportState({busy:false,pending:false,notice:'导出失败：'+(error&&error.message||'未生成文件')});
+      rerender();
+    }
+  }
+  function cancelExport(){
+    exportPendingRef.current=null;
+    updateExportState({busy:false,pending:false,notice:'已取消下载，未生成文件。'});
+    rerender();
+  }
+  function viewBlockedDraft(){
+    var blocked=restoreBlockedState[0];
+    if(!blocked)return;
+    var archived=blocked.templateState==='archived';
+    var title=archived?'草稿（原模板已归档）':'草稿（原模板已删除或不可访问）';
+    var virtual=makeDraftTemplate(blocked.templateId,title,archived);
+    if(blocked.draft)draftsRef.current[blocked.templateId]=blocked.draft;
+    knownTemplates.current[virtual.id]=virtual;
+    var record=ensureRecord(virtual);
+    record.notice=archived?'原模板已归档；草稿仍可复制或另存副本。':'原模板已删除或不可访问；草稿仍可复制或另存副本。';
+    updateSelected(record.recordId);updateBrowsing(false);templateFocus.current='body';
+    restoreBlockedState[1](null);rerender();
+  }
+
   useEffect(function(){
-    if(!props.open||!dirty.current)return;
-    if(debounce.current)clearTimeout(debounce.current);
-    debounce.current=setTimeout(function(){debounce.current=0;flushDraft();},500);
-    return function(){if(debounce.current){clearTimeout(debounce.current);debounce.current=0;}};
+    var key=currentSession;
+    alive.current=true;
+    if(sessionMountedKey.current!==key){
+      var hadPrevious=sessionMountedKey.current!=='__uninitialized__';
+      sessionMountedKey.current=key;
+      if(hadPrevious){
+        knownTemplates.current={};recordStates.current={};draftsRef.current={};
+        selectedRef.current='';selectedState[1]('');
+        scopeRef.current='common';scopeState[1]('common');
+        queryRef.current='';queryState[1]('');queryDraftState[1]('');
+        libraryRef.current=initialLibrary;libraryState[1](initialLibrary);
+        initialLoadDone.current=false;listGeneration.current+=1;++loadMoreGeneration.current;
+        loadMoreInFlight.current=null;listRequestedKey.current='';listFiltersRef.current=null;
+        composingRef.current='';pendingActionRef.current=null;
+        importBusyRef.current=false;pendingImportRef.current=null;exportBusyRef.current=false;exportPendingRef.current=null;
+        importState[1]({busy:false,notice:'',pending:false,refreshFailed:false,savedIds:[],savedCount:0,rejected:[],matchScene:null});
+        exportState[1]({busy:false,pending:false,notice:''});
+        restoreBlockedState[1](null);storageNoticeRef.current='';storageNoticeState[1]('');
+        loadMoreBusyState[1](false);loadMoreErrorState[1]('');
+        updateBrowsing(false);focusDone.current=false;
+      }
+    }
+    return function(){
+      if(sessionMountedKey.current===key){
+        alive.current=false;
+        flushAllRecords();
+      }
+    };
+  },[props.sessionId]);
+
+  useEffect(function(){
+    if(wasOpenRef.current&&props.open===false){
+      var record=activeRecord();
+      if(record){
+        if(record.regenerateConfirm)cancelRegenerate(record,false);
+        clearArchiveConfirm(record);
+        if(record.dirty&&record.status==='dirty')startSaveRecord(record,{});
+      }
+    }
+    wasOpenRef.current=props.open===true;
   });
+
   useEffect(function(){
-    if(props.open)return;
-    if(debounce.current){clearTimeout(debounce.current);debounce.current=0;}
-    flushDraft();
-    browsing[1](false);
-  },[props.open]);
-  function load(){
-    return Promise.all([api('prompt.library',{sessionId:props.sessionId,scene:props.scene,action:'list'}),api('prompt.draft',{sessionId:props.sessionId,action:'list'})]).then(function(res){
-      if(!res[0].ok||!res[1].ok)throw Error(chatError(!res[0].ok?res[0]:res[1]));
-      if(!alive.current)return;
-      lib[1](res[0]);
-      var map={};res[1].drafts.forEach(function(d){map[d.templateId]=d;});drafts.current=Object.assign(map,drafts.current);
-      if(selectedRef.current)return;
-      // 无草稿时保持空白编辑，没有默认选中项；已有草稿恢复**最近编辑**的那一条。
-      // 按 revision 排是错的：那是每个模板各自的计数器，改过次数多的模板会压过刚编辑过的那条。
-      var available={};res[0].builtin.concat(res[0].user&&res[0].user.templates||[]).forEach(function(row){available[row.id]=true;});
-      var recent=res[1].drafts.filter(function(draft){return available[draft.templateId];}).sort(function(a,b){
-        var at=String(a.updatedAt||''),bt=String(b.updatedAt||'');
-        if(at&&bt&&at!==bt)return bt<at?-1:1;
-        return b.revision-a.revision;
-      })[0];
-      if(recent){var saved=drafts.current[recent.templateId];templateFocus.current='body';selectedId[1](recent.templateId);selectedRef.current=recent.templateId;values[1](saved.fields||{});editMode[1](saved.editMode||'fields');text[1](saved.text||'');saveState[1]('已恢复上次编辑');}
-    }).catch(function(error){if(alive.current)notice[1](error.message);});
-  }
-  useEffect(function(){alive.current=true;load();return function(){alive.current=false;flushOnExit.current();};},[props.sessionId]);
-  // 打开抽屉就把焦点放进搜索框：这样键盘 Esc 能直接关闭并回到入口按钮（v6 UI01/UI09/UI12）。
+    if(!props.open)return;
+    var filters=currentFilterSnapshot();
+    var key=filterKeyOf(filters);
+    if(listRequestedKey.current===key)return;
+    requestList();
+  });
+
   useEffect(function(){
-    if(!props.open){focusDone.current=false;return;}
-    if(focusDone.current)return;focusDone.current=true;
-    var target=templateSearch.current;
-    if(target&&target.getClientRects().length)target.focus();
-    else if(templateHeading.current)templateHeading.current.focus();
-  },[props.open,selectedId[0]]);
+    if(!props.open)return;
+    var record=activeRecord();
+    if(!record||!record.dirty||record.status!=='dirty')return;
+    if(composingRef.current===promptRecordKey(record.sessionId,record.recordId))return;
+    var token=++debounceToken.current,recordId=record.recordId;
+    var timer=setTimeout(function(){
+      if(debounceToken.current!==token)return;
+      if(selectedRef.current!==recordId)return;
+      var latest=recordEntry(recordId);
+      if(latest&&latest.dirty&&latest.status==='dirty')startSaveRecord(latest,{});
+    },500);
+    debounceTimer.current=timer;
+    return function(){
+      if(debounceTimer.current===timer){
+        try{clearTimeout(timer);}catch(_error){/* host may not expose clearTimeout */}
+        debounceTimer.current=null;
+      }
+    };
+  });
+
   useEffect(function(){
     var node=overlayRef.current;
     if(!props.open||!node||typeof node.showModal!=='function')return;
-    // The dsh composer seats Saker under a `will-change:transform` layer. A
-    // fixed child of that layer is positioned against the 42px toolbar, not
-    // the viewport. A modal dialog escapes the containing block without
-    // depending on ReactDOM/createPortal, which the plugin host does not expose.
     if(!node.open)node.showModal();
-    return function(){if(node.open)try{node.close();}catch(_error){/* already closed by the host */}};
+    return function(){if(node.open)try{node.close();}catch(_error){/* already closed by host */}};
   },[props.open]);
+
   useEffect(function(){
-    var target=templateFocus.current==='list'?templateSearch.current:templateFocus.current==='body'?templateHeading.current:null;
+    if(!props.open){focusDone.current=false;return;}
+    if(focusDone.current)return;
+    focusDone.current=true;
+    var target=templateSearch.current;
+    if(target&&typeof target.getClientRects==='function'&&target.getClientRects().length)target.focus();
+    else if(templateHeading.current&&typeof templateHeading.current.focus==='function')templateHeading.current.focus();
+  },[props.open,selectedState[0]]);
+
+  useEffect(function(){
+    var requested=templateFocus.current;
+    var target=requested==='list'?templateSearch.current
+      :requested==='body'?templateHeading.current
+        :requested==='body-input'?bodyInputRef.current
+          :requested==='regenerate-keep'?regenerateKeepRef.current
+            :requested==='selected'?(overlayRef.current&&overlayRef.current.querySelector('.dsh-prompt-items button.is-active')):null;
     templateFocus.current='';
-    if(target&&target.getClientRects().length)target.focus();
-  },[browsing[0],selectedId[0]]);
-  // 兜底：入口按钮那一步已经捕获过落点；这里只处理「挂载时就是打开状态」的情况
-  // （测试夹具与宿主恢复面板时），避免 insert() 拿不到预捕获的 span。
+    if(requested==='selected'&&(!target||typeof target.getClientRects!=='function'||!target.getClientRects().length))target=templateSearch.current;
+    if(target&&typeof target.getClientRects==='function'&&target.getClientRects().length&&typeof target.focus==='function')target.focus();
+  },[browsingState[0],selectedState[0],renderState[0]]);
+
   useEffect(function(){
     if(!props.open)return;
     if(props.insertion&&props.insertion.current)return;
     if(props.inputActions&&typeof props.inputActions.captureInsertion==='function'&&props.insertion)props.insertion.current=props.inputActions.captureInsertion();
   },[props.open]);
-  function generated(tpl, vals){return promptSubstitute(tpl, vals, fields);}
-  function switchTo(id) {
-    if(browsing[0]||id!==selectedId[0])templateFocus.current='body';
-    browsing[1](false);
-    if(id===selectedId[0])return;
-    flushDraft();
-    var tpl=all.find(function(row){return row.id===id;});selectedId[1](id);selectedRef.current=id;notice[1]('');archiveConfirm[1](false);
-    var saved=drafts.current[id];
-    values[1](saved?.fields||{});editMode[1](saved?.editMode||'fields');
-    text[1](saved?saved.text:tpl?generated(tpl,{}):'');saveState[1](saved?'已恢复该模板的稿':'');
+
+  var library=libraryState[0];
+  var selectedId=selectedState[0];
+  var scope=scopeState[0],query=queryState[0],queryDraft=queryDraftState[0],favorites=favoritesState[0]||[];
+  var fields=library.fields||{};
+  var restoreBlocked=restoreBlockedState[0];
+  var selected=selectedId?(knownTemplates.current[selectedId]||null):null;
+  var selectedRecord=selected?(recordEntry(selectedId)||ensureRecord(selected)):null;
+  var shownBuiltins=promptVisibleRows(Array.isArray(library.builtin)?library.builtin:[],scope,query,favorites);
+  var serverUserRows=library.user&&Array.isArray(library.user.templates)?library.user.templates:[];
+  var shownUser=promptVisibleRows(serverUserRows,scope,query,favorites);
+  var shownAll=(scope==='mine'?[]:shownBuiltins).concat(shownUser),seenShown={};
+  shownAll=shownAll.filter(function(row){if(!row||!row.id||seenShown[row.id])return false;seenShown[row.id]=true;return true;});
+  shownAll.sort(function(left,right){
+    var leftFav=favorites.indexOf(left.id)>=0?0:1,rightFav=favorites.indexOf(right.id)>=0?0:1;
+    return leftFav-rightFav;
+  });
+  var userInfo=library.user||{};
+  var remaining=Number.isFinite(Number(userInfo.remaining))?Number(userInfo.remaining):Number(userInfo.more)||0;
+  var nextCursor=userInfo.nextCursor||null;
+  var missing=selectedRecord&&selectedRecord.editMode==='fields'?promptMissing(selected,selectedRecord.fields,fields):[];
+  var canInsert=!!selectedRecord&&!!String(selectedRecord.text||'').trim()&&missing.length===0;
+  var emptyMessage='';
+  if(!library.loaded&&!library.error)emptyMessage='正在加载模板…';
+  else if(!library.error&&!shownAll.length){
+    if(query.trim())emptyMessage='没有匹配“'+query+'”的模板';
+    else if(scope==='common')emptyMessage='当前“常用”下没有模板，可在“全部”中收藏或选择模板';
+    else if((scope==='mine'||scope==='all')&&Number(userInfo.libraryTotal||0)===0)emptyMessage='个人模板库为空，可新建或导入模板';
+    else emptyMessage='当前分类或筛选下没有可见模板';
   }
-  function setField(key,value){var next=Object.assign({},values[0]);next[key]=value;values[1](next);if(editMode[0]==='fields'&&selected)text[1](generated(selected,next));markDirty();}
-  function beginManual(){editMode[1]('manual');notice[1]('正文可以直接修改；改完可复制、插入或保存。');markDirty();}
-  function useGenerated(){editMode[1]('fields');if(selected)text[1](generated(selected,values[0]));markDirty();}
-  function newTemplate(){
-    if(browsing[0]||selectedId[0]!=='__new_prompt__')templateFocus.current='body';
-    browsing[1](false);
-    if(selectedId[0]==='__new_prompt__')return;
-    flushDraft();selectedId[1]('__new_prompt__');selectedRef.current='__new_prompt__';
-    var saved=drafts.current.__new_prompt__;
-    values[1]({});editMode[1]('manual');text[1](saved&&saved.text||'');
-    saveAsName[1]('');query[1]('');queryDraft[1]('');scope[1]('mine');saveState[1](saved?'已恢复未保存为模板的草稿':'未保存为模板');notice[1]('写下任务要求，填一个名称即可保存。');
-  }
-  function toggleFavorite(){if(!selected)return;var list=favorites[0].indexOf(selected.id)>=0?favorites[0].filter(function(x){return x!==selected.id;}):favorites[0].concat([selected.id]);favorites[1](list);savePromptFavorites(list);}
-  // 导入/导出（v6 第 3.3 节第 11 条）：导入逐条报告结果，重 ID 由服务端导入为新副本；
-  // 导出只含用户模板、标签与字段声明，不含账号凭据。
-  function importFile(file){
-    if(!file)return Promise.resolve();
-    return file.text().then(function(raw){
-      var doc;
-      try{doc=JSON.parse(raw);}catch(error){throw Error('导入文件不是合法 JSON：'+error.message);}
-      return api('prompt.library',{sessionId:props.sessionId,action:'import',document:doc});
-    }).then(function(result){
-      if(!result.ok)throw Error(chatError(result));
-      var accepted=(result.accepted||[]).length, rejected=result.rejected||[];
-      importNotice[1]('导入完成：接受 '+accepted+' 条'+(rejected.length?('，拒绝 '+rejected.length+' 条（'+rejected.map(function(row){return '第'+(row.index+1)+'条 '+row.reason;}).join('；')+'）'):''));
-      return load();
-    }).catch(function(error){importNotice[1]('导入失败：'+error.message);});
-  }
-  function exportTemplates(){
-    return api('prompt.library',{sessionId:props.sessionId,action:'export'}).then(function(result){
-      if(!result.ok)throw Error(chatError(result));
-      var count=(result.document&&result.document.templates||[]).length;
-      if(typeof download==='function')download('saker-prompt-templates.json',JSON.stringify(result.document,null,2),'application/json');
-      notice[1]('已导出我的模板 '+count+' 条（不含账号凭据）');
-    }).catch(function(error){notice[1]('导出失败：'+error.message);});
-  }
-  // 我的模板分页：每页 30 条只是加载数量，没有总数上限（v6 第 3.3 节第 10 条）。
-  function loadMoreUser(){
-    if(!lib[0]||!lib[0].user)return Promise.resolve();
-    var loaded=lib[0].user.templates.length;
-    return api('prompt.library',{sessionId:props.sessionId,action:'list',offset:loaded,limit:30}).then(function(result){
-      if(!result.ok)throw Error(chatError(result));
-      var user=result.user||{templates:[],total:loaded,more:0};
-      lib[1](Object.assign({},lib[0],{user:Object.assign({},user,{templates:lib[0].user.templates.concat(user.templates||[])})}));
-    }).catch(function(error){notice[1]('加载更多模板失败：'+error.message);});
-  }
-  function copy(){return Promise.resolve().then(function(){return navigator.clipboard.writeText(text[0]);}).then(function(){notice[1]('已复制全文');}).catch(function(){notice[1]('复制失败，请在正文中全选后复制。');});}
-  function insert(){try{
-    if(!props.inputActions||typeof props.inputActions.insertText!=='function')throw Error('输入框暂不可用，请复制后粘贴');
-    // v6 第 3.3 节第 8 条：落点在**打开抽屉前**就捕获好（宿主 caretSpan 在编辑器失焦后返回文档末尾，
-    // 抽屉一开原来的光标/选区就没了）。没有预捕获时退回现取，保证仍可用。
-    var span=(props.insertion&&props.insertion.current)||props.inputActions.captureInsertion();
-    if(!props.inputActions.insertText(text[0],span)){
-      // 抽屉打开期间输入框被别处改过：宿主按版本拒绝。重取一次落点（此时=文档末尾）换行追加，
-      // 并按方案原话说明，而不是把用户已经打好的内容丢回去让他重来。
-      var fresh=typeof props.inputActions.captureInsertion==='function'?props.inputActions.captureInsertion():null;
-      if(fresh&&(!span||fresh.draftRev!==span.draftRev)&&props.inputActions.insertText('\n'+text[0],fresh)){
-        flushDraft();
-        props.onClose();
-        notice[1]('输入框已有新内容，已追加到末尾');
-        if(props.onInserted)props.onInserted('输入框已有新内容，模板已追加到末尾');
-        return;
-      }
-      throw Error('输入框正在变化，请稍后重试；编辑内容仍保留');
-    }
-    flushDraft();
-    props.onClose();
-    notice[1]('已插入聊天输入框，请检查后自行发送');
-    if(props.onInserted)props.onInserted('已插入聊天输入框，请检查后自行发送');
-  }catch(error){notice[1](error.message);}}
-  /** 打开抽屉时捕获到的落点若为非空区间，说明输入框里选着一段文字（v6 第 3.3 节第 8 条）。 */
-  function replacesSelection(){var s=props.insertion&&props.insertion.current;
-    return !!(s&&typeof s.start==='number'&&typeof s.end==='number'&&s.end>s.start);}
-  function templateToSave(id,title){
-    var body=editMode[0]==='fields'?selected.text:text[0];
-    var present=Array.from(new Set((String(body).match(/\{\{([a-zA-Z0-9_]+)\}\}/g)||[]).map(function(s){return s.slice(2,-2);})));
-    var req=(selected.required||[]).filter(function(k){return present.indexOf(k)>=0;});
-    var opt=(selected.optional||[]).filter(function(k){return present.indexOf(k)>=0;});
-    return {id:id,title:title,group:'自定义',text:body,required:req,optional:opt,scene:selected.scene||['all'],keywords:selected.keywords||[]};
-  }
-  function acceptSavedTemplate(row){
-    var existed=lib[0].user.templates.some(function(t){return t.id===row.id;});
-    lib[1](Object.assign({},lib[0],{user:Object.assign({},lib[0].user,{total:lib[0].user.total+(existed?0:1),templates:[row].concat(lib[0].user.templates.filter(function(t){return t.id!==row.id;}))})}));
-    selectedId[1](row.id);selectedRef.current=row.id;
-    query[1]('');queryDraft[1]('');scope[1]('mine');saveAsName[1]('');saveState[1]('模板已保存');markDirty();
-  }
-  function saveAs(){if(!selected||!saveAsName[0].trim()||!text[0].trim())return;busy[1](true);var nextId='mine-'+Date.now().toString(36);
-    return api('prompt.library',{sessionId:props.sessionId,action:'save-as',newId:nextId,template:templateToSave(nextId,saveAsName[0].trim())}).then(function(result){
-      if(!result.ok)throw Error(chatError(result));acceptSavedTemplate(result.template);notice[1]('已保存到“我的”');
-    }).catch(function(error){notice[1](error.message);}).finally(function(){busy[1](false);});}
-  function saveUser(){if(!selected||selected.builtin||selected.draftOnly||!text[0].trim())return;busy[1](true);
-    var record=templateToSave(selected.id,saveAsName[0].trim()||selected.title);record.expectedRevision=selected.revision;
-    return api('prompt.library',{sessionId:props.sessionId,action:'upsert',template:record}).then(function(result){
-      if(!result.ok)throw Error(chatError(result));acceptSavedTemplate(result.template);notice[1]('修改已保存');
-    }).catch(function(error){notice[1](error.message);}).finally(function(){busy[1](false);});}
-  function archiveTemplate(){
-    if(!selected||selected.builtin||selected.draftOnly)return;
-    if(!archiveConfirm[0]){archiveConfirm[1](true);notice[1]('再次点击“确认归档”；已有草稿和旧引用不会删除。');return;}
-    busy[1](true);
-    return api('prompt.library',{sessionId:props.sessionId,action:'archive',id:selected.id,expectedRevision:selected.revision}).then(function(result){
-      if(!result.ok)throw Error(chatError(result));
-      archiveConfirm[1](false);saveAsName[1]('');selectedId[1]('');selectedRef.current='';text[1]('');values[1]({});
-      notice[1]('模板已归档；旧草稿与旧引用仍可读取');
-      return load();
-    }).catch(function(error){notice[1](error.message);}).finally(function(){busy[1](false);});
-  }
-  function resolveConflict(mode){
-    var id=selectedId[0], server=conflict.server;
-    dirty.current=false;
-    conflicts[1](function(previous){var next=Object.assign({},previous);delete next[id];return next;});
-    if(mode==='server'){
-      drafts.current[id]=server;
-      values[1](server.fields||{});editMode[1](server.editMode||'fields');text[1](server.text||'');
-      saveState[1]('已载入另一窗口版本');
-    }else{
-      drafts.current[id]=Object.assign({},drafts.current[id],{revision:server.revision});
-      persist(id,{editMode:editMode[0],fields:values[0],text:text[0]});
-    }
-  }
-  var shown=promptVisibleRows(all,scope[0],query[0],favorites[0]);
-  var missing=selected&&editMode[0]==='fields'?promptMissing(selected,values[0],fields):[];
-  var canInsert=!!selected&&text[0].trim()&&missing.length===0;
-  // 还有没加载出来的用户模板时给「加载更多」；每页 30 条只是加载数量，没有总数上限。
-  var userMore=(lib[0]&&lib[0].user&&Number.isInteger(lib[0].user.more))?lib[0].user.more:0;
   if(!props.open)return null;
- return React.createElement('dialog',{ref:overlayRef,className:'dsh-prompt-overlay','aria-label':'提示词模板',onCancel:function(event){event.preventDefault();props.onClose();},onMouseDown:function(event){if(event.target===event.currentTarget)props.onClose();}},React.createElement('div',{className:'dsh-prompt-drawer',role:'dialog','aria-modal':'true','aria-label':'提示词模板',onKeyDown:function(event){if(event.isComposing||event.keyCode===229)return;if(event.key==='Escape'){event.preventDefault?.();event.stopPropagation();props.onClose();}else if(event.key==='Tab'&&event.currentTarget.querySelectorAll){var items=Array.from(event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),[tabindex="0"]')).filter(function(el){return el.getClientRects().length;});var first=items[0],last=items[items.length-1];if(items.length&&((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last))){event.preventDefault();(event.shiftKey?last:first).focus();}}}},
-     React.createElement('div',{className:'dsh-prompt-head'},React.createElement('strong',null,'提示词模板'),React.createElement('button',{type:'button',onClick:props.onClose,'aria-label':'关闭提示词模板'},'关闭')),
-     React.createElement('div',{className:'dsh-prompt-body'+(selected&&!browsing[0]?' is-editing':'')},
-      React.createElement('div',{className:'dsh-prompt-list'},
-         React.createElement('input',{ref:templateSearch,type:'search','aria-label':'模板搜索',placeholder:'搜索模板',value:queryDraft[0],
-          onCompositionStart:function(){composing.current=true;},
-          onCompositionEnd:function(e){composing.current=false;queryDraft[1](e.target.value);query[1](e.target.value);},
-          onChange:function(e){queryDraft[1](e.target.value);if(!composing.current)query[1](e.target.value);}}),
-        React.createElement('div',{className:'dsh-prompt-scopes',role:'tablist'},[['common','常用'],['mine','我的'],['all','全部']].map(function(row){return React.createElement('button',{key:row[0],type:'button',role:'tab','aria-selected':scope[0]===row[0],className:scope[0]===row[0]?'is-active':'',onClick:function(){scope[1](row[0]);}},row[1]);})),
-        React.createElement('div',{className:'dsh-prompt-io'},
-          React.createElement('button',{type:'button',onClick:newTemplate},'新建'),
-          React.createElement('button',{type:'button',onClick:function(){if(importRef.current)importRef.current.click();}},'导入'),
-          React.createElement('input',{ref:importRef,type:'file',accept:'application/json,.json',style:{display:'none'},'aria-label':'导入模板文件',onChange:function(e){var file=e.target.files&&e.target.files[0];e.target.value='';importFile(file);}}),
-          React.createElement('button',{type:'button',onClick:exportTemplates},'导出')),
-        React.createElement('ul',{className:'dsh-prompt-items'},shown.map(function(row){return React.createElement('li',{key:row.id},React.createElement('button',{type:'button',className:row.id===selectedId[0]?'is-active':'',onClick:function(){switchTo(row.id);}},
-          React.createElement('span',{className:'dsh-prompt-item-title'},row.title),React.createElement('span',{className:'dsh-prompt-item-hint'},(row.group||'')+(row.builtin?'':row.draftOnly?' · 草稿':' · 我的'+(row.updatedAt?(' · '+String(row.updatedAt).slice(0,16).replace('T',' ')):'')))));})),
-        userMore>0&&(scope[0]!=='common'||query[0].trim())?React.createElement('button',{type:'button',className:'dsh-prompt-more',onClick:loadMoreUser},'加载更多（还有 '+userMore+' 条）'):null,
-        showEmptySmall(shown.length,query[0])),
-      React.createElement('div',{className:'dsh-prompt-main'},
-         selected?React.createElement('div',{className:'dsh-prompt-titlebar'},
-           React.createElement('button',{type:'button',className:'dsh-prompt-back',onClick:function(){templateFocus.current='list';browsing[1](true);}},'返回模板列表'),
-           React.createElement('strong',{ref:templateHeading,tabIndex:-1},selected.title),React.createElement('button',{type:'button',className:favorites[0].indexOf(selected.id)>=0?'is-active':'',onClick:toggleFavorite},favorites[0].indexOf(selected.id)>=0?'已收藏':'收藏'),
-          !selected.draftOnly?React.createElement('div',{className:'dsh-prompt-modes',role:'tablist'},React.createElement('button',{type:'button',role:'tab','aria-selected':editMode[0]==='fields',className:editMode[0]==='fields'?'is-active':'',title:editMode[0]==='manual'?'按示例和已填信息重新生成，替换当前正文':'填写空白后生成正文',onClick:useGenerated},editMode[0]==='manual'?'按示例重新生成':'填写空白'),React.createElement('button',{type:'button',role:'tab','aria-selected':editMode[0]==='manual',className:editMode[0]==='manual'?'is-active':'',onClick:beginManual},'直接编辑')):null):null,
-        selected&&editMode[0]==='fields'?React.createElement('div',{className:'dsh-prompt-fields'},
-          (selected.required||[]).map(function(key){return fieldControl(key,values[0][key],setField,fields,missing);}),
-          (selected.optional||[]).length?React.createElement('details',{open:optional[0],onToggle:function(e){optional[1](e.target.open);}},React.createElement('summary',null,'更多信息（'+(selected.optional||[]).length+'）'),
-             (selected.optional||[]).map(function(key){return fieldControl(key,values[0][key],setField,fields,missing);})):null):!selected?React.createElement('div',{className:'dsh-prompt-blank'},
-               React.createElement('strong',null,'选一个模板查看全文')):null,
-         selected?React.createElement('label',{className:'dsh-prompt-full'},'正文',React.createElement('textarea',{'aria-label':'指令正文',value:text[0],placeholder:'写下问题和已有资料。',maxLength:16000,onChange:function(e){text[1](e.target.value);editMode[1]('manual');markDirty();}})):null,
-         conflict?React.createElement('div',{className:'dsh-prompt-conflict',role:'alert'},React.createElement('p',null,'其他窗口已修改这份草稿。'),React.createElement('button',{type:'button',onClick:function(){resolveConflict('server');}},'载入另一窗口版本'),React.createElement('button',{type:'button',onClick:function(){resolveConflict('local');}},'保留此处编辑')):null,
-        importNotice[0]?React.createElement('p',{role:'status'},importNotice[0]):null,
-        notice[0]?React.createElement('p',{role:'status'},notice[0]):null),
-    ),
-     React.createElement('div',{className:'dsh-prompt-foot'+(selected&&!browsing[0]?' is-editing':'')},
-      React.createElement('span',{role:'status'},saveState[0]||(selected?'':'未选择模板')),
-      React.createElement('label',{className:'dsh-prompt-saveas'},'名称',React.createElement('input',{'aria-label':'另存为名称',value:saveAsName[0],placeholder:selected&&!selected.builtin&&!selected.draftOnly?selected.title:'起个名称，存到“我的”',maxLength:60,onChange:function(e){saveAsName[1](e.target.value);}}),React.createElement('button',{type:'button',disabled:busy[0]||!selected||!saveAsName[0].trim()||!text[0].trim(),onClick:saveAs},'存为我的模板')),
-      selected&&!selected.builtin&&!selected.draftOnly?React.createElement('button',{type:'button',disabled:busy[0]||!text[0].trim(),onClick:saveUser},'保存修改'):null,
-      selected&&!selected.builtin&&!selected.draftOnly?React.createElement('button',{type:'button',disabled:busy[0],onClick:archiveTemplate},archiveConfirm[0]?'确认归档':'归档'):null,
-      React.createElement('button',{type:'button',disabled:!selected||!text[0].trim(),onClick:copy},'复制'),
-      React.createElement('button',{type:'button',className:'is-primary',disabled:!canInsert,title:missing.length?'先填写：'+missing.join('、'):'',onClick:insert},replacesSelection()?'替换选中文字':'插入输入框'))));
+
+  function renderRecordAlerts(record){
+    if(!record)return [];
+    var parts=[];
+    if(record.regenerateConfirm){
+      var regenerate=record.regenerateConfirm;
+      var regenerateLabel=regenerate.targetLabel||'生成稿';
+      parts.push(React.createElement('div',{key:'regenerate-confirm',className:'dsh-prompt-conflict',role:'alert'},
+        React.createElement('p',null,'使用'+regenerateLabel+'会替换当前手改稿。原稿会先保留为上一稿，请选择保留手改稿或使用'+regenerateLabel+'。'),
+        React.createElement('div',{className:'dsh-prompt-diff'},
+          React.createElement('div',null,React.createElement('span',null,'当前手改稿'),React.createElement('pre',null,regenerate.sourceText)),
+          React.createElement('div',null,React.createElement('span',null,regenerateLabel+'（预览）'),React.createElement('pre',null,regenerate.candidateText))),
+        record.regenerateError?React.createElement('p',{role:'status'},record.regenerateError):null,
+        React.createElement('button',{ref:regenerateKeepRef,type:'button',onClick:function(){cancelRegenerate(record);}},'保留手改稿'),
+        React.createElement('button',{type:'button',disabled:record.regenerateSaving||record.templateBusy,onClick:function(){return confirmGeneratedForRecord(record);}},'使用'+regenerateLabel)));
+    }else if(record.regenerateError){
+      parts.push(React.createElement('p',{key:'regenerate-error',className:'dsh-prompt-conflict',role:'alert'},record.regenerateError));
+    }
+    if(record.previousDraft&&!record.regenerateConfirm){
+      parts.push(React.createElement('div',{key:'previous-draft',className:'dsh-prompt-conflict',role:'status'},
+        React.createElement('p',null,'上一稿已保留，可在不修改正式记录的情况下恢复。'),
+        React.createElement('button',{type:'button',disabled:record.templateBusy||record.regenerateSaving,onClick:function(){return restorePreviousDraft(record);}},'恢复上一稿')));
+    }
+    if(record.conflict){
+      var syncConflict=record.conflict.kind==='draft-sync';
+      parts.push(React.createElement('div',{key:'draft-conflict',className:'dsh-prompt-conflict',role:'alert'},
+        React.createElement('p',null,syncConflict?'正文已保存，草稿尚未同步。另一窗口或既有草稿仍保留，请选择要保留的版本。':'其他窗口已修改这份草稿。'),
+        React.createElement('button',{type:'button',onClick:function(){resolveDraftConflict(record,'server');}},'载入另一窗口版本'),
+        React.createElement('button',{type:'button',onClick:function(){resolveDraftConflict(record,'local');}},'保留此处编辑')));
+    }
+    if(record.pendingDraft){
+      var pendingActions=[
+        React.createElement('button',{key:'view',type:'button',onClick:function(){togglePendingDraftPreview(record);}},record.staleDraftPreview?'收起草稿':'查看草稿'),
+        React.createElement('button',{key:'copy',type:'button',disabled:record.templateBusy,onClick:function(){return savePendingDraftAsCopy(record);}},'另存副本'),
+        React.createElement('button',{key:'restore',type:'button',disabled:record.templateBusy,onClick:function(){restorePendingDraft(record);}},'恢复此草稿'),
+        React.createElement('button',{key:'saved',type:'button',disabled:record.templateBusy,onClick:function(){keepSavedBodyOverPendingDraft(record);}},'保留已保存正文')
+      ];
+      if(record.staleDraftPreview){
+        pendingActions.push(React.createElement('pre',{key:'preview',className:'dsh-prompt-draft-preview'},String(record.pendingDraft.text||'')));
+      }
+      parts.push(React.createElement('div',{key:'pending-draft',className:'dsh-prompt-conflict',role:'alert'},
+        React.createElement('p',null,'发现基于旧版本的草稿；当前显示已保存正文，旧草稿原件仍保留，未自动套用。'),pendingActions));
+    }
+    if(record.draftSyncFailure){
+      parts.push(React.createElement('div',{key:'draft-sync-failure',className:'dsh-prompt-conflict',role:'alert'},
+        React.createElement('p',null,record.draftSyncFailure),
+        React.createElement('button',{type:'button',disabled:record.templateBusy||!!record.pendingDraft,onClick:function(){return retryDraftSync(record);}},'重试同步草稿'),
+        React.createElement('button',{type:'button',onClick:function(){copyRecord(record);}},'复制正文')));
+    }
+    if(record.templateConflict){
+      parts.push(React.createElement('div',{key:'template-conflict',className:'dsh-prompt-conflict',role:'alert'},
+        React.createElement('p',null,'其他窗口已修改该模板。本地编辑仍保留，请选择要保留的版本。'),
+        React.createElement('button',{type:'button',disabled:record.templateBusy,onClick:function(){return loadServerTemplateFromConflict(record);}},'载入另一窗口版本'),
+        React.createElement('button',{type:'button',disabled:record.templateBusy,onClick:function(){return keepLocalTemplateAsCopy(record);}},'保留本地并另存副本')));
+    }
+    if(record.templateFailure){
+      parts.push(React.createElement('div',{key:'template-failure',className:'dsh-prompt-conflict',role:'alert'},
+        React.createElement('p',null,record.templateFailure),
+        React.createElement('button',{type:'button',onClick:function(){copyRecord(record);}},'复制正文')));
+    }
+    if(record.failure||record.status==='unknown'||record.status==='failed'||record.storageUnavailable){
+      var message=record.failure||(record.storageUnavailable?'草稿存储不可用：内容仅本次窗口保留。':'保存失败，请重试。');
+      var actions=[];
+      if(record.status==='unknown'){
+        actions.push(React.createElement('button',{key:'retry-unknown',type:'button',onClick:function(){return retryUnknownRecord(record);}},'重试核对'));
+      }else if(record.status==='failed'){
+        actions.push(React.createElement('button',{key:'retry-failed',type:'button',onClick:function(){return retryFailedRecord(record);}},'重试保存'));
+      }
+      actions.push(React.createElement('button',{key:'copy-alert',type:'button',onClick:function(){copyRecord(record);}},'复制正文'));
+      if(record.storageUnavailable)actions.push(React.createElement('button',{key:'back-edit',type:'button',onClick:function(){templateFocus.current='body-input';rerender();}},'返回编辑'));
+      if(record.conflict||record.templateConflict||record.status==='failed'||record.status==='unknown'){
+        actions.push(React.createElement('button',{key:'force-close',type:'button',onClick:forceCloseFromAlert},'先关闭（内容仍保留在本次窗口）'));
+      }
+      parts.push(React.createElement('div',{key:'draft-failure',className:'dsh-prompt-conflict',role:'alert'},
+        React.createElement('p',null,message),actions));
+    }
+    if(record.notice){
+      parts.push(React.createElement('p',{key:'record-notice',role:'status',className:'dsh-prompt-record-notice'},record.notice));
+    }
+    return parts;
+  }
+  function promptListTime(value){
+    if(!value)return '时间未知';
+    var n=typeof value==='number'?value:Date.parse(value);
+    if(!Number.isFinite(n))return '时间未知';
+    try{
+      var date=new Date(n);
+      if(!Number.isFinite(date.getTime()))return '时间未知';
+      function pad(part){return String(part).padStart(2,'0');}
+      return date.getFullYear()+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+' '+pad(date.getHours())+':'+pad(date.getMinutes());
+    }catch(_error){return '时间未知';}
+  }
+
+  var listChildren=[
+    React.createElement('input',{key:'search',ref:templateSearch,type:'search','aria-label':'模板搜索',placeholder:'搜索模板',value:queryDraft,
+      onCompositionStart:function(){searchComposingRef.current=true;},
+      onCompositionEnd:function(event){searchComposingRef.current=false;updateQueryDraft(event.target.value);updateQuery(event.target.value);},
+      onChange:function(event){updateQueryDraft(event.target.value);if(!searchComposingRef.current)updateQuery(event.target.value);}}),
+    React.createElement('div',{key:'scopes',className:'dsh-prompt-scopes',role:'tablist'},
+      [['common','常用'],['mine','我的'],['all','全部']].map(function(row){
+        return React.createElement('button',{key:row[0],type:'button',role:'tab','aria-selected':scope===row[0],
+          className:scope===row[0]?'is-active':'',onClick:function(){updateScope(row[0]);rerender();}},row[1]);
+      })),
+    React.createElement('div',{key:'io',className:'dsh-prompt-io'},
+      React.createElement('button',{type:'button',onClick:newTemplate},'新建'),
+      React.createElement('button',{type:'button',disabled:importState[0].busy,onClick:function(){if(!importBusyRef.current&&importRef.current)importRef.current.click();}},'导入'),
+      React.createElement('input',{ref:importRef,type:'file',disabled:importState[0].busy,accept:'application/json,.json',style:{display:'none'},'aria-label':'导入模板文件',
+        onChange:function(event){var file=event.target.files&&event.target.files[0];event.target.value='';return importFile(file);}}),
+      React.createElement('button',{type:'button',disabled:exportState[0].busy,onClick:exportTemplates},'导出')),
+    storageNoticeState[0]?React.createElement('p',{key:'storage-notice',className:'dsh-prompt-empty',role:'status'},storageNoticeState[0]):null,
+    restoreBlocked?React.createElement('div',{key:'blocked-draft',className:'dsh-prompt-conflict',role:'alert'},
+      React.createElement('p',null,restoreBlocked.templateState==='archived'
+        ?'最近草稿对应的模板已归档，未自动打开其他模板。'
+        :'最近草稿对应的模板已删除或当前会话不可访问，未自动打开其他模板。'),
+      React.createElement('button',{type:'button',onClick:viewBlockedDraft},'查看草稿正文')):null,
+    importState[0].notice?React.createElement('div',{key:'import-notice',className:'dsh-prompt-conflict',role:'status'},
+      React.createElement('p',null,importState[0].notice),
+      importState[0].pending?React.createElement('button',{type:'button',disabled:importState[0].busy,onClick:retryPendingImport},'重试核对导入'):null,
+      importState[0].pending?React.createElement('button',{type:'button',disabled:importState[0].busy,onClick:discardPendingImport},'忽略待确认提示'):null,
+      importState[0].refreshFailed?React.createElement('button',{type:'button',disabled:importState[0].busy,onClick:refreshImportList},'刷新模板列表'):null):null,
+    exportState[0].notice?React.createElement('div',{key:'export-notice',className:'dsh-prompt-conflict',role:'status'},
+      React.createElement('p',null,exportState[0].notice)):null,
+    exportState[0].pending?React.createElement('div',{key:'export-confirm',className:'dsh-prompt-conflict',role:'alert'},
+      React.createElement('p',null,'共 '+(exportPendingRef.current?exportPendingRef.current.count:0)+' 条，包含你填写的名称和正文，分享前请检查内容。确认后只发起下载，系统无法确认文件是否已落盘。'),
+      React.createElement('button',{type:'button',onClick:function(){confirmExport();}},'确认下载'),
+      React.createElement('button',{type:'button',onClick:function(){cancelExport();}},'取消')):null,
+    library.error?React.createElement('div',{key:'list-error',className:'dsh-prompt-conflict',role:'alert'},
+      React.createElement('p',null,'模板列表加载失败：'+library.error),
+      React.createElement('button',{type:'button',onClick:function(){listRequestedKey.current='';return requestList(null,true);}}, '重试加载列表')):null,
+    !library.error&&!shownAll.length&&emptyMessage?React.createElement('p',{key:'empty',className:'dsh-prompt-empty'},emptyMessage):null,
+    React.createElement('ul',{key:'items',className:'dsh-prompt-items'},shownAll.map(function(row){
+      return React.createElement('li',{key:row.id},React.createElement('button',{type:'button','data-prompt-row-id':row.id,className:row.id===selectedId?'is-active':'',
+        onMouseDown:function(event){if(row.id===selectedRef.current&&!browsingRef.current)event.preventDefault();},
+        onClick:function(){switchTo(row.id);}},
+        React.createElement('span',{className:'dsh-prompt-item-title'},row.title),
+        React.createElement('span',{className:'dsh-prompt-item-hint'},(row.group||'')+(row.builtin?'':row.draftOnly?' · 草稿':row.archived?' · 已归档':' · 我的'+(row.updatedAt?' · '+promptListTime(row.updatedAt):''))))); 
+    })),
+    nextCursor?React.createElement('button',{key:'more',type:'button',className:'dsh-prompt-more',disabled:loadMoreBusyState[0],onClick:loadMoreUser},
+      loadMoreBusyState[0]?'加载中…':'加载更多（还有 '+remaining+' 条）'):null,
+    loadMoreErrorState[0]?React.createElement('div',{key:'more-error',className:'dsh-prompt-conflict',role:'alert'},
+      React.createElement('p',null,loadMoreErrorState[0]),
+      React.createElement('button',{type:'button',disabled:loadMoreBusyState[0],onClick:loadMoreUser},'重试加载更多')):null
+  ];
+
+  var mainChildren=[];
+  if(!selectedRecord){
+    mainChildren.push(React.createElement('div',{key:'blank',className:'dsh-prompt-blank'},
+      React.createElement('strong',null,'选一个模板查看全文'),
+      React.createElement('span',null,'从左侧选择一条记录查看正文，或新建一个独立草稿。')));
+  }else{
+    var record=selectedRecord;
+    var titlebar=React.createElement('div',{key:'titlebar',className:'dsh-prompt-titlebar'},
+      React.createElement('button',{type:'button',className:'dsh-prompt-back',onClick:function(){
+        if(record.regenerateConfirm)cancelRegenerate(record,false);
+        clearArchiveConfirm(record);
+        templateFocus.current='selected';updateBrowsing(true);rerender();
+      }},'返回模板列表'),
+      React.createElement('strong',{ref:templateHeading,tabIndex:-1},selected.title),
+      React.createElement('button',{type:'button',className:favorites.indexOf(selected.id)>=0?'is-active':'',onClick:function(){toggleFavorite(selected.id);}},
+        favorites.indexOf(selected.id)>=0?'已收藏':'收藏'));
+    mainChildren.push(titlebar);
+    if(!selected.draftOnly){
+      var modes=templateHasVariables(selected)
+        ? React.createElement('div',{key:'modes',className:'dsh-prompt-modes',role:'tablist'},
+          React.createElement('button',{type:'button',role:'tab','aria-selected':record.editMode==='fields',className:record.editMode==='fields'?'is-active':'',
+            title:record.editMode==='manual'?'按示例和已填信息重新生成；当前手改稿会先保留为上一稿':'填写空白后生成正文',
+            onClick:function(){if(record.editMode!=='fields')useGeneratedForRecord(record);}},record.editMode==='manual'?'按示例重新生成':'填写空白'),
+          React.createElement('button',{type:'button',role:'tab','aria-selected':record.editMode==='manual',className:record.editMode==='manual'?'is-active':'',
+            onClick:function(){beginManualForRecord(record);}},'直接编辑'))
+        : React.createElement('div',{key:'modes',className:'dsh-prompt-modes dsh-prompt-modes-single'},
+          React.createElement('button',{type:'button',title:'恢复模板原文；当前手改稿会先保留为上一稿',
+            onClick:function(){useGeneratedForRecord(record);}},'恢复原文'));
+      mainChildren.push(modes);
+    }
+    if(record.editMode==='fields'){
+      var fieldRows=[];
+      ['required','optional'].forEach(function(groupName){
+        var keys=selected[groupName]||[];
+        if(groupName==='optional'&&keys.length){
+          fieldRows.push(React.createElement('details',{key:'optional',open:optionalState[0],onToggle:function(event){optionalState[1](event.target.open);}},
+            React.createElement('summary',null,'更多信息（'+keys.length+'）'),
+            keys.map(function(key){return renderFieldControl(record,key);})));
+        }else keys.forEach(function(key){fieldRows.push(renderFieldControl(record,key));});
+      });
+      mainChildren.push(React.createElement('div',{key:'fields',className:'dsh-prompt-fields'},fieldRows));
+    }
+    mainChildren.push(React.createElement('label',{key:'full',className:'dsh-prompt-full'},'正文',
+      React.createElement('textarea',{ref:bodyInputRef,'aria-label':'指令正文',value:record.text,placeholder:'写下问题和已有资料。',maxLength:16000,
+        onCompositionStart:function(){beginComposition(record);},
+        onCompositionEnd:function(event){finishComposition(record,function(){applyTextValue(record,event.target.value);});},
+        onChange:function(event){
+          if(composingRef.current===promptRecordKey(record.sessionId,record.recordId))setTextForRecord(record,event.target.value,true);
+          else setTextForRecord(record,event.target.value,false);
+        }})));
+    mainChildren=mainChildren.concat(renderRecordAlerts(record));
+  }
+
+  function renderFieldControl(record,key){
+    var value=record.fields&&record.fields[key]||'';
+    var recordKey=promptRecordKey(record.sessionId,record.recordId);
+    return fieldControl(key,value,function(next){setFieldForRecord(record,key,next,false);},fields,missing,{
+      onChange:function(event){
+        if(composingRef.current===recordKey)setFieldForRecord(record,key,event.target.value,true);
+        else setFieldForRecord(record,key,event.target.value,false);
+      },
+      onCompositionStart:function(){beginComposition(record);},
+      onCompositionEnd:function(event){finishComposition(record,function(){applyFieldValue(record,key,event.target.value);});}
+    });
+  }
+
+  var footerChildren=[];
+  footerChildren.push(React.createElement('div',{key:'status-group',className:'dsh-prompt-foot-status'},
+    React.createElement('span',{role:'status'},selectedRecord?statusLabelFor(selectedRecord):'未选择模板')));
+  footerChildren.push(React.createElement('div',{key:'name-group',className:'dsh-prompt-foot-name'},
+    React.createElement('label',{className:'dsh-prompt-saveas'},'新副本名称',
+    React.createElement('input',{'aria-label':'新副本名称',value:selectedRecord?selectedRecord.saveAsName:'',
+      placeholder:selected&&!selected.builtin&&!selected.draftOnly?'为副本另起名称':'起个名称，存到“我的”',maxLength:60,
+      onChange:function(event){
+        if(!selectedRecord)return;
+        if(selectedRecord.regenerateConfirm)cancelRegenerate(selectedRecord,false);
+        clearArchiveConfirm(selectedRecord);
+        selectedRecord.regenerateError='';selectedRecord.regenerateSaving=false;
+        var hadDirty=selectedRecord.dirty;
+        selectedRecord.saveAsName=event.target.value;
+        selectedRecord.editGeneration+=1;
+        selectedRecord.dirty=true;
+        selectedRecord.draftWriteId=null;
+        if(selectedRecord.status!=='unknown'&&selectedRecord.status!=='conflict')selectedRecord.status=selectedRecord.storageUnavailable?'failed':'dirty';
+        if(!hadDirty)selectedRecord.restoredDraft=false;
+        rerender();
+      }}),
+    React.createElement('button',{type:'button',disabled:!selectedRecord||selectedRecord.templateBusy||!String(selectedRecord.saveAsName||'').trim()||!String(selectedRecord.text||'').trim(),
+      onClick:function(){return saveAsRecord(selectedRecord,{});}},'存为我的模板'))));
+  var footerActions=[];
+  if(selectedRecord&&!selected.builtin&&!selected.draftOnly&&!selected.archived&&!selectedRecord.templateArchived){
+    footerActions.push(React.createElement('button',{key:'save',type:'button',
+      disabled:selectedRecord.templateBusy||!!selectedRecord.templateConflict||!String(selectedRecord.text||'').trim(),
+      onClick:function(){return saveUserRecord(selectedRecord);}},'保存修改'));
+    footerActions.push(React.createElement('button',{key:'archive',type:'button',disabled:selectedRecord.templateBusy,
+      onClick:function(){return archiveRecord(selectedRecord);}},selectedRecord.archiveConfirm?'确认归档':'归档'));
+  }
+  footerActions.push(React.createElement('button',{key:'copy',type:'button',disabled:!selectedRecord||!String(selectedRecord.text||'').trim(),
+    onClick:function(){return copyRecord(selectedRecord);}},'复制'));
+  footerActions.push(React.createElement('button',{key:'insert',type:'button',className:'is-primary',disabled:!canInsert||!!(selectedRecord&&(selectedRecord.regenerateConfirm||selectedRecord.regenerateSaving)),
+    title:missing.length?'先填写：'+missing.join('、'):'',onClick:function(){return insertRecord(selectedRecord);}},
+    replacesSelection()?'替换选中文字':'插入输入框'));
+  footerChildren.push(React.createElement('div',{key:'actions-group',className:'dsh-prompt-foot-actions'},footerActions));
+
+  return React.createElement('dialog',{ref:overlayRef,className:'dsh-prompt-overlay','aria-label':'提示词模板',
+    onCancel:function(event){event.preventDefault();var active=activeRecord();if(active&&active.regenerateConfirm)cancelRegenerate(active);else requestClose();},
+    onMouseDown:function(event){if(event.target===event.currentTarget)requestClose();}},
+    React.createElement('div',{className:'dsh-prompt-drawer',role:'dialog','aria-modal':'true','aria-label':'提示词模板',
+      onKeyDown:function(event){
+        var active=activeRecord();
+        if(event.key==='Escape'&&active&&active.regenerateConfirm){
+          event.preventDefault&&event.preventDefault();event.stopPropagation&&event.stopPropagation();cancelRegenerate(active);return;
+        }
+        if(event.isComposing||event.keyCode===229||composingRef.current){
+          if(event.key==='Escape'){event.preventDefault&&event.preventDefault();event.stopPropagation&&event.stopPropagation();requestClose();}
+          return;
+        }
+        if(event.key==='Escape'){event.preventDefault&&event.preventDefault();event.stopPropagation&&event.stopPropagation();requestClose();}
+        else if(event.key==='Tab'&&event.currentTarget&&event.currentTarget.querySelectorAll){
+          var items=Array.from(event.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),[tabindex="0"]')).filter(function(el){return typeof el.getClientRects==='function'&&el.getClientRects().length;});
+          var first=items[0],last=items[items.length-1];
+          if(items.length&&((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last))){
+            event.preventDefault();(event.shiftKey?last:first).focus();
+          }
+        }
+      }},
+      React.createElement('div',{className:'dsh-prompt-head'},React.createElement('strong',null,'提示词模板'),
+        React.createElement('button',{type:'button',onClick:requestClose,'aria-label':'关闭提示词模板'},'关闭')),
+      React.createElement('div',{className:'dsh-prompt-body'+(selectedRecord&&!browsingState[0]?' is-editing':'')},
+        React.createElement('div',{className:'dsh-prompt-list'},listChildren),
+        React.createElement('div',{className:'dsh-prompt-main'},mainChildren)),
+      React.createElement('div',{className:'dsh-prompt-foot'+(selectedRecord&&!browsingState[0]?' is-editing':'')},footerChildren)));
 }
-function showEmptySmall(count,query){return count?null:React.createElement('p',{className:'dsh-prompt-empty'},query?('没有匹配“'+query+'”的模板'):'这里还没有模板');}
-function fieldControl(key,value,setField,fields,missing){var f=fields[key]||{label:key};var needs=missing.indexOf(f.label)>=0;var common={'aria-label':f.label,value:value||'',placeholder:f.placeholder||'',onChange:function(e){setField(key,e.target.value);}};
+function fieldControl(key,value,setField,fields,missing,handlers){var f=fields[key]||{label:key};var needs=missing.indexOf(f.label)>=0;var common={'aria-label':f.label,value:value||'',placeholder:f.placeholder||'',
+  onChange:function(e){if(handlers&&handlers.onChange)handlers.onChange(e);else setField(key,e.target.value);}};
+  if(handlers&&handlers.onCompositionStart)common.onCompositionStart=handlers.onCompositionStart;
+  if(handlers&&handlers.onCompositionEnd)common.onCompositionEnd=handlers.onCompositionEnd;
   // 用独立子节点，不要用 `+` 拼：f.help 为空时 `'标签' + null` 会渲染出字面量 “null”。
   return React.createElement('label',{key:key,className:'dsh-prompt-field'+(needs?' is-missing':'')},
     React.createElement('span',{className:'dsh-prompt-label'},f.label,needs?React.createElement('em',null,'必填'):null),
@@ -3002,7 +4789,7 @@ function analysisSelectionLabel(selection,methods,selectedMethod){
 function analysisReferenceLabel(selection,methods){
   var value=selection||{mode:'recommend'};
   if(value.mode==='recommend')return '智能判断';
-  if(value.mode==='raw'||value.mode==='chat-only')return '原生一次';
+  if(value.mode==='raw'||value.mode==='chat-only')return '通用对话（旧记录）';
   var label=analysisSelectionLabel(value,methods,value.method);
   var version=value.method&&value.method.version||value.methodRef&&value.methodRef.version;
   return version?label+' · v'+version:label;
@@ -3017,17 +4804,17 @@ function analysisMethodApplicability(method){
   var line=body.split(/\r?\n/).map(function(value){return value.trim();}).find(function(value){
     return value&&!/^#{1,4}\s/.test(value)&&!/^[-*|]\s?/.test(value)&&!/^\d+\.\s/.test(value)&&!/^```/.test(value);
   });
-  return line?line.slice(0,180):'打开方法库查看适用条件';
+  return line?line.slice(0,180):'按当前会话材料判断适用范围';
 }
 function analysisMethodGuide(method){
   var value=method&&method.guide||{};
   return {
     situation:String(value.situation||analysisMethodApplicability(method)||'按现有材料判断'),
-    decisionQuestion:String(value.decisionQuestion||analysisMethodApplicability(method)||'打开正文查看这条方法解决的问题'),
-    minimumInput:String(value.minimumInput||'打开正文查看需要的材料'),
-    deliverable:String(value.deliverable||(method&&method.completion)||'打开正文查看交付要求'),
-    outputSample:String(value.outputSample||'打开正文查看输出样例'),
-    completionCriterion:String(value.completionCriterion||(method&&method.completion)||'打开正文查看完成判据'),
+    decisionQuestion:String(value.decisionQuestion||(method&&method.decisionQuestion)||(method&&method.userSummary)||''),
+    minimumInput:String(value.minimumInput||(method&&method.minimumInput)||''),
+    deliverable:String(value.deliverable||(method&&method.deliverable)||(method&&method.outputSummary)||''),
+    outputSample:String(value.outputSample||''),
+    completionCriterion:String(value.completionCriterion||(method&&method.completionCriterion)||(method&&method.completion)||''),
     avoidWhen:String(value.avoidWhen||''),
     useWhen:String(value.useWhen||analysisMethodApplicability(method)),
   };
@@ -3344,11 +5131,11 @@ function chatNeedsPolling(live) {
 }
 
 function ChatSetup(props) {
-  var state=useState(null), busy=useState(false), notice=useState(''), error=useState(''), panel=useState(props.embeddedSettings?'settings':null), workModeMenu=useState(false);
+  var state=useState(null), busy=useState(false), notice=useState(''), error=useState(''), panel=useState(props.embeddedSettings?'settings':null);
   // 「继续其他检查」只关掉本会话这一条提示，不改变任何任务状态（v6 第 5.2 节）。
   var attentionDismissed=useState(false);
   var readError=useState('');
-  var request=useRef(0), mounted=useRef(true), saving=useRef(false), openButton=useRef(null), statusButton=useRef(null), workflowButton=useRef(null), overlayRoot=useRef(null), retryTimer=useRef(0), workModeSeq=useRef(0), pendingWorkMode=useRef(null), pendingReference=useRef(null), workModeBusy=useRef(false), methodRevisionRef=useRef(0);
+  var request=useRef(0), mounted=useRef(true), saving=useRef(false), openButton=useRef(null), statusButton=useRef(null), overlayRoot=useRef(null), retryTimer=useRef(0);
   // v6 第 3.3 节第 8 条：提示词抽屉的插入落点必须在**打开抽屉之前**捕获，否则宿主 caretSpan 已经
   // 因为编辑器失焦而退化成文档末尾，原来的光标/选区就丢了。
   var promptInsertion=useRef(null);
@@ -3364,7 +5151,6 @@ function ChatSetup(props) {
   }
   var open=[panel[0]==='prompt', function(next){ setPanelOnly('prompt',next); }];
   var methodChoice=useState(undefined), methodCatalog=useState([]), activeMethodSelection=useState(null), selectionLocked=useState(false), methodLoadError=useState('');
-  var methodRevision=useState(0);
   var taskDetailsOpen=[panel[0]==='details', function(next){ setPanelOnly('details',next); }];
   var componentInfo=useState(null), componentError=useState(''), componentReq=useRef(0);
   var roleInfo=useState(null), roleError=useState(''), roleReq=useRef(0);
@@ -3418,11 +5204,10 @@ function ChatSetup(props) {
       return api('workbench.query',{kind:'analysisMethods.list',context:Object.assign({sessionId:props.sessionId},scope),filter:{},page:{limit:100}});
     }).then(function(result){
       if(!current)return;
-      if(!result||result.ok===false){methodChoice[1]({mode:'recommend'});methodCatalog[1]([]);activeMethodSelection[1](null);selectionLocked[1](false);methodLoadError[1]('未读取');methodRevisionRef.current=0;methodRevision[1](0);return;}
+      if(!result||result.ok===false){methodChoice[1]({mode:'recommend'});methodCatalog[1]([]);activeMethodSelection[1](null);selectionLocked[1](false);methodLoadError[1]('未读取');return;}
       methodChoice[1](result.nextChoice||{mode:'recommend'});methodCatalog[1](result.data||[]);
       activeMethodSelection[1](result.activeSelection||null);selectionLocked[1](result.selectionLocked===true);methodLoadError[1]('');
-      methodRevisionRef.current=Number(result.selectionRevision)||0;methodRevision[1](methodRevisionRef.current);
-    }).catch(function(){if(current){methodChoice[1](undefined);methodCatalog[1]([]);activeMethodSelection[1](null);selectionLocked[1](false);methodLoadError[1]('未读取');methodRevisionRef.current=0;methodRevision[1](0);}});
+    }).catch(function(){if(current){methodChoice[1](undefined);methodCatalog[1]([]);activeMethodSelection[1](null);selectionLocked[1](false);methodLoadError[1]('未读取');}});
     return function(){current=false;};
   },[props.sessionId]);
   // Only while work is actually running. Finished sessions refresh on a new
@@ -3542,14 +5327,13 @@ function ChatSetup(props) {
   }
   function close(){open[1](false);sakerFrame(function(){openButton.current?.focus();});}
   function closePanels(){
-    var anchor=panel[0]==='prompt'?openButton.current:panel[0]==='workflow'?workflowButton.current:
-      panel[0]==='details'?statusButton.current:null;
+    var anchor=panel[0]==='prompt'?openButton.current:panel[0]==='details'?statusButton.current:null;
     panel[1](props.embeddedSettings?'settings':null);
     sakerFrame(function(){anchor?.focus();});
   }
   useEffect(function(){
     if(props.embeddedSettings)return;
-    if(!['prompt','workflow','details'].includes(panel[0]))return;
+    if(!['prompt','details'].includes(panel[0]))return;
     if(typeof document==='undefined'||typeof document.addEventListener!=='function')return;
     function onDown(event){ var root=overlayRoot.current; if(root&&root.contains&&root.contains(event.target))return; closePanels(); }
     function onKey(event){ if(event.isComposing||event.keyCode===229)return; if(event.key==='Escape'){ event.preventDefault?.(); event.stopPropagation(); closePanels(); } }
@@ -3689,85 +5473,6 @@ function ChatSetup(props) {
       closePanels();
     });
   }
-  function chooseWorkMode(value, fromQueue){
-    if(!methodChoice[0]||!methodCatalog[0])return;
-    if(workModeBusy.current){pendingWorkMode.current=value;return;}
-    if(!fromQueue&&busy[0])return;
-    var webMethod=methodCatalog[0].find(function(method){return method.id==='wish-review'&&method.ref&&method.ref.ownerKey==='builtin';});
-    if(value==='web'&&!webMethod){error[1]('Web 安全测试方法不可用。');return;}
-    var selectionSeq=++workModeSeq.current;
-    workModeBusy.current=true;
-    busy[1](true);error[1]('');
-    var targetMode=value==='web'?'reference':'raw';
-    var methodRef=value==='web'?webMethod.ref:undefined;
-    return scopeContextFor(props.sessionId).then(function(scope){
-      var payload={mode:targetMode,expectedRevision:methodRevisionRef.current};
-      if(methodRef)payload.methodRef=methodRef;
-      return wbCommand(null,'analysisMethod.select',Object.assign({sessionId:props.sessionId},scope),payload);
-    }).then(function(result){
-      var superseded=pendingWorkMode.current!==null;
-      if(selectionSeq!==workModeSeq.current)return;
-      var next=result&&result.result?result.result:result;
-      var nextRevision=Number(next&&next.selectionRevision)||methodRevision[0]+1;
-      methodRevisionRef.current=nextRevision;
-      methodRevision[1](nextRevision);
-      if(superseded)return;
-      methodChoice[1](next&&next.selection||{mode:targetMode,methodRef:methodRef});
-      notice[1]('下一条消息将'+(value==='web'?'使用 Web 安全测试方法':'只使用 dsh 原生能力')+'；会话类型未改变。');
-    }).catch(function(failure){
-      if(pendingWorkMode.current!==null)return;
-      if(selectionSeq!==workModeSeq.current)return;
-      error[1](failure.message||String(failure));
-    }).finally(function(){
-      workModeBusy.current=false;
-      if(selectionSeq===workModeSeq.current)busy[1](false);
-      var queued=pendingWorkMode.current;
-      if(queued!==null){pendingWorkMode.current=null;setTimeout(function(){chooseWorkMode(queued,true);},0);}
-    });
-  }
-  function chooseReference(mode, method){
-    if(!methodChoice[0]||!methodCatalog[0])return;
-    if(workModeBusy.current){pendingReference.current={mode:mode,method:method||null};return;}
-    var selectionSeq=++workModeSeq.current;
-    workModeBusy.current=true;
-    busy[1](true);error[1]('');
-    var methodRef=method?(method.ref||{ownerKey:method.ownerKey||method.source,id:method.id,version:method.version,digest:method.digest}):undefined;
-    var payload={mode:mode,expectedRevision:methodRevisionRef.current};
-    if(methodRef)payload.methodRef=methodRef;
-    return scopeContextFor(props.sessionId).then(function(scope){
-      return wbCommand(null,'analysisMethod.select',Object.assign({sessionId:props.sessionId},scope),payload);
-    }).then(function(result){
-      if(selectionSeq!==workModeSeq.current)return;
-      var next=result&&result.result?result.result:result;
-      var nextRevision=Number(next&&next.selectionRevision)||methodRevision[0]+1;
-      methodRevisionRef.current=nextRevision;methodRevision[1](nextRevision);
-      var selection=next&&next.selection||{mode:mode,methodRef:methodRef,method:method||undefined};
-      methodChoice[1](selection);
-      notice[1]('下次参考：'+analysisReferenceLabel(selection,methodCatalog[0]));
-    }).catch(function(failure){
-      if(selectionSeq===workModeSeq.current)error[1](failure.message||String(failure));
-    }).finally(function(){
-      workModeBusy.current=false;
-      if(selectionSeq===workModeSeq.current)busy[1](false);
-      var queued=pendingReference.current;
-      pendingReference.current=null;
-      if(queued)setTimeout(function(){chooseReference(queued.mode,queued.method);},0);
-    });
-  }
-  useEffect(function(){
-    if(!workModeMenu[0]||props.embeddedSettings||typeof document==='undefined'||typeof document.addEventListener!=='function')return;
-    function close(event){
-      if(workflowButton.current&&workflowButton.current.contains&&workflowButton.current.contains(event.target))return;
-      workModeMenu[1](false);
-    }
-    function key(event){
-      if(event.isComposing||event.keyCode===229)return;
-      if(event.key==='Escape'){event.preventDefault?.();event.stopPropagation();workModeMenu[1](false);sakerFrame(function(){workflowButton.current?.querySelector('button')?.focus();});}
-    }
-    document.addEventListener('mousedown',close);
-    document.addEventListener('keydown',key);
-    return function(){document.removeEventListener('mousedown',close);document.removeEventListener('keydown',key);};
-  },[workModeMenu[0],props.embeddedSettings]);
   function chooseSettingsSection(name){settingsSection[1](name);try{window.localStorage.setItem('saker.settings.section.'+props.sessionId,name);}catch(_error){}}
   var settingsSearchIndex=[
     ['范围','scope'],['范围与授权','scope'],['允许访问网站','scope'],['只看不改','scope'],['只读模式','scope'],['排除路径','scope'],['请求速率','scope'],['请求并发','scope'],['账号','scope'],['测试方向','scope'],
@@ -3780,11 +5485,9 @@ function ChatSetup(props) {
     if(!items.length)return;var first=items[0],last=items[items.length-1];
     if((event.shiftKey&&document.activeElement===first)||(!event.shiftKey&&document.activeElement===last)){event.preventDefault();(event.shiftKey?last:first).focus();}
   }
-  var compactMethodText=methodLoadError[0]?'本次参考：未读取'
-    :methodChoice[0]===undefined?'本次参考：读取中…'
-      :(selectionLocked[0]&&activeMethodSelection[0]
-        ?'本轮参考：'+analysisReferenceLabel(activeMethodSelection[0],methodCatalog[0])
-        :'下次参考：'+analysisReferenceLabel(methodChoice[0],methodCatalog[0]));
+  var compactMethodText=methodLoadError[0]?'会话模式：未读取'
+    :methodChoice[0]===undefined?'会话模式：读取中…'
+      :'会话模式：'+analysisReferenceLabel(selectionLocked[0]&&activeMethodSelection[0]||methodChoice[0],methodCatalog[0]);
   var compactStatusText=policy?taskStatusLabel(current,policy):current&&current.agentRunning?'运行中':'';
   // 已取消/暂停接续/超过截止时间的轮次不会再发模型请求；直接继续输入只会得到
   // TASK_MODEL_BUDGET。停止状态本身不占常驻栏，下一步放在任务详情里说明。
@@ -3830,6 +5533,7 @@ function ChatSetup(props) {
       .finally(function(){busy[1](false);});
   }
   if(props.embeddedSettings)return null;
+  if(props.blank)return null;
   if(false)return React.createElement('section',{className:'dsh-chat-setup saker-native-session'},
     React.createElement('div',{className:'dsh-task-settings saker-native-session-settings','aria-label':'测试设置'},
       React.createElement('div',{className:'dsh-chat-panel-head saker-panel-head'},
@@ -3903,37 +5607,6 @@ function ChatSetup(props) {
         notice[0]?React.createElement('small',{role:'status'},notice[0]):Object.keys(draftChanges()).length?React.createElement('small',{role:'status'},'尚未保存'):null):null));
   return React.createElement('section',{ref:overlayRoot,'aria-label':'聊天任务设置',className:'dsh-chat-setup'},
     React.createElement('div',{className:'dsh-chat-compact-bar',role:'toolbar','aria-label':'Saker 快捷操作'},
-      React.createElement('div',{ref:workflowButton,className:'dsh-chat-method-select'+(workModeMenu[0]?' is-open':''),title:'选择本次参考的方法；会话类型仍由 dsh 预设决定'},
-        React.createElement(ChatIcon,{name:'flow'}),
-        React.createElement('span',{className:'dsh-chat-method-label'},'本次参考'),
-        React.createElement('button',{type:'button',className:'dsh-chat-method-trigger',
-          disabled:busy[0]||!methodChoice[0],'aria-label':'本次参考方法','aria-haspopup':'listbox','aria-expanded':workModeMenu[0],
-          onClick:function(){if(busy[0]||!methodChoice[0])return;workModeMenu[1](!workModeMenu[0]);}},
-          React.createElement('strong',null,methodLoadError[0]?'未读取':analysisReferenceLabel(selectionLocked[0]&&activeMethodSelection[0]||methodChoice[0],methodCatalog[0])),
-          React.createElement(ChatIcon,{name:'chevronDown'})),
-        workModeMenu[0]?React.createElement('div',{className:'dsh-chat-method-menu',role:'listbox','aria-label':'本次参考方法选项'},
-          React.createElement('div',{className:'saker-panel-hint'},
-            '会话类型由 dsh 预设决定；这里只改变下一条消息的参考方法。',
-            selectionLocked[0]&&activeMethodSelection[0]?React.createElement('small',null,'本轮锁定：'+analysisReferenceLabel(activeMethodSelection[0],methodCatalog[0])+'；修改在下一条生效。'):null),
-          methodLoadError[0]?React.createElement('p',{role:'alert'},'方法列表未读取，不能把当前选择当作成功。'):null,
-          [{mode:'recommend',label:'智能判断',hint:'默认；按当前问题自动选择参考方法'},{mode:'raw',label:'原生一次',hint:'本轮只使用 dsh 原生能力，不注入方法或任务'}].map(function(item){
-            var current=methodChoice[0]&&(item.mode==='raw'?(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only'):methodChoice[0].mode==='recommend');
-            return React.createElement('button',{key:item.mode,type:'button',role:'option','aria-selected':current?'true':'false',
-              className:'dsh-chat-method-option'+(current?' is-selected':''),onClick:function(){workModeMenu[1](false);chooseReference(item.mode);}},
-              React.createElement('span',null,React.createElement('strong',null,item.label),React.createElement('small',null,item.hint)),
-              current?React.createElement(ChatIcon,{name:'check'}):null);
-          }),
-          (methodCatalog[0]||[]).map(function(method){
-            var methodRef=method.ref||{ownerKey:method.ownerKey||method.source,id:method.id,version:method.version,digest:method.digest};
-            var current=methodChoice[0]&&methodChoice[0].mode==='reference'&&methodChoice[0].methodRef
-              &&methodChoice[0].methodRef.id===methodRef.id&&Number(methodChoice[0].methodRef.version)===Number(methodRef.version);
-            return React.createElement('button',{key:methodRef.ownerKey+':'+methodRef.id+':'+methodRef.version,type:'button',role:'option','aria-selected':current?'true':'false',
-              className:'dsh-chat-method-option'+(current?' is-selected':''),onClick:function(){workModeMenu[1](false);chooseReference('reference',method);}},
-              React.createElement('span',null,
-                React.createElement('strong',null,analysisMethodDisplayTitle(method)+' · v'+(method.version||methodRef.version||'')),
-                React.createElement('small',null,(methodRef.ownerKey==='personal'||method.source==='personal'?'个人方法 · ':'内置方法 · ')+(method.applicability||method.userSummary||'按当前材料判断'))),
-              current?React.createElement(ChatIcon,{name:'check'}):null);
-          })):null),
       showCompactStatus?React.createElement('button',{ref:statusButton,type:'button',className:'dsh-chat-status-chip'+(taskDetailsOpen[0]?' is-active':''),title:compactBlocked?'本轮已停止。打开详情可新建测试。':(current&&current.currentAction?current.currentAction:'打开任务详情'),onClick:openTaskDetails},
         React.createElement('span',{className:'dsh-chat-status-dot'}),React.createElement('span',{className:'dsh-chat-status-text'},compactStatusText||'任务详情'),compactRequestCount?React.createElement('small',{title:'已保存的结构化 HTTP 回执'},'回执 '+compactRequestCount):null):null,
       compactActive?React.createElement('button',{type:'button',className:'dsh-chat-stop-button',disabled:busy[0],onClick:function(){return run('task.cancel');}},'停止'):null,
@@ -3978,6 +5651,33 @@ function ChatSetupEntry(props) {
   var preset=props.useProjection('agentPreset')||live?.agentPreset||live?.projectionValues?.agentPreset;
   return preset==='pentest'?React.createElement(ChatSetup,{key:sessionId+'-'+String(!!blank),sessionId:sessionId,session:live,blank:blank,inputActions:props.inputActions,preset:preset}):null;
 }
+function ChatHeroPromptEntry(props) {
+  var live=props.session;
+  var sessionId=String(props.sessionId||live?.id||'');
+  var preset=props.useProjection('agentPreset')||live?.agentPreset||live?.projectionValues?.agentPreset;
+  var openState=useState(false), open=openState[0], setOpen=openState[1];
+  var openButton=useRef(null), promptInsertion=useRef(null);
+  if(live?.blank===false||props.blank===false||!sessionId||preset!=='pentest')return null;
+  function close(){
+    setOpen(false);
+    sakerFrame(function(){if(openButton.current)openButton.current.focus();});
+  }
+  function toggle(){
+    var next=!open;
+    if(next){
+      promptInsertion.current=props.inputActions&&typeof props.inputActions.captureInsertion==='function'
+        ? props.inputActions.captureInsertion() : null;
+    }
+    setOpen(next);
+  }
+  return React.createElement(React.Fragment,null,
+    React.createElement('button',{ref:openButton,type:'button',
+      className:open?'dsh-hero-prompt-button is-active':'dsh-hero-prompt-button',
+      'aria-expanded':open,title:'查看、编辑或插入提示词模板',onClick:toggle},
+      React.createElement(ChatIcon,{name:'prompt'}),React.createElement('span',{className:'dsh-hero-prompt-label'},'提示词模板')),
+    React.createElement(ChatPromptEditor,{key:sessionId+'-regular',sessionId:sessionId,mode:'regular',scene:'free',
+      open:open,onClose:close,onInserted:function(){},inputActions:props.inputActions,insertion:promptInsertion}));
+}
 function installCurationStyles() {
   var style=document.createElement('style');style.id='saker-curation-style';
   style.textContent=[
@@ -4011,12 +5711,15 @@ function installChatSetupStyles() {
   // v6 第 5.7 节令牌层：小控件 6px、抽屉 12px。上面旧组件样式里小控件散成 8px，
   // 这里按方案与设计稿统一覆盖；选择器特异性更高，不靠声明顺序碰运气。
   style.textContent += '.dsh-chat-setup .dsh-chat-chip,.dsh-chat-setup button,.dsh-chat-setup select,.dsh-chat-setup input,.dsh-chat-setup textarea{border-radius:6px}'
-    + '.dsh-chat-setup .dsh-prompt-drawer,.dsh-chat-setup .dsh-chat-more{border-radius:12px}';
+    + '.dsh-chat-setup .dsh-prompt-drawer,.dsh-chat-setup .dsh-chat-more{border-radius:12px}'
+    + '.dsh-prompt-overlay .dsh-prompt-drawer{border-radius:12px}';
   // v6 第 5.7 节动效：覆盖层 120ms 淡入/展开；减少动态效果时关闭。
   // 上面 `.dsh-chat-setup *` 把动画一刀切关掉了，这里只给覆盖层开口子，其余仍无动画。
   style.textContent += '.dsh-chat-setup .dsh-chat-more,.dsh-chat-setup .dsh-chat-prompt,.dsh-chat-setup .dsh-prompt-drawer{animation:dsh-overlay-in 120ms ease-out!important}'
+    + '.dsh-prompt-overlay .dsh-prompt-drawer{animation:dsh-overlay-in 120ms ease-out!important}'
     + '@keyframes dsh-overlay-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}'
-    + '@media(prefers-reduced-motion:reduce){.dsh-chat-setup .dsh-chat-more,.dsh-chat-setup .dsh-chat-prompt,.dsh-chat-setup .dsh-prompt-drawer{animation:none!important}}';
+    + '@media(prefers-reduced-motion:reduce){.dsh-chat-setup .dsh-chat-more,.dsh-chat-setup .dsh-chat-prompt,.dsh-chat-setup .dsh-prompt-drawer{animation:none!important}}'
+    + '@media(prefers-reduced-motion:reduce){.dsh-prompt-overlay .dsh-prompt-drawer{animation:none!important}}';
   style.textContent += '.dsh-chat-setup{position:relative}.dsh-chat-more,.dsh-chat-prompt{z-index:650;box-sizing:border-box;margin:0;max-height:var(--dsh-chat-overlay-max-height,min(70vh,520px));overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;background:var(--dsw-alias-bg-base,#fff);box-shadow:0 10px 32px rgba(0,0,0,.18)}.dsh-chat-more{position:fixed;right:var(--dsh-chat-overlay-right,16px);bottom:var(--dsh-chat-overlay-bottom,100px);width:min(520px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px))}.dsh-chat-prompt{position:absolute;bottom:calc(100% + 6px);left:0;right:0}'
     + '.saker-module-picker{display:flex;flex-direction:column;overflow:hidden}'
     + '.saker-module-picker>.dsh-chat-panel-head,.saker-module-picker>.saker-module-search-row,.saker-module-picker>.saker-panel-hint{flex:0 0 auto}'
@@ -4079,9 +5782,15 @@ function installChatSetupStyles() {
     + '.dsh-chat-component-summary,.dsh-chat-role-summary{display:flex;flex:0 0 auto;flex-direction:column;gap:8px;min-height:0}.dsh-chat-component-details{flex:0 0 auto;min-height:0}.dsh-chat-component-details summary{cursor:pointer;line-height:1.5}.dsh-chat-component-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;margin-top:8px;padding-left:8px}.dsh-chat-component-list p{margin:0;line-height:1.5;overflow-wrap:anywhere}'
     + '@media(max-width:800px){.dsh-chat-compact-bar{flex-wrap:wrap;max-height:72px;white-space:normal;row-gap:4px}.dsh-chat-setup .dsh-chat-method-chip{max-width:min(240px,52vw)}.dsh-chat-setup .dsh-chat-status-chip{max-width:180px}}'
     + '@media(max-width:520px){.dsh-chat-compact-bar{max-height:72px}.dsh-chat-compact-bar>.dsh-chat-compact-optional{display:none}.dsh-chat-setup .dsh-chat-method-chip{max-width:calc(100% - 180px)}.dsh-chat-setup .dsh-chat-status-chip{max-width:150px}}';
+  style.textContent += '.dsh-hero-prompt-button{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:32px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer;white-space:nowrap;flex:none}'
+    + '.dsh-hero-prompt-button:hover{background:var(--dsw-alias-bg-hover,rgba(128,128,128,.10))}'
+    + '.dsh-hero-prompt-button.is-active{color:var(--dsw-alias-state-business-primary,#4b74d9);background:var(--dsw-alias-state-business-primary-alpha,rgba(75,116,217,.08))}'
+    + '.dsh-hero-prompt-button svg{width:16px;height:16px;flex:none;opacity:.78}'
+    + '.dsh-hero-prompt-button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4b74d9);outline-offset:2px}'
+    + '@media(max-width:560px){.dsh-hero-prompt-label{display:none}}';
   style.textContent += '.dsh-accounts{display:block;margin:12px 0}.dsh-accounts summary{cursor:pointer;line-height:1.5}.dsh-account-row{display:flex;align-items:center;gap:8px;margin:8px 0}.dsh-account-add{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.dsh-account-add input,.dsh-account-add select{flex:1 1 140px;min-width:0}';
   // 独立的大编辑窗口，避开 Desktop 标题栏；列表、正文和底栏分别分配空间。
-  style.textContent += '.dsh-prompt-overlay{position:fixed;inset:48px 0 0;z-index:660;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(20,28,44,.24);-webkit-app-region:no-drag}.dsh-chat-setup .dsh-prompt-drawer{position:relative;box-sizing:border-box;width:min(1100px,100%);height:min(760px,100%);max-height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));border-radius:12px;box-shadow:0 20px 70px rgba(0,0,0,.22);overflow:hidden;font-size:var(--dsh-content-font-size,1em);line-height:1.5;color:var(--dsw-alias-label-primary,inherit)}'
+  style.textContent += '.dsh-prompt-overlay{position:fixed;inset:48px 0 0;z-index:660;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(20,28,44,.24);-webkit-app-region:no-drag}.dsh-chat-setup .dsh-prompt-drawer,.dsh-prompt-overlay .dsh-prompt-drawer{position:relative;box-sizing:border-box;width:min(1100px,100%);height:min(760px,100%);max-height:100%;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));border-radius:12px;box-shadow:0 20px 70px rgba(0,0,0,.22);overflow:hidden;font-size:var(--dsh-content-font-size,1em);line-height:1.5;color:var(--dsw-alias-label-primary,inherit)}'
     + '.dsh-chat-setup{container-type:normal}'
     + '.dsh-chat-attention{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px;padding:8px 12px;border:1px solid var(--dsw-alias-state-warning-primary,#b45309);border-radius:8px;background:var(--dsw-alias-bg-l1,rgba(180,83,9,.07));font-size:var(--dsh-content-font-size-secondary,0.93em)}'
     + '.dsh-chat-attention button{padding:2px 8px}'
@@ -4128,7 +5837,7 @@ function installChatSetupStyles() {
     + '.dsh-prompt-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;padding:16px;overflow:auto}.dsh-prompt-main>p[role=status]{flex-shrink:0;margin:4px 0;font-size:var(--dsh-content-font-size-secondary,0.93em)}'
     + '.dsh-prompt-titlebar{display:flex;flex-shrink:0;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}.dsh-prompt-titlebar>button{font:inherit;border:1px solid var(--dsw-alias-border-l1,#ddd);border-radius:6px;padding:4px 8px;background:transparent;color:inherit;cursor:pointer}'
     + '.dsh-prompt-titlebar strong{font-size:16px;margin-right:auto;overflow-wrap:anywhere}.dsh-prompt-titlebar .dsh-prompt-back{display:none}'
-    + '.dsh-prompt-modes{display:inline-flex;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:6px;overflow:hidden}'
+    + '.dsh-prompt-modes{display:inline-flex;flex-shrink:0;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:6px;overflow:hidden}'
     + '.dsh-prompt-modes button{border:0;padding:4px 10px;background:transparent;color:inherit;cursor:pointer;font:inherit}'
     + '.dsh-prompt-modes button.is-active{background:var(--dsw-alias-state-business-primary,#4b74d9);color:#fff}'
     + '.dsh-prompt-fields{display:grid;flex-shrink:0;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}.dsh-prompt-fields>details{grid-column:1/-1}.dsh-prompt-fields>details[open]{display:grid;gap:8px}'
@@ -4139,11 +5848,18 @@ function installChatSetupStyles() {
     + '.dsh-prompt-field.is-missing .dsh-prompt-label em{font-style:normal;margin-left:8px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em)}'
     + '.dsh-prompt-label{display:flex;align-items:center;gap:8px}.dsh-prompt-label em{font-style:normal;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:18px;padding:0 4px;border-radius:4px;color:var(--dsw-alias-state-warning-primary,#9a3412);background:rgba(180,83,9,.10)}'
     + '.dsh-prompt-need{color:var(--dsw-alias-label-secondary,inherit)}'
-    + '.dsh-prompt-full{display:flex;flex:1 0 250px;flex-direction:column;gap:8px;margin-bottom:8px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em)}'
+    + '.dsh-prompt-full{display:flex;flex:1 1 250px;flex-direction:column;gap:8px;margin-bottom:8px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em)}'
     + '.dsh-prompt-full textarea{flex:1;min-height:220px;resize:vertical;line-height:1.5;font-size:var(--dsh-content-font-size,1em);color:var(--dsw-alias-label-primary,inherit);padding:12px}'
-    + '.dsh-prompt-conflict{margin:8px 0;padding:8px 12px;border:1px solid var(--dsw-alias-state-warning-primary,#b45309);border-radius:6px}'
-    + '.dsh-prompt-conflict button{margin-right:8px}'
+    + '.dsh-prompt-conflict{margin:8px 0;padding:8px 12px;border:1px solid var(--dsw-alias-state-warning-primary,#b45309);border-radius:6px;overflow-wrap:anywhere}.dsh-prompt-main>.dsh-prompt-conflict{flex-shrink:0}'
+    + '.dsh-prompt-conflict p{margin:0 0 6px;overflow-wrap:anywhere}'
+    + '.dsh-prompt-draft-preview{margin:8px 0 2px;padding:8px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:6px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.04));white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;font:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em)}'
+    + '.dsh-prompt-conflict button{font:inherit;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.28));border-radius:6px;padding:4px 8px;background:transparent;color:inherit;cursor:pointer;margin:2px 8px 2px 0;max-width:100%;white-space:normal}'
+    + '.dsh-prompt-list .dsh-prompt-conflict{margin:4px 8px 8px;padding:6px 8px;font-size:var(--dsh-content-font-size-secondary,0.93em)}'
+    + '.dsh-prompt-record-notice{margin:6px 0;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em);overflow-wrap:anywhere}'
     + '.dsh-prompt-foot{display:flex;flex-shrink:0;align-items:center;gap:8px;min-height:64px;padding:8px 16px;box-sizing:border-box;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));flex-wrap:wrap}'
+    + '.dsh-prompt-foot-status{flex:1 1 120px;min-width:0}'
+    + '.dsh-prompt-foot-name{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;min-width:0}'
+    + '.dsh-prompt-foot-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;margin-left:auto}'
     + '.dsh-prompt-foot [role=status]{margin-right:auto;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,0.93em);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
     + '.dsh-prompt-saveas{display:inline-flex;align-items:center;gap:4px}'
     + '.dsh-prompt-saveas input{width:180px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:6px;background:transparent;color:inherit;font:inherit}'
@@ -4151,7 +5867,7 @@ function installChatSetupStyles() {
     + '.dsh-prompt-foot button.is-primary{background:var(--dsw-alias-state-business-primary,#4b74d9);border-color:transparent;color:#fff}'
     + '.dsh-prompt-foot button:disabled{opacity:.5;cursor:default}'
     + '@media(max-width:760px){.dsh-prompt-list{width:200px}.dsh-prompt-foot [role=status]{display:block;max-width:100%;white-space:normal}.dsh-prompt-fields{grid-template-columns:1fr}}'
-    + '@media(max-width:600px){.dsh-prompt-overlay{padding:8px}.dsh-prompt-list{width:100%;border:0}.dsh-prompt-body:not(.is-editing) .dsh-prompt-main,.dsh-prompt-body.is-editing .dsh-prompt-list,.dsh-prompt-foot:not(.is-editing){display:none}.dsh-prompt-titlebar .dsh-prompt-back{display:inline-flex}.dsh-prompt-main{padding:12px}.dsh-prompt-foot{padding:8px 12px}.dsh-prompt-saveas{max-width:100%;min-width:0}.dsh-prompt-saveas input{width:min(140px,30vw);min-width:0}}';
+    + '@container dsh-prompt (max-width:759px){.dsh-prompt-list{width:100%;border:0}.dsh-prompt-body:not(.is-editing) .dsh-prompt-main,.dsh-prompt-body.is-editing .dsh-prompt-list,.dsh-prompt-foot:not(.is-editing){display:none}.dsh-prompt-titlebar .dsh-prompt-back{display:inline-flex}.dsh-prompt-main{padding:12px}.dsh-prompt-foot{padding:8px 12px}.dsh-prompt-foot-status{flex-basis:100%}.dsh-prompt-foot-name{justify-content:flex-start}.dsh-prompt-foot-actions{flex:1 1 100%;justify-content:flex-end;margin-left:0}.dsh-prompt-saveas{max-width:100%;min-width:0}.dsh-prompt-saveas input{width:min(180px,40vw);min-width:0}}';
   style.textContent += '.dsh-materials-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}'
     + '.dsh-materials-types{display:inline-flex;border:1px solid var(--dsw-alias-border-l1,#ddd);border-radius:8px;overflow:hidden}'
     + '.dsh-materials-types button{border:0;padding:6px 12px;background:transparent;color:inherit;cursor:pointer;font:inherit}'
@@ -4324,27 +6040,14 @@ function installChatSetupStyles() {
   style.textContent += '.dsh-chat-setup,.dsh-task-workspace,.dsh-chat-more,.dsh-prompt-drawer,.dsh-curation-dialog,.dsh-settings-layout,.dsh-materials-view,.dsh-knowledge-layout{font-size:var(--dsh-content-font-size,inherit)}'
     + '.dsh-task-workspace{padding:12px 16px 16px}'
     + '.dsh-prompt-full textarea{font-size:var(--dsh-content-font-size,inherit);min-height:160px;padding:8px}';
-  // Final composer polish: a host-like two-option menu, no repeated attachment
-  // trigger, and a compact template sheet instead of a page-sized overlay.
-  style.textContent += '.dsh-chat-method-select{position:relative;display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));border-radius:8px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.035));color:var(--dsw-alias-label-primary,inherit)}'
-    + '.dsh-chat-method-select:hover{background:var(--dsw-alias-bg-hover,rgba(128,128,128,.075))}'
-    + '.dsh-chat-method-label{color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,12px);white-space:nowrap}'
-    + '.dsh-chat-setup .dsh-chat-method-trigger{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 2px 0 3px;border:0;border-radius:5px;background:transparent;color:var(--dsw-alias-label-primary,inherit);font:inherit;font-weight:600;cursor:pointer}'
-    + '.dsh-chat-method-trigger svg{opacity:.6;transition:transform 120ms ease}'
-    + '.dsh-chat-method-select.is-open .dsh-chat-method-trigger svg{transform:rotate(180deg)}'
-    + '.dsh-chat-method-menu{position:absolute;z-index:680;top:auto;bottom:calc(100% + 7px);left:0;width:min(268px,calc(100vw - 32px));padding:6px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));border-radius:12px;background:var(--dsw-alias-bg-base,#fff);box-shadow:0 12px 32px rgba(20,28,44,.16);box-sizing:border-box}'
-    + '.dsh-chat-setup .dsh-chat-method-option{display:grid;grid-template-columns:minmax(0,1fr) 18px;align-items:center;gap:10px;width:100%;min-height:56px;padding:9px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}'
-    + '.dsh-chat-method-option:hover,.dsh-chat-method-option.is-selected{background:var(--dsw-alias-bg-hover,rgba(75,116,217,.075))}'
-    + '.dsh-chat-method-option>span{display:flex;flex-direction:column;gap:2px;min-width:0}'
-    + '.dsh-chat-method-option strong{font-weight:600;line-height:1.5}'
-    + '.dsh-chat-method-option small{margin:0;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--dsh-content-font-size-secondary,.92em);line-height:1.5;opacity:.86}'
-    + '.dsh-chat-method-option>svg{width:16px;height:16px;color:var(--dsw-alias-state-business-primary,#4b74d9)}'
-    + '.dsh-prompt-overlay{position:fixed!important;inset:0!important;width:100vw!important;max-width:none!important;height:100dvh!important;max-height:none!important;margin:0!important;border:0!important;box-sizing:border-box!important;display:block!important;padding:0!important;background:transparent!important;overflow:visible!important}'
+  // Final composer polish: no repeated attachment trigger and a compact template sheet.
+  style.textContent += '.dsh-prompt-overlay{position:fixed!important;inset:0!important;width:100vw!important;max-width:none!important;height:100dvh!important;max-height:none!important;margin:0!important;border:0!important;box-sizing:border-box!important;display:block!important;padding:0!important;background:transparent!important;overflow:visible!important}'
     + '.dsh-prompt-overlay::backdrop{background:rgba(20,28,44,.10)!important}'
-    + '.dsh-chat-setup .dsh-prompt-drawer{position:absolute!important;left:50%!important;top:auto!important;bottom:88px!important;transform:translateX(-50%)!important;width:min(760px,calc(100vw - 32px))!important;height:min(62vh,540px)!important;max-height:min(62vh,540px)!important;min-height:360px!important;border-radius:14px!important;box-shadow:0 18px 54px rgba(20,28,44,.20)!important}'
+    + '.dsh-prompt-overlay .dsh-prompt-drawer,.dsh-chat-setup .dsh-prompt-drawer{position:absolute!important;left:50%!important;top:auto!important;bottom:88px!important;transform:translateX(-50%)!important;width:min(800px,calc(100vw - 32px))!important;height:min(62vh,540px)!important;max-height:min(62vh,540px)!important;min-height:360px!important;border-radius:14px!important;box-shadow:0 18px 54px rgba(20,28,44,.20)!important;container-type:inline-size!important;container-name:dsh-prompt!important}'
     + '.dsh-prompt-body{min-height:0}.dsh-prompt-list{width:218px}'
-    + '@media(max-width:760px){.dsh-chat-method-label{display:none}.dsh-chat-method-select{padding-inline:7px}.dsh-chat-method-menu{left:-70px}.dsh-chat-setup .dsh-prompt-drawer{bottom:76px!important;width:calc(100vw - 20px)!important;height:min(66vh,520px)!important;max-height:min(66vh,520px)!important;min-height:340px!important}.dsh-prompt-list{width:190px}}'
-    + '@media(max-width:560px){.dsh-prompt-list{width:168px}}';
+    + '@media(max-width:760px){.dsh-prompt-overlay .dsh-prompt-drawer,.dsh-chat-setup .dsh-prompt-drawer{bottom:76px!important;width:calc(100vw - 20px)!important;height:min(66vh,520px)!important;max-height:min(66vh,520px)!important;min-height:340px!important}.dsh-prompt-list{width:190px}}'
+    + '@media(max-width:560px){.dsh-prompt-list{width:168px}}'
+    + '@container dsh-prompt (max-width:759px){.dsh-prompt-list{width:100%!important}}';
   document.head.appendChild(style);return function(){style.remove();};
 }
 
@@ -5154,11 +6857,11 @@ function ModePage(props) {
 		LIVE_BUSY[busyKey] = true;
 		setNotice("实测进行中：搜索资产 → 存活探测 → 指纹校验 →" + (f.auditMode === "dynamic" ? "影响面评估…" : "EXP 验证（L1 仅授权资产）…"));
 		var send = function (tok) {
-			return fetch("/dsh-hunter/verify.live", {
+			return fetchSaker("/dsh-hunter/verify.live", {
 				method: "POST",
 				headers: tok ? { "content-type": "application/json", "x-dsh-csrf": tok } : { "content-type": "application/json" },
 				body: JSON.stringify({ sessionId: f.sessionId || sessionId, findingId: f.id, allMode: false })
-			});
+			}, SAKER_API_TIMEOUT_MS);
 		};
 		var parse = function (r) {
 			return r.text().then(function (t) {
@@ -6123,7 +7826,7 @@ var SAKER_WB_TASK_TABS = [
 	{ id: "overview", label: "概览" }, { id: "execution", label: "执行记录" }, { id: "exploration", label: "测试路径" },
 	{ id: "findings", label: "发现" }, { id: "assets", label: "资产与文件" },
 ];
-var SAKER_WB_CSS = "\n.saker-wb{--saker-accent:var(--dsw-alias-state-business-primary,#4b74d9);--saker-accent-soft:color-mix(in srgb,var(--saker-accent) 12%,transparent);--saker-accent-faint:color-mix(in srgb,var(--saker-accent) 7%,transparent);--saker-accent-text:#fff;\n  --saker-muted:color-mix(in srgb,var(--dsh-text-secondary,CanvasText) 78%,Canvas 22%);\n  --saker-ok:color-mix(in srgb,#2f8a58 66%,CanvasText 34%);\n  --saker-ok-bg:color-mix(in srgb,#2f8a58 12%,Canvas);\n  --saker-warn:color-mix(in srgb,#b45309 62%,CanvasText 38%);\n  --saker-warn-bg:color-mix(in srgb,#b45309 12%,Canvas);\n  --saker-bad:color-mix(in srgb,#c62828 66%,CanvasText 34%);\n  --saker-bad-bg:color-mix(in srgb,#c62828 12%,Canvas);\n  height:100%;min-height:0;display:flex;color:var(--dsh-text-primary,CanvasText);background:var(--dsh-bg-primary,Canvas);font-size:var(--dsh-content-font-size,1em);line-height:1.5}\n.saker-wb *{box-sizing:border-box}\n.saker-wb-nav{width:168px;flex:0 0 168px;border-right:1px solid var(--dsh-border,rgba(127,127,127,.26));padding:8px 4px;display:flex;flex-direction:column;gap:8px;overflow:auto;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-wb-brand{display:flex;align-items:center;gap:8px;padding:4px 8px;font-weight:600;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-brand svg{width:22px;height:22px;color:var(--saker-accent)}\n.saker-wb-group{font-size:var(--dsh-content-font-size-secondary,0.93em);letter-spacing:.04em;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));padding:0 8px}\n.saker-wb-navbtn{width:100%;height:28px;display:flex;align-items:center;gap:8px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer;text-align:left;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-navbtn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-navbtn.active{background:var(--saker-accent-soft);font-weight:600;color:var(--saker-accent)}\n.saker-wb-main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size}\n.saker-wb-head{min-height:36px;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-title{font-size:var(--dsh-content-font-size,1em);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-sub{color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));font-size:var(--dsh-content-font-size-secondary,0.93em);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-spacer{flex:1}\n.saker-wb-content{flex:1;min-height:0;overflow:auto;padding:8px 12px 16px}\n.saker-wb-btn{height:28px;padding:0 8px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-secondary,Canvas);color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size,1em);display:inline-flex;align-items:center;gap:4px}\n.saker-wb-btn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-btn.primary{border-color:var(--saker-accent);background:var(--saker-accent);color:var(--saker-accent-text);font-weight:600}\n.saker-wb-btn.danger{border-color:var(--dsh-danger,#d9534f);color:var(--dsh-danger,#d9534f)}\n.saker-wb-btn:disabled{opacity:.45;cursor:not-allowed}\n.saker-wb-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:8px}\n.saker-wb-kpi{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent);min-width:0}\n.saker-wb-kpi b{display:block;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-wb-kpi span{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-card{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent);margin-bottom:8px;min-width:0}\n.saker-wb-card h3{margin:0 0 4px;font-size:var(--dsh-content-font-size,1em);font-weight:600}\n.saker-wb-table{width:100%;border-collapse:collapse;font-size:var(--dsh-content-font-size,1em)}\n.saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-table td,.saker-wb-table th{white-space:nowrap}\n.saker-wb-table th{text-align:left;font-size:var(--dsh-content-font-size,1em);font-weight:600;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));padding:0 8px 4px;white-space:nowrap}\n.saker-wb-table td{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding:4px 8px;height:32px;vertical-align:middle}\n.saker-wb-table tbody tr{cursor:pointer}\n.saker-wb-table tbody tr:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-cell-main{font-weight:550;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-cell-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-chip{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:999px;border:1px solid var(--dsh-border,rgba(127,127,127,.3));font-size:var(--dsh-content-font-size-secondary,0.93em);white-space:nowrap}\n.saker-wb-chip.ok{color:var(--saker-ok);border-color:color-mix(in srgb,var(--saker-ok) 48%,transparent);background:var(--saker-ok-bg)}\n.saker-wb-chip.warn{color:var(--saker-warn);border-color:color-mix(in srgb,var(--saker-warn) 48%,transparent);background:var(--saker-warn-bg)}\n.saker-wb-chip.bad{color:var(--saker-bad);border-color:color-mix(in srgb,var(--saker-bad) 48%,transparent);background:var(--saker-bad-bg)}\n.saker-wb-tabs{display:flex;gap:4px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24));margin-bottom:8px}\n.saker-wb-tab{height:28px;padding:0 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-tab.active{border-bottom-color:var(--saker-accent);font-weight:600;color:var(--saker-accent)}\n.saker-wb-empty,.saker-wb-error{border:1px dashed var(--dsh-border,rgba(127,127,127,.35));border-radius:8px;padding:12px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-error{color:var(--dsh-danger,#d9534f);border-style:solid}\n.saker-wb-detail{flex:0 0 280px;border-left:1px solid var(--dsh-border,rgba(127,127,127,.24));padding:8px;overflow:auto;min-width:0}\n.saker-wb-split{display:flex;min-height:0;gap:0}\n.saker-wb-graph{width:100%;height:300px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent)}\n.saker-wb-graph text{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-primary,CanvasText)}\n.saker-wb-graph line{stroke:var(--dsh-border,rgba(127,127,127,.45));stroke-width:1}\n.saker-wb-form{display:grid;gap:8px;max-width:620px}\n.saker-wb-form label{display:grid;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-form input,.saker-wb-form textarea{width:100%;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:4px 8px;font:inherit}\n.saker-wb-form textarea{min-height:70px;resize:vertical}\n.saker-wb-row{display:flex;align-items:center;gap:8px;min-width:0}\n.saker-wb-notice{border:1px solid color-mix(in srgb,var(--saker-accent) 28%,transparent);background:var(--saker-accent-faint);padding:8px;border-radius:6px;margin-bottom:8px;display:flex;gap:8px;align-items:center;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n@container (max-width:980px){.saker-wb-table .saker-col-secondary{display:none}.saker-wb-cell-main,.saker-wb-cell-sub{max-width:360px}}\n@media (max-width:800px){.saker-wb-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.saker-wb-detail{display:none}.saker-wb-content{padding:8px 8px 16px}}\n.saker-mod{display:grid;grid-template-columns:200px minmax(0,1fr);gap:12px;align-items:start}\n.saker-mod-cats{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent)}\n.saker-mod-cat{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;border:0;background:transparent;color:inherit;border-radius:6px;padding:8px;font-size:var(--dsh-content-font-size,1em);cursor:pointer;text-align:left}\n.saker-mod-cat:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-mod-cat.active{background:var(--saker-accent-soft);font-weight:600;color:var(--saker-accent)}\n.saker-mod-cat span{color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-mod-list{display:flex;flex-direction:column;gap:8px;min-width:0}\n.saker-mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;min-width:0}\n.saker-mod-search{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}\n.saker-mod-search input{flex:1;min-width:180px;height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 10px;font-size:var(--dsh-content-font-size,1em)}\n.saker-mod-search select{height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit;max-width:132px}\n.saker-mod-item{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;padding:8px;background:var(--dsh-bg-secondary,transparent);cursor:pointer;min-width:0}\n.saker-mod-item:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-mod-item.active{border-color:var(--saker-accent);background:var(--saker-accent-faint)}\n.saker-mod-item-main{flex:1;min-width:0}\n.saker-mod-item-title{font-size:var(--dsh-content-font-size,1em);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-mod-item-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-mod-fav{border:0;background:transparent;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));cursor:pointer;font-size:var(--dsh-content-font-size,1em);line-height:1.5;padding:4px}\n.saker-mod-fav.on{color:var(--saker-accent)}\n.saker-mod-detail{position:fixed;top:0;right:0;bottom:0;width:min(440px,92vw);z-index:60;overflow:auto;border-left:1px solid var(--dsh-border,rgba(127,127,127,.3));padding:16px;background:var(--dsh-bg-primary,Canvas);box-shadow:-8px 0 24px rgba(0,0,0,.18);font-size:var(--dsh-content-font-size,1em);min-width:0}\n.saker-mod-detail h3{margin:0 0 4px;font-size:var(--dsh-content-font-size,1em)}\n.saker-mod-detail h4{margin:12px 0 4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%))}\n.saker-mod-detail pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:var(--dsh-content-font-size,1em);line-height:1.5;max-height:300px;overflow:auto}\n.saker-mod-pager{display:flex;gap:8px;align-items:center;justify-content:center;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-module-picker{width:min(460px,calc(100vw - 32px))}\n.saker-module-search{width:100%;height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;padding:0 8px;font-size:var(--dsh-content-font-size,1em);background:var(--dsh-bg-primary,Canvas);color:inherit;margin:8px 0}\n.saker-module-search-row{display:flex;align-items:center;gap:8px;margin:8px 0;min-width:0}\n.saker-module-search-row .saker-module-search{flex:1;min-width:0;margin:0}\n.saker-module-search-row select{height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit;max-width:180px}\n.saker-module-rows{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}\n.saker-module-row{display:flex;flex-direction:column;gap:4px;width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;padding:8px;background:transparent;color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size,1em)}\n.saker-module-row:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-module-row strong{font-size:var(--dsh-content-font-size,1em)}\n.saker-module-row small{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n@media (max-width:1300px){.saker-mod{grid-template-columns:180px minmax(0,1fr)}}\n.saker-wb-detail h4{margin:12px 0 4px;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%))}\n.saker-wb-detail pre{margin:0;padding:8px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;max-height:260px;overflow:auto;background:var(--dsh-bg-primary,Canvas)}\n\n/* 0.9.13: typography follows the host text-size setting instead of a fixed\n   density pass. Only genuinely secondary labels use the host secondary tier. */\n.saker-wb{font-size:var(--dsh-content-font-size,inherit)}\n.saker-wb-title,.saker-wb-btn,.saker-wb-table,.saker-wb-table th,.saker-wb-navbtn,.saker-wb-brand,.saker-wb-card h3,.saker-wb-kpi b,.saker-mod-cat,.saker-mod-item-title,.saker-mod-detail,.saker-mod-detail h3,.saker-mod-detail pre,.saker-module-search,.saker-module-row,.saker-module-row strong{font-size:var(--dsh-content-font-size,inherit)}\n.saker-wb-sub,.saker-wb-group,.saker-wb-kpi span,.saker-wb-cell-sub,.saker-wb-chip,.saker-wb-tab,.saker-wb-empty,.saker-wb-error,.saker-wb-form label,.saker-wb-notice,.saker-mod-cat span,.saker-mod-item-sub,.saker-mod-detail h4,.saker-mod-pager,.saker-module-row small,.saker-wb-detail h4{font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-chip{height:auto;min-height:23px;line-height:1.5}\n.saker-wb-head{flex-wrap:wrap;align-items:flex-start}\n.saker-wb-head>div:first-child{flex:1 1 320px;min-width:0}\n.saker-wb-head>.saker-wb-row{flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}\n.saker-wb-btn{white-space:nowrap;flex:0 0 auto}\n.saker-wb-tab{height:auto;padding:6px 8px}\n\n/* 0.9.30: 可收起内导航与语义图标 */\n.saker-wb-navtoggle{margin-left:auto;border:0;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;flex:0 0 auto}\n.saker-wb-navtoggle:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-navbtn svg{flex:0 0 16px}\n.saker-wb.is-nav-collapsed .saker-wb-nav{width:52px;flex-basis:52px;padding:8px 4px}\n.saker-wb.is-nav-collapsed .saker-wb-navlabel,.saker-wb.is-nav-collapsed .saker-wb-group,.saker-wb.is-nav-collapsed .saker-wb-brand-name{display:none}\n.saker-wb.is-nav-collapsed .saker-wb-navbtn{justify-content:center;padding:0}\n.saker-wb.is-nav-collapsed .saker-wb-brand{justify-content:center;padding:0 0 8px;flex-wrap:wrap;gap:4px}\n.saker-wb.is-nav-collapsed .saker-wb-navtoggle{margin:0}\n\n/* 列表工具栏、范围选择与分页 */\n.saker-wb-scope{display:inline-flex;align-items:center;gap:8px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));min-width:0}\n.saker-wb-scope select{max-width:260px;height:28px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit}\n.saker-wb-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;min-width:0}\n.saker-wb-search{height:30px;min-width:200px;flex:1 1 240px;max-width:420px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-toolbar select{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit;max-width:220px}\n.saker-wb-pager{display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 0;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-scroll{max-height:360px;overflow:auto}\n.saker-wb-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px}\n.saker-wb-cardbtn{width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));background:var(--dsh-bg-secondary,transparent);color:inherit;cursor:pointer;font:inherit}\n.saker-wb-cardbtn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-cardbtn.active{border-color:var(--saker-accent);background:var(--saker-accent-faint)}\n.saker-wb-detail-card{margin-top:12px}\n.saker-wb-field{display:grid;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));margin:8px 0}\n.saker-wb-field input{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-advanced{margin-top:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding-top:8px}\n.saker-wb-advanced summary{cursor:pointer;color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-notice.warn{border-color:color-mix(in srgb,var(--saker-warn) 40%,transparent);background:var(--saker-warn-bg);color:var(--saker-warn)}\n.saker-wb-error .saker-wb-sub{color:inherit;opacity:.85}\n\n/* 模块库 */\n.saker-modlib{display:flex;flex-direction:column;min-height:0}\n.saker-mod-body{min-height:0}\n.saker-mod-subcats{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;padding-top:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-mod-subcat{display:flex;justify-content:space-between;gap:8px;border:0;border-radius:6px;background:transparent;color:inherit;padding:4px 8px;font-size:var(--dsh-content-font-size-secondary,0.93em);cursor:pointer;text-align:left;width:100%}\n.saker-mod-subcat:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-mod-subcat.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:600}\n@container (max-width:900px){.saker-mod{grid-template-columns:1fr}.saker-mod-cats{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.saker-mod-cat{width:auto}.saker-mod-subcats{width:100%}}\n\n/* 角色库 */\n.saker-roles{display:flex;flex-direction:column;gap:8px;min-height:0}\n.saker-roles .saker-wb-detail-card{max-width:760px}\n.saker-roles select{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit;max-width:420px}\n\n/* 知识 */\n.saker-knowledge{gap:12px;align-items:stretch;min-height:0}\n.saker-knowledge .saker-wb-main{overflow:auto}\n.saker-knowledge .saker-wb-detail{display:block;flex:0 0 min(460px,42%);overflow:auto;border-left:1px solid var(--dsh-border,rgba(127,127,127,.24));padding-left:12px}\n\n/* 图：分层、关系方向、缩放与图例 */\n.saker-graph{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent);overflow:hidden}\n.saker-graph-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-graph-legend{display:flex;flex-wrap:wrap;gap:8px;padding:8px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-graph-legend-item{display:inline-flex;align-items:center;gap:4px}\n.saker-graph-legend-item i{width:9px;height:9px;border-radius:2px;display:inline-block}\n.saker-graph-stage{position:relative;min-width:0}\n.saker-graph-minimap{position:absolute;right:12px;bottom:12px;width:136px;height:78px;padding:8px;border:1px solid var(--saker-border-subtle);\n  border-radius:8px;background:var(--saker-surface-raised);box-shadow:0 2px 12px color-mix(in srgb,var(--dsh-text-primary,CanvasText) 8%,transparent);cursor:crosshair}\n.saker-graph-minimap svg{display:block;width:100%;height:100%}\n@container (width < 610px){.saker-graph-minimap{display:none}}\n.saker-graph-canvas{overflow:auto;max-height:560px;min-height:240px;cursor:grab;padding:8px;\n  background-color:var(--saker-surface-muted,var(--dsh-bg-secondary,Canvas));\n  background-image:radial-gradient(color-mix(in srgb,var(--dsh-text-primary,CanvasText) 15%,transparent) 1px,transparent 1px);\n  background-size:18px 18px}\n.saker-graph-asset-view .saker-graph-canvas{height:clamp(260px,48dvh,500px);min-height:0}\n.saker-graph-task-view .saker-graph-canvas{height:var(--saker-graph-height,300px);min-height:0}\n.saker-graph-canvas:active{cursor:grabbing}\n.saker-graph-canvas svg{display:block;overflow:visible}\n.saker-graph-node{cursor:pointer}\n.saker-graph-node text{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-primary,CanvasText)}\n.saker-graph-node-labels{height:100%;display:flex;flex-direction:column;justify-content:center;gap:4px;overflow:hidden}\n.saker-graph-node-title,.saker-graph-node-sub{min-width:0;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-graph-node-title{font-size:var(--saker-ui-size,var(--dsh-content-font-size,1em));font-weight:640;color:var(--dsh-text-primary,CanvasText)}\n.saker-graph-node-sub{font-size:var(--saker-label-size,var(--dsh-content-font-size-secondary,.93em));color:var(--saker-muted)}\n.saker-graph-node-dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-inline-end:8px;vertical-align:.12em}\n.saker-graph-node-frame{fill:var(--dsh-bg-primary,Canvas);stroke:var(--saker-graph-edge,#8592a8);stroke-width:1px}\n.saker-graph-node:focus-visible .saker-graph-node-frame{stroke:var(--saker-accent);stroke-width:2px}\n.saker-graph-node.is-hit .saker-graph-node-frame,.saker-graph-node.is-selected .saker-graph-node-frame{stroke:var(--saker-accent);stroke-width:2px;fill:color-mix(in srgb,var(--saker-accent) 7%,var(--dsh-bg-primary,Canvas))}\n.saker-graph-edge{fill:none;stroke:var(--saker-graph-edge,#8592a8);stroke-width:1.5px}\n.saker-graph-edge-label{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));pointer-events:none}\n.saker-graph-detail{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding:8px}\n\n@container (max-width:760px){.saker-wb-toolbar .saker-wb-search{max-width:none;flex:1 1 100%}.saker-wb-scope select{max-width:180px}}\n\n/* 2026-11-18 workspace redesign: task/evidence first, visible inspector. */\n.saker-wb-v2{background:var(--dsh-bg-primary,Canvas);color:var(--dsh-text-primary,CanvasText);overflow:hidden;container-type:inline-size}\n.saker-wb-v2 .saker-wb-nav{width:248px;flex-basis:248px;padding:8px;gap:4px;background:color-mix(in srgb,var(--dsh-bg-primary,Canvas) 88%,var(--dsh-text-primary,CanvasText) 12%)}\n.saker-wb-v2 .saker-wb-brand{min-height:36px;padding:8px;gap:8px;font-size:var(--dsh-content-font-size,1em);font-weight:700}\n.saker-wb-v2 .saker-wb-brand svg{color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-navgroup{display:flex;flex-direction:column;gap:4px;min-height:0}\n.saker-wb-v2 .saker-wb-group{padding:8px;letter-spacing:0;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-navbtn{height:36px;padding:0 8px;border-radius:6px;gap:8px;font-size:var(--dsh-content-font-size,1em);font-weight:500}\n.saker-wb-v2 .saker-wb-navbtn.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:700}\n.saker-wb-v2 .saker-wb-navfoot{margin-top:auto;padding:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));color:var(--saker-muted);display:flex;flex-direction:column;gap:4px}\n.saker-wb-v2 .saker-wb-navfoot small{font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;color:var(--saker-muted);white-space:normal}\n.saker-wb-v2 .saker-wb-main{container-type:normal}\n.saker-wb-v2.is-nav-collapsed .saker-wb-navfoot{display:none}\n.saker-wb-v2 .saker-wb-main{min-height:0;min-width:0;overflow:hidden}\n.saker-wb-v2 .saker-wb-context{height:46px;min-height:46px;padding:0 16px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24));background:var(--dsh-bg-secondary,Canvas);display:flex;align-items:center;gap:8px;min-width:0}\n.saker-wb-crumb{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-crumb strong{font-weight:750}\n.saker-wb-crumb span{color:var(--saker-muted);overflow:hidden;text-overflow:ellipsis}\n.saker-wb-context-note{font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted);white-space:nowrap}\n.saker-wb-mobile-nav{display:none;height:32px;max-width:160px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-v2 .saker-wb-scroll{flex:1;min-height:0;max-height:none;overflow:auto;scrollbar-gutter:stable;container-type:inline-size}\n.saker-wb-page{max-width:1480px;margin:0 auto;padding:24px;min-width:0}\n.saker-wb-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:12px;min-width:0}\n.saker-wb-intro h1,.saker-wb-page-title{margin:0;font-size:calc(var(--dsh-content-font-size,1em) * 1.3);line-height:1.5;font-weight:740}\n.saker-wb-intro-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}\n.saker-wb-eyebrow{color:var(--saker-accent);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;font-weight:700;margin-bottom:4px}\n.saker-wb-page-sub{margin:4px 0 0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,Canvas);margin-bottom:12px}\n.saker-wb-facts.compact{margin:8px 0}\n.saker-wb-fact{padding:8px 12px;min-width:0;border-left:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-fact:first-child{border-left:0}\n.saker-wb-fact.clickable{border-top:0;border-right:0;border-bottom:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-wb-fact.clickable:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-fact strong{display:block;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-wb-fact span{font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-wb-dash-next{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.5fr);gap:12px;align-items:start}\n.saker-wb-band{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,Canvas);min-width:0}\n.saker-wb-bandhead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-bandhead h2{margin:0;font-size:var(--dsh-content-font-size,1em);font-weight:700}\n.saker-wb-bandhead small,.saker-wb-bandfoot small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-bandfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-actions{padding:0 12px}\n.saker-wb-actionrow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-actionrow:first-child{border-top:0}\n.saker-wb-actionrow strong{font-weight:650}\n.saker-wb-actionrow p{margin:4px 0 0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-listing{padding-bottom:0}\n.saker-wb-tabbar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0 0 8px;margin-bottom:8px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-tabbar .saker-wb-tab{min-height:32px;padding:5px 10px;border-radius:6px;border-bottom:0}\n.saker-wb-tabbar .saker-wb-tab.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:700}\n.saker-wb-v2 .saker-wb-toolbar{padding:8px 0;margin-bottom:0}\n.saker-wb-v2 .saker-wb-scopebar{padding:0 0 8px}\n.saker-wb-v2 .saker-wb-scope{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.saker-wb-v2 .saker-wb-scope input{height:32px;min-width:180px;max-width:260px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-v2 .saker-wb-scope select{height:32px;max-width:320px}\n.saker-wb-v2 .saker-wb-table{width:100%;table-layout:fixed;font-size:var(--dsh-content-font-size,1em)}\n.saker-wb-v2 .saker-wb-table th{padding:8px 12px;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 94%,var(--dsh-text-primary,CanvasText) 6%);color:var(--saker-muted);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.22));font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-v2 .saker-wb-table td{padding:8px 12px;height:auto;min-height:38px;white-space:normal;overflow-wrap:anywhere;vertical-align:middle;line-height:1.5}\n.saker-wb-v2 .saker-wb-table th{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-v2 .saker-wb-table .saker-wb-cell-main,.saker-wb-v2 .saker-wb-table .saker-wb-cell-sub{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-wb-v2 .saker-wb-table td.num,.saker-wb-v2 .saker-wb-table th.num{white-space:nowrap;font-variant-numeric:tabular-nums}\n.saker-http-status{font-weight:650;font-variant-numeric:tabular-nums}\n.saker-http-subtime{display:none}\n.saker-wb-v2 .saker-wb-table .saker-wb-clamp-2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-wb-v2 .saker-wb-table tbody tr{outline:none}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:var(--saker-accent-soft)}\n.saker-wb-v2 .saker-wb-table tbody tr:focus-visible td{box-shadow:inset 0 2px 0 var(--saker-accent),inset 0 -2px 0 var(--saker-accent)}\n.saker-wb-v2 .saker-wb-cell-main{font-weight:600;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-cell-sub{max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.5}\n.saker-wb-v2 .saker-wb-task-table col:first-child{min-width:260px}\n/* 任务列表是扫描入口：标题与次行各占一行，完整内容仍可在详情读取。 */\n.saker-wb-v2 .saker-wb-task-table .saker-wb-cell-main,\n.saker-wb-v2 .saker-wb-task-table .saker-wb-cell-sub{-webkit-line-clamp:1}\n.saker-wb-v2 .saker-wb-task-table td{height:34px;padding-block:4px}\n.saker-wb-v2 .saker-wb-task-table td:nth-child(3){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-v2 .saker-wb-pager{position:sticky;bottom:0;z-index:3;margin-top:0;padding:8px 12px;background:var(--dsh-bg-secondary,Canvas);border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));justify-content:space-between}\n.saker-wb-workgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;min-width:0}\n.saker-wb-workgrid.has-detail{grid-template-columns:minmax(480px,1fr) minmax(340px,38%)}\n.saker-wb-workgrid.is-detail-only{grid-template-columns:minmax(0,1fr)}\n.saker-wb-listpane,.saker-wb-detailpane{min-width:0}\n.saker-wb-detailpane{position:sticky;top:0}\n.saker-wb-workgrid.is-detail-only .saker-wb-listpane{display:none}\n.saker-wb-workgrid.is-detail-only .saker-wb-detailpane{position:static}\n.saker-wb-detailback{display:none}\n.saker-wb-detailback{margin:0 0 8px;justify-self:start}\n.saker-wb-inspector{border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:8px;background:var(--dsh-bg-primary,Canvas);min-width:0;overflow:hidden;display:flex;flex-direction:column;max-height:calc(100dvh - 250px)}\n.saker-wb-workgrid.is-detail-only .saker-wb-inspector{max-height:none}\n.saker-wb-inspector-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.2));min-width:0}\n.saker-wb-inspector-head>.saker-wb-row{flex-shrink:0}\n.saker-wb-inspector-title{min-width:0}\n.saker-wb-inspector-title h2{margin:0;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-weight:700;overflow-wrap:anywhere;outline:none}\n.saker-wb-inspector-body{padding:12px;overflow:auto;min-height:120px;scrollbar-gutter:stable}\n.saker-wb-inspector-foot{padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.2));display:flex;flex-wrap:wrap;gap:8px;background:var(--dsh-bg-secondary,Canvas)}\n.saker-wb-inspect-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:8px 12px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-inspect-tab{min-height:32px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--saker-muted);padding:4px 8px;border-radius:6px;font:inherit;font-size:var(--dsh-content-font-size-secondary,.93em);cursor:pointer}\n.saker-wb-inspect-tab.active{border-bottom-color:var(--saker-accent);color:var(--saker-accent);font-weight:700}\n.saker-wb-inspector h3{font-size:var(--dsh-content-font-size,1em);margin:12px 0 8px;font-weight:700;line-height:1.5}\n.saker-wb-inspector p{margin:8px 0;line-height:1.5}\n.saker-wb-chiprow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px}\n.saker-wb-summary{font-size:var(--dsh-content-font-size,1em);line-height:1.5}\n.saker-wb-metadl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;margin:8px 0;font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-metadl dt{color:var(--saker-muted);white-space:nowrap}\n.saker-wb-metadl dd{margin:0;overflow-wrap:anywhere;line-height:1.5}\n.saker-wb-detailsec{border-top:1px solid var(--dsh-border,rgba(127,127,127,.16));padding-top:4px;margin-top:8px}\n.saker-wb-original{margin:8px 0;padding:12px;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 80%,CanvasText 20%);border:1px solid var(--dsh-border,rgba(127,127,127,.2));border-radius:6px;white-space:pre;overflow:auto;max-height:360px;font-family:Consolas,\"Cascadia Mono\",monospace;font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-linklist{display:flex;flex-direction:column}\n.saker-wb-linkrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-height:38px;padding:4px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.15));min-width:0}\n.saker-wb-linkrow:first-child{border-top:0}\n.saker-wb-linkrow .saker-wb-cell-main{white-space:normal;overflow-wrap:anywhere}\n.saker-wb-linkrow .saker-wb-cell-main{display:flex;flex-direction:column;gap:2px;min-width:0}\n.saker-wb-linkrow .saker-wb-cell-main strong,.saker-wb-linkrow .saker-wb-cell-main small{display:block;white-space:normal;overflow-wrap:anywhere;word-break:break-word}\n.saker-target-project{display:grid;gap:8px;padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-target-card{display:grid;gap:4px;width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent);color:inherit;padding:8px 12px;font:inherit;cursor:pointer}\n.saker-target-card:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-target-card small{font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-history{padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.15))}\n.saker-wb-history:first-child{border-top:0}\n.saker-wb-history small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-history p{margin:4px 0 0}\n.saker-wb-callout{padding:8px 12px;margin:8px 0;border-left:3px solid var(--saker-accent);background:var(--saker-accent-faint);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-skeleton{display:flex;flex-direction:column;gap:8px;padding:4px 0 8px}\n.saker-wb-skeleton-line{display:block;height:12px;border-radius:4px;background:var(--dsh-bg-hover,rgba(127,127,127,.14));width:86%}\n.saker-wb-skeleton-line.wide{width:100%;height:16px}.saker-wb-skeleton-line.short{width:52%}\n.saker-wb-gap-list{padding:0 12px 8px}\n.saker-wb-gap-list p{margin:4px 0;font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-wb-mocknote{grid-column:1/-1;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;padding:4px 0 0}\n.saker-wb-taskpage{padding-top:0}\n.saker-wb-task-head{position:sticky;top:0;z-index:5;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0 8px;margin:0 0 8px;background:var(--dsh-bg-primary,Canvas);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-task-headmain{min-width:0}\n.saker-wb-task-title{margin:8px 0 0;font-size:calc(var(--dsh-content-font-size,1em) * 1.3);line-height:1.5;font-weight:740;overflow-wrap:anywhere}\n.saker-wb-task-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:620px}\n.saker-wb-taskgrid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.75fr);gap:12px;align-items:start}\n.saker-wb-graph-links{margin-top:12px}\n.saker-wb-linkrow[class]{font:inherit}\nbutton.saker-wb-linkrow{width:100%;border-left:0;border-right:0;border-bottom:0;background:transparent;color:inherit;text-align:left;cursor:pointer}\nbutton.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-filelist{max-height:280px;overflow:auto;padding:8px 12px;font-family:Consolas,\"Cascadia Mono\",monospace;font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-file{padding:4px 0;overflow-wrap:anywhere;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}\n.saker-wb-handoff .saker-wb-taskgrid{margin-top:12px}\n.saker-wb-advanced summary{cursor:pointer;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-v2 :focus-visible{outline:2px solid var(--saker-accent);outline-offset:2px}\n.saker-wb-v2 .saker-wb-empty{padding:16px;border-style:solid;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 82%,CanvasText 18%)}\n.saker-wb-v2 .saker-wb-error{padding:12px;background:var(--saker-bad-bg)}\n@media(max-width:760px){.saker-wb-page{padding:12px}.saker-wb-dash-next,.saker-wb-taskgrid{grid-template-columns:1fr}.saker-wb-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.saker-wb-fact:nth-child(3){border-left:0}.saker-wb-intro{align-items:flex-start;flex-direction:column}.saker-wb-intro-actions{justify-content:flex-start}.saker-wb-context-note{display:none}.saker-wb-task-head{position:static;flex-direction:column}.saker-wb-task-actions{justify-content:flex-start;max-width:none}.saker-wb-workgrid.has-detail{grid-template-columns:1fr}.saker-wb-detailpane{position:static}}\n@container (width < 900px){.saker-wb-v2 .saker-wb-nav{display:none}.saker-wb-v2 .saker-wb-mobile-nav{display:block}}\n\n.saker-methods-page{display:flex;flex-direction:column;gap:12px;min-width:0}\n\n.dsh-materials-import[popover]{margin:0}\n\n.dsh-chat-setup .saker-method-quick-picker{\n  width:min(420px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px));\n  max-height:min(440px,var(--dsh-chat-overlay-max-height,70vh));\n}\n.saker-method-quick-picker .saker-work-mode-grid{grid-template-columns:minmax(0,1fr);gap:8px}\n.saker-method-quick-picker .saker-work-mode{padding:13px 14px}\n.saker-method-quick-picker .saker-method-quick-status{margin:0 0 6px}\n.saker-method-quick-picker .saker-method-choicebar{margin-bottom:6px}\n.saker-method-quick-list{display:grid;gap:4px;min-height:0;overflow:auto;padding:2px}\n.saker-method-quick-list button{display:grid;gap:2px;text-align:left;width:100%;min-width:0}\n.saker-method-quick-list button span{display:flex;gap:8px;justify-content:space-between;align-items:center}\n.saker-method-quick-list button small{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}\n.saker-method-quick-picker button[aria-pressed=true]{\n  background:var(--dsw-alias-state-business-primary-alpha,rgba(75,116,217,.10));\n  border-color:var(--dsw-alias-state-business-primary,#4b74d9);\n}\n.saker-methods-modebar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%));font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-methods-layout{display:grid;grid-template-columns:minmax(220px,290px) minmax(0,1fr);gap:12px;min-height:0}\n.saker-methods-list,.saker-method-detail{min-width:0;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:10px;background:var(--dsh-bg-primary,Canvas);padding:12px}\n.saker-methods-list{display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:calc(100vh - 250px)}\n.saker-methods-list h2,.saker-method-detail h2{margin:0;font-size:var(--dsh-content-font-size,1em)}\n.saker-method-card,.saker-method-row{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;color:inherit;background:transparent;border:1px solid transparent;border-radius:8px;padding:8px;cursor:pointer;font:inherit}\n.saker-method-card:hover,.saker-method-row:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.09))}\n.saker-method-card.selected,.saker-method-row.selected{border-color:var(--saker-accent);background:var(--saker-accent-soft)}\n.saker-method-card strong,.saker-method-row strong{font-size:var(--dsh-content-font-size,1em)}\n.saker-method-card span{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-method-card p,.saker-method-card small,.saker-method-row small{margin:0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);white-space:normal}\n.saker-method-detail{display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:calc(100vh - 250px)}\n.saker-method-detail h3{margin:8px 0 0;font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-method-detail p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.saker-method-editor{display:flex;flex-direction:column;gap:8px}\n.saker-method-editor-actions{position:sticky;top:0;z-index:2;margin:0 0 4px;padding:8px 0;background:var(--dsh-bg-primary,Canvas);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-method-choicebar{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}\n.saker-method-next{display:flex;align-items:center;gap:8px;min-width:0;margin:8px 0;padding:9px 10px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.2));border-radius:8px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-method-next span,.saker-method-next small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-method-next strong{min-width:0;flex:1;overflow-wrap:anywhere}\n.saker-method-next small{flex:none}\n.saker-kb-import{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0 0 12px}\n.saker-kb-import>.saker-wb-btn{position:relative;cursor:pointer}\n.saker-kb-subtabs{display:flex;gap:8px;margin:0 0 12px}\n.saker-kb-preview{display:grid;gap:8px;margin:0 0 12px;padding:16px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.22));border-radius:12px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-kb-preview-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 8px;min-width:0;padding:6px 0;border-top:1px solid var(--saker-border-subtle,rgba(127,127,127,.12))}\n.saker-kb-preview-row small{grid-column:2;color:var(--saker-muted);overflow-wrap:anywhere}\n.saker-kb-batches{display:grid;gap:8px;margin:0 0 12px;padding:12px 14px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.22));border-radius:10px;min-width:0}\n.saker-kb-batch-list{display:grid;gap:6px;min-width:0}\n.saker-kb-batch-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;min-width:0;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-kb-batch-row>span{min-width:0;overflow-wrap:anywhere}\n.saker-kb-batch-row>button{flex:none}\n.saker-kb-detailbody{display:grid;gap:12px;min-width:0}\n.saker-kb-remove{display:grid;gap:8px;min-width:0;padding:12px 14px;border:1px solid color-mix(in srgb,var(--saker-danger,#c62828) 42%,transparent);border-radius:10px;background:color-mix(in srgb,var(--saker-danger,#c62828) 5%,var(--library-background,Canvas))}\n.saker-kb-remove strong,.saker-kb-remove p{margin:0;overflow-wrap:anywhere}\n.saker-kb-remove p{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb .saker-wb-table td,.saker-kb .saker-wb-card{min-width:0}\n.saker-kb .saker-wb-cell-main,.saker-kb .saker-wb-cell-sub{overflow-wrap:anywhere}\n@container (max-width:760px){\n  .saker-kb-preview{padding:12px}\n  .saker-kb-batch-row{grid-template-columns:minmax(0,1fr) auto}\n  .saker-kb-batch-row>span:nth-child(2){grid-column:1 / -1}\n  .saker-kb-import{align-items:stretch}\n}\n.saker-method-mode{border:1px solid var(--dsh-border,rgba(127,127,127,.3));border-radius:999px;background:transparent;color:inherit;padding:4px 8px;cursor:pointer;font:inherit}\n.saker-method-mode.is-active{border-color:var(--saker-accent);background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:600}\n.saker-method-legacy,.saker-method-grid,.saker-method-mine{display:flex;flex-direction:column;gap:8px;margin:8px 0}\n.saker-method-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}\n.saker-method-card{background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%));border-color:var(--dsh-border,rgba(127,127,127,.22));min-height:150px}\n.saker-method-card.is-selected{border-color:var(--saker-accent)}\n.saker-method-card-head{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%}\n.saker-method-card-head strong,.saker-method-row strong{min-width:0;overflow-wrap:anywhere}\n.saker-method-card-head>span{flex:none}\n.saker-method-actions{display:flex;flex-wrap:wrap;gap:4px;margin-top:auto;padding-top:8px}\n.saker-method-actions button,.saker-method-legacy button{border:1px solid var(--dsh-border,rgba(127,127,127,.3));border-radius:6px;background:transparent;color:inherit;padding:5px 8px;cursor:pointer;font:inherit}\n.saker-method-actions button.is-primary{border-color:var(--saker-accent);background:var(--saker-accent);color:var(--saker-accent-fg,white)}\n.saker-method-mine h3,.saker-method-editor-head strong{margin:0}\n.saker-wb-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}\n.saker-wb-fields .saker-field{margin:8px 0;min-width:0}\n@media (max-width:700px){.saker-wb-fields{grid-template-columns:minmax(0,1fr)}}\n.saker-method-row{width:100%;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.16));flex-direction:row;justify-content:space-between;align-items:center}\n.saker-method-row>div{display:flex;flex-direction:column;gap:0}\n@media (max-width:900px){.saker-methods-layout{grid-template-columns:1fr}.saker-methods-list,.saker-method-detail{max-height:none}.saker-method-detail{order:-1}.saker-method-editor-actions{top:0}}\n@container (max-width:860px){.saker-wb-workgrid.has-detail{grid-template-columns:1fr}.saker-wb-workgrid.has-detail .saker-wb-listpane{display:none}.saker-wb-detailpane{position:static}.saker-wb-inspector{max-height:calc(100dvh - 286px)}}\n@container (max-width:860px){.saker-wb-detailback{display:inline-flex}}\n@container (max-width:700px){.saker-wb-dash-next,.saker-wb-taskgrid{grid-template-columns:1fr}.saker-wb-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@container (max-width:820px){\n  .saker-traffic-table .saker-http-time-col{display:none}\n  .saker-traffic-table{table-layout:auto}\n  .saker-http-subtime{display:inline}\n}\n.saker-roles-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,38%);gap:12px;align-items:start}\n.saker-roles-detailpane{position:sticky;top:0;min-width:0}\n@container (max-width:700px){.saker-roles-layout{grid-template-columns:1fr}.saker-roles-detailpane{position:static;order:-1}}\n@media(max-width:640px){.saker-wb-v2 .saker-wb-context{padding:0 8px}.saker-wb-crumb span{white-space:nowrap}.saker-wb-v2 .saker-wb-table .saker-col-secondary{display:none}.saker-wb-v2 .saker-wb-table td,.saker-wb-v2 .saker-wb-table th{padding-inline:8px}.saker-wb-inspector-head{flex-wrap:wrap}.saker-wb-actionrow{grid-template-columns:1fr}.saker-wb-actionrow .saker-wb-btn{justify-self:start}.saker-wb-metadl{grid-template-columns:1fr}.saker-wb-metadl dt{font-weight:650;margin-top:4px}}\n\n/* 2026-11-30 usability pass: keep the Saker chrome out of the content's way.\n   The host already owns a 280px navigation rail, so a second 248px rail at a\n   ~1000px workbench left only ~750px for real work. Between 900 and 1450px the\n   Saker navigation becomes a compact top strip; narrower layouts fall back to\n   the existing native select. */\n.saker-wb-v2{\n  --saker-ui-size:var(--dsh-content-font-size,14px);\n  --saker-label-size:var(--dsh-content-font-size-secondary,calc(var(--saker-ui-size) * .93));\n  --saker-surface-muted:color-mix(in srgb,var(--dsh-bg-primary,Canvas) 97%,var(--dsh-text-primary,CanvasText) 3%);\n  --saker-surface-raised:var(--dsh-bg-primary,Canvas);\n  --saker-border-subtle:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 13%,transparent);\n  --saker-graph-edge:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 48%,var(--dsh-bg-primary,Canvas));\n  --saker-muted:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 73%,var(--dsh-bg-primary,Canvas));\n  flex-direction:column;background:var(--dsh-bg-primary,Canvas);font-size:var(--saker-ui-size)\n}\n.saker-wb-v2 .saker-wb-nav{\n  width:220px;flex-basis:220px;padding:8px;gap:8px;\n  background:var(--dsh-bg-secondary,var(--saker-surface-muted));\n  border-right-color:var(--saker-border-subtle)\n}\n.saker-wb-v2 .saker-wb-brand{min-height:42px;padding:8px 12px;border-radius:10px;background:var(--saker-surface-raised);border:1px solid var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-navgroup{gap:4px}\n.saker-wb-v2 .saker-wb-navbtn{height:34px;border-radius:6px;color:var(--dsh-text-primary,CanvasText)}\n.saker-wb-v2 .saker-wb-navbtn svg{color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 6%,transparent)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:color-mix(in srgb,var(--saker-accent) 9%,var(--dsh-bg-primary,Canvas));\n  color:var(--dsh-text-primary,CanvasText);font-weight:650;\n  box-shadow:inset 3px 0 0 var(--saker-accent)\n}\n.saker-wb-v2 .saker-wb-navbtn.active svg{color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-navfoot{border-top-color:var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-main{container-type:inline-size;background:var(--dsh-bg-primary,Canvas)}\n.saker-wb-v2 .saker-wb-context{height:44px;min-height:44px;background:var(--saker-surface-raised);border-bottom-color:var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-scroll{\n  background:color-mix(in srgb,var(--saker-surface-raised) 98%,var(--dsh-text-primary,CanvasText) 2%)\n}\n.saker-wb-v2 .saker-wb-page{padding:16px 24px}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-wb-page .saker-wb-intro.saker-wb-intro-brand .saker-wb-eyebrow{display:none}\n.saker-wb-v2 .saker-wb-intro{gap:12px;margin-bottom:12px;align-items:center}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.714);letter-spacing:-.01em}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title,.saker-wb-v2 .saker-wb-task-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.571);line-height:1.5}\n.saker-wb-v2 .saker-wb-page-sub{max-width:76ch;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-btn{background:var(--saker-surface-raised);border-color:var(--saker-border-subtle);font-size:var(--saker-ui-size);font-weight:520}\n.saker-wb-v2 .saker-wb-btn.subtle{background:transparent;border-color:transparent;color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-btn:hover{background:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 6%,var(--dsh-bg-primary,Canvas))}\n.saker-wb-v2 .saker-wb-btn.primary{background:var(--saker-accent);border-color:var(--saker-accent);color:var(--saker-accent-text)}\n.saker-wb-v2 .saker-wb-tabbar{border-bottom-color:var(--saker-border-subtle);margin-bottom:12px}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab{border-radius:6px;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab.active{\n  background:color-mix(in srgb,var(--saker-accent) 7%,var(--dsh-bg-primary,Canvas));\n  color:var(--dsh-text-primary,CanvasText);box-shadow:inset 0 -2px 0 var(--saker-accent)\n}\n.saker-wb-v2 .saker-wb-toolbar{gap:12px;padding:0 0 12px}\n.saker-wb-v2 .saker-wb-search,.saker-wb-v2 .saker-wb-toolbar select{\n  background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)\n}\n.saker-wb-v2 .saker-wb-empty,.saker-wb-v2 .saker-wb-band,.saker-wb-v2 .saker-wb-card{\n  background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)\n}\n.saker-methods-page{gap:12px}\n.saker-wb-v2 .saker-wb-scroll>.saker-methods-page{width:100%;max-width:1480px;margin:0 auto;padding:16px 24px;min-height:100%}\n.saker-methods-tools{display:grid;grid-template-columns:max-content minmax(260px,1fr);gap:12px;align-items:center;min-width:0}\n.saker-methods-tools>.saker-wb-toolbar{padding:0;margin:0;min-width:0}\n.saker-methods-tools .saker-wb-search{max-width:none;height:34px}\n.saker-methods-modebar{\n  min-height:34px;padding:8px 12px;border-radius:8px;background:var(--saker-surface-raised);\n  border-color:var(--saker-border-subtle);white-space:nowrap\n}\n.saker-methods-layout{grid-template-columns:minmax(240px,300px) minmax(0,1fr);gap:16px;align-items:start}\n.saker-methods-list,.saker-method-detail{\n  padding:12px;border-radius:10px;border-color:var(--saker-border-subtle);background:var(--saker-surface-raised);\n  box-shadow:0 1px 2px rgba(0,0,0,.035)\n}\n.saker-methods-list{max-height:clamp(420px,calc(100dvh - 330px),640px);gap:12px}\n.saker-method-detail{max-height:clamp(420px,calc(100dvh - 330px),640px)}\n.saker-methods-list .saker-method-card{min-height:0;padding:12px;border-radius:9px;background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)}\n.saker-methods-list .saker-method-card p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.5}\n.saker-methods-list .saker-method-card small{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}\n.saker-method-card.selected,.saker-method-card.is-selected,.saker-method-row.selected{\n  border-color:color-mix(in srgb,var(--saker-accent) 42%,var(--saker-border-subtle));\n  background:color-mix(in srgb,var(--saker-accent) 6%,var(--saker-surface-raised));\n  box-shadow:inset 3px 0 0 var(--saker-accent)\n}\n.saker-method-detail h2{font-size:calc(var(--dsh-content-font-size,1em) * 1.15);line-height:1.5}\n.saker-method-detail h3{margin-top:16px;color:var(--saker-muted);font-weight:650}\n.saker-method-detail p{line-height:1.5;color:var(--dsh-text-primary,CanvasText)}\n.saker-method-detail>.saker-wb-eyebrow{color:var(--saker-muted);font-weight:600}\n@container (width >= 900px){\n  .saker-wb-v2 .saker-wb-nav{\n    width:100%;height:54px;flex:0 0 54px;flex-direction:row;align-items:center;gap:12px;\n    padding:8px 12px;border-right:0;border-bottom:1px solid var(--saker-border-subtle);overflow-x:auto;overflow-y:hidden;\n    background:var(--saker-surface-raised)\n  }\n  .saker-wb-v2 .saker-wb-brand{min-height:36px;padding:0 12px 0 0;border:0;border-right:1px solid var(--saker-border-subtle);border-radius:0;background:transparent;flex:0 0 auto}\n  .saker-wb-v2 .saker-wb-navtoggle{display:none}\n  .saker-wb-v2 .saker-wb-navgroup{flex:0 0 auto;flex-direction:row;gap:4px}\n  .saker-wb-v2 .saker-wb-group,.saker-wb-v2 .saker-wb-navfoot{display:none}\n  .saker-wb-v2 .saker-wb-navbtn{width:auto;height:36px;padding:0 12px;white-space:nowrap}\n  .saker-wb-v2 .saker-wb-navbtn.active{box-shadow:none;color:var(--saker-accent)}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-nav{width:100%;height:54px;flex-basis:54px;padding:8px 12px}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-brand-name,.saker-wb-v2.is-nav-collapsed .saker-wb-navlabel{display:inline}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-navbtn{justify-content:flex-start;padding:0 12px}\n  .saker-wb-v2 .saker-wb-context.is-top-level,.saker-wb-v2 .saker-wb-mobile-nav{display:none}\n}\n@container (max-width:880px){\n  .saker-methods-layout{grid-template-columns:minmax(0,1fr)}\n  .saker-methods-list,.saker-method-detail{max-height:none}\n  .saker-method-detail{order:-1}\n}\n@container (max-width:640px){\n  .saker-methods-tools{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-wb-page{padding:12px}\n  .saker-wb-v2 .saker-wb-scroll>.saker-methods-page{padding:12px}\n  .saker-wb-v2 .saker-wb-intro{align-items:flex-start;flex-direction:column}\n  .saker-wb-v2 .saker-wb-intro-actions{width:100%;justify-content:flex-start}\n  .saker-methods-list .saker-method-card p{display:none}\n}\n\n/* 2026-12-01 workbench structure pass: shared card body geometry and the\n   four-part target overview. Keep the host-owned navigation and type scale. */\n.saker-wb-v2{--saker-card-pad:18px}\n.saker-wb-with-gap{display:grid;gap:12px;min-width:0}\n.saker-wb-cardbody{padding:var(--saker-card-pad);min-width:0}\n.saker-wb-v2 .saker-wb-bandhead{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-bandfoot{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-actions{padding:0 var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-toolbar{padding:0 var(--saker-card-pad) 12px;margin:0}\n.saker-wb-v2 .saker-wb-band>.saker-wb-metadl{padding:var(--saker-card-pad);margin:0}\n.saker-wb-v2 .saker-wb-band>.saker-wb-empty,\n.saker-wb-v2 .saker-wb-band>.saker-wb-notice,\n.saker-wb-v2 .saker-wb-band>.saker-wb-callout{margin:var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-filelist{padding:var(--saker-card-pad)}\n.saker-wb-cardbody>.saker-wb-toolbar{padding:0;margin:0 0 12px}\n.saker-wb-cardbody>.saker-wb-metadl{margin:0}\n.saker-wb-cardbody>.saker-wb-notice,\n.saker-wb-cardbody>.saker-wb-callout{margin:0 0 12px}\n.saker-wb-cardbody>.saker-wb-empty{margin:0}\n.saker-wb-cards{gap:12px}\n.saker-wb-v2 .saker-wb-inspector-head{padding:12px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-inspector-body{padding:var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-inspect-tabs{padding:8px var(--saker-card-pad) 0}\n.saker-wb-v2 .saker-wb-inspector-foot{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-methods-list,.saker-wb-v2 .saker-method-detail{padding:var(--saker-card-pad)}\n.saker-wb-longvalue{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}\n.saker-wb-original{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}\n.saker-wb-logrow{min-width:0;padding:12px;border:1px solid var(--saker-border-subtle);border-radius:8px;background:var(--saker-surface-raised)}\n.saker-wb-logrow .saker-wb-cell-sub{overflow-wrap:anywhere;white-space:normal}\n.saker-wb-home-overview{display:grid;gap:16px;min-width:0}\n.saker-overview-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\n.saker-overview-metric{display:grid;gap:4px;min-width:0;min-height:98px;padding:12px 16px;border:1px solid var(--saker-border-subtle);\n  border-radius:11px;background:var(--saker-surface-raised);color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-overview-metric:hover{background:color-mix(in srgb,var(--saker-accent) 4%,var(--saker-surface-raised));border-color:var(--saker-accent-soft)}\n.saker-overview-label{display:flex;align-items:center;gap:8px;min-width:0;font-weight:580}\n.saker-overview-label svg{flex:none;color:var(--saker-muted)}\n.saker-overview-metric[data-saker-metric=\"running\"] .saker-overview-label svg{color:var(--saker-accent)}\n.saker-overview-metric[data-saker-metric=\"review\"] .saker-overview-label svg,\n.saker-overview-metric[data-saker-metric=\"attention\"] .saker-overview-label svg{color:var(--saker-warn)}\n.saker-overview-metric[data-saker-metric=\"verified\"] .saker-overview-label svg{color:var(--saker-ok)}\n.saker-overview-metric[data-saker-metric=\"assets\"] .saker-overview-label svg,\n.saker-overview-metric[data-saker-metric=\"http\"] .saker-overview-label svg{color:var(--saker-accent)}\n.saker-overview-metric strong{font-size:1.65em;line-height:1.5;font-variant-numeric:tabular-nums;font-weight:660}\n.saker-overview-secondary{grid-template-columns:minmax(0,3fr) minmax(260px,2fr);align-items:start}\n.saker-overview-columns{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(250px,1fr);gap:12px;align-items:start}\n.saker-overview-panel{min-width:0;overflow:hidden}\n.saker-overview-panel .saker-wb-bandhead{min-height:46px;padding-block:8px}\n.saker-severity-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}\n.saker-severity-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0;\n  padding:8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);\n  color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-severity-item:hover{border-color:var(--saker-accent-soft);background:var(--saker-surface-muted)}\n.saker-severity-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-severity-item strong{font-variant-numeric:tabular-nums}\n.saker-severity-dot{width:8px;height:8px;border-radius:50%;background:var(--saker-muted)}\n.saker-severity-item[data-severity=\"critical\"] .saker-severity-dot{background:var(--saker-bad)}\n.saker-severity-item[data-severity=\"high\"] .saker-severity-dot{background:var(--saker-warn)}\n.saker-severity-item[data-severity=\"medium\"] .saker-severity-dot{background:#b98b24}\n.saker-severity-item[data-severity=\"low\"] .saker-severity-dot{background:var(--saker-ok)}\n.saker-token-summary{display:grid;gap:12px}\n.saker-token-total{display:grid;gap:4px}\n.saker-token-total>strong{font-size:1.5em;line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-token-four{display:flex;flex-wrap:wrap;gap:8px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-token-four .is-input{color:var(--saker-accent)}\n.saker-token-four .is-cache-read{color:var(--saker-ok)}\n.saker-token-four .is-cache-write{color:#8a6bb8}\n.saker-token-four .is-output{color:var(--saker-warn)}\n.saker-token-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:4px;min-height:72px}\n.saker-token-day{display:grid;grid-template-rows:40px auto auto;justify-items:center;gap:4px;min-width:0;padding:4px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-token-day:hover,.saker-token-day.active{background:var(--saker-accent-faint);border-color:var(--saker-accent-soft)}\n.saker-token-bar{display:block;align-self:end;width:min(24px,70%);min-height:3px;border-radius:4px 4px 0 0;background:var(--saker-accent)}\n.saker-token-day small,.saker-token-day span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size);font-variant-numeric:tabular-nums}\n.saker-wb-round-switch{display:flex;align-items:center;gap:8px;margin:8px 0 0;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-wb-round-switch select{min-width:180px;height:32px;padding:0 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);color:inherit;font:inherit}\n.saker-wb-v2 .saker-wb-task-table th{background:var(--saker-surface-muted);color:var(--saker-muted);font-weight:580}\n.saker-wb-v2 .saker-wb-task-table td{padding-block:8px;border-top-color:var(--saker-border-subtle)}\n.saker-wb-task-result .saker-wb-cell-main{font-variant-numeric:tabular-nums}\n.saker-overview-attention-list{display:grid;padding:0 12px}\n.saker-overview-attention-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;padding:8px 0;border:0;border-top:1px solid var(--saker-border-subtle);\n  background:transparent;color:inherit;min-width:0;font:inherit;text-align:left;cursor:pointer}\n.saker-overview-attention-row:first-child{border-top:0}\n.saker-overview-attention-row:hover .saker-overview-attention-text strong{color:var(--saker-accent)}\n.saker-overview-attention-icon{display:grid;place-items:center;width:26px;height:26px;border-radius:6px;color:var(--saker-warn);background:var(--saker-warn-bg)}\n.saker-overview-attention-text{min-width:0;display:grid;gap:4px}\n.saker-overview-attention-text strong{font-weight:620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-overview-reason{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;white-space:normal}\n.saker-wb-overview-empty{margin:0;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow{display:flex;align-items:center;gap:8px;letter-spacing:.12em;font-weight:650}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro.saker-wb-intro-brand .saker-wb-eyebrow{display:flex}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow::before{content:\"\";width:7px;height:7px;border-radius:50%;background:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-intro h1{font-size:calc(var(--dsh-content-font-size,14px) * 1.714);letter-spacing:-.02em;line-height:1.5}\n.saker-wb-v2 .saker-wb-intro .saker-wb-page-sub{max-width:760px;margin-top:4px;line-height:1.5}\n.saker-ov{display:grid;gap:16px;min-width:0}\n.saker-ov-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\n.saker-ov-metric{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start;min-width:0;\n  padding:12px 16px;border:1px solid var(--saker-border-subtle);border-left:4px solid var(--metric-color);\n  border-radius:12px;background:var(--saker-surface-raised);color:inherit;font:inherit;text-align:left;cursor:pointer;\n  box-shadow:0 1px 2px color-mix(in srgb,var(--dsh-text-primary,CanvasText) 4%,transparent)}\n.saker-ov-metric:hover{background:var(--saker-surface-muted);border-color:color-mix(in srgb,var(--metric-color) 36%,var(--saker-border-subtle))}\n.saker-ov-iconwell{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;flex:none;\n  color:var(--metric-color);background:color-mix(in srgb,var(--metric-color) 12%,var(--saker-surface-raised))}\n.saker-ov-metrictext{display:grid;gap:4px;min-width:0}\n.saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.93);line-height:1.5;font-weight:650;font-variant-numeric:tabular-nums}\n.saker-ov-reviewlinks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px}\n.saker-ov-reviewlink{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;\n  padding:8px 12px;border:1px solid var(--saker-border-subtle);border-radius:10px;\n  background:var(--saker-surface);color:var(--saker-ink);font:inherit;text-align:left;cursor:pointer}\n.saker-ov-reviewlink span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\n  color:var(--saker-ink-muted);font-size:calc(var(--dsh-content-font-size,14px) * .86)}\n.saker-ov-reviewlink strong{font-variant-numeric:tabular-nums;font-size:calc(var(--dsh-content-font-size,14px) * 1.14)}\n.saker-ov-reviewlink:hover{background:var(--saker-surface-muted);border-color:color-mix(in srgb,var(--sk-accent,#5b5bd6) 28%,var(--saker-border-subtle))}\n.saker-ov-meta{color:var(--saker-muted);font-size:var(--saker-label-size);line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-ov-charts{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:16px;align-items:stretch}\n.saker-ov-card,.saker-ov-findingscard,.saker-ov-priority{min-width:0;border:1px solid var(--saker-border-subtle);border-radius:12px;\n  background:var(--saker-surface-raised);overflow:hidden}\n.saker-ov-card{display:flex;flex-direction:column}\n.saker-ov-cardhead{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:8px 16px;\n  border-bottom:1px solid var(--saker-border-subtle)}\n.saker-ov-cardhead h2{display:flex;align-items:center;gap:8px;margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.14);line-height:1.5;font-weight:660}\n.saker-ov-titleicon{display:grid;place-items:center;width:28px;height:28px;border-radius:8px;color:var(--saker-accent);\n  background:var(--saker-accent-faint)}\n.saker-ov-chip{padding:4px 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-donutwrap{display:grid;grid-template-columns:minmax(150px,.9fr) minmax(0,1fr);gap:16px;align-items:center;padding:12px 16px 16px}\n.saker-ov-donutcard .saker-ov-donutwrap{flex:1}\n.saker-ov-donut{display:block;width:100%;max-width:188px;height:auto;margin-inline:auto}\n.saker-ov-donut-number{fill:var(--dsh-text-primary,CanvasText);font-size:calc(var(--dsh-content-font-size,14px) * 2.43);font-weight:700;letter-spacing:-.04em}\n.saker-ov-donut-caption{fill:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-legend{display:grid;gap:4px;min-width:0}\n.saker-ov-legendrow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;padding:4px 8px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-ov-legendrow:hover:not(:disabled){background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-ov-legendrow:disabled{opacity:.5;cursor:default}\n.saker-ov-legendrow strong{font-variant-numeric:tabular-nums}\n.saker-ov-severity{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-size:var(--saker-label-size)}\n.saker-ov-severity i{width:8px;height:8px;border-radius:2px;flex:none}\n.saker-ov-token{padding-bottom:12px}\n.saker-ov-token .saker-ov-cardhead{align-items:center}\n.saker-ov-token-total{display:flex;align-items:baseline;gap:4px;font-size:calc(var(--dsh-content-font-size,14px) * 1.29);font-weight:650;font-variant-numeric:tabular-nums}\n.saker-ov-token-total small{font-size:var(--saker-label-size);font-weight:520;color:var(--saker-muted)}\n.saker-ov-tokenplot{position:relative;display:grid;grid-template-columns:40px repeat(7,minmax(0,1fr));align-items:end;column-gap:4px;margin:12px 16px 0}\n.saker-ov-tokenplot::before{content:\"\";position:absolute;inset:0 0 20px 44px;pointer-events:none;\n  background:repeating-linear-gradient(to bottom,var(--saker-border-subtle) 0 1px,transparent 1px calc(100% / 3));border-bottom:1px solid var(--saker-border-subtle)}\n.saker-ov-tokenaxis{display:flex;height:80px;margin-bottom:24px;flex-direction:column;justify-content:space-between;\n  color:var(--saker-muted);font-size:calc(var(--saker-label-size) * .85);text-align:right;font-variant-numeric:tabular-nums}\n.saker-ov-tokenday{position:relative;display:grid;grid-template-rows:80px 20px;justify-items:center;min-width:0;padding:0 4px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-ov-tokenday:hover,.saker-ov-tokenday[aria-pressed=true]{background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-ov-tokenstack{display:flex;flex-direction:column-reverse;align-self:end;width:min(30px,66%);overflow:hidden;border-radius:3px 3px 0 0}\n.saker-ov-tokenstack i{display:block;width:100%;min-height:0}\n.saker-token-input{background:#4c7bef}\n.saker-token-read{background:#3f9b91}\n.saker-token-write{background:#a0cfc5}\n.saker-token-output{background:#8a68c4}\n.saker-ov-tokenlegend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 16px 0;padding-top:8px;\n  border-top:1px solid var(--saker-border-subtle)}\n.saker-ov-tokenlegend div{min-width:0}\n.saker-ov-tokenlegend span{display:flex;align-items:center;gap:4px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-tokenlegend i{width:7px;height:7px;border-radius:2px}\n.saker-ov-tokenlegend strong{display:block;font-size:var(--saker-ui-size);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-ov-tokennote{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;margin:4px 16px 0;\n  color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-textbtn{border:0;background:transparent;color:var(--saker-accent);font:inherit;font-weight:600;padding:4px 8px;border-radius:6px;cursor:pointer}\n.saker-ov-textbtn:hover{background:var(--saker-accent-faint)}\n.saker-ov-findings{display:grid;grid-template-columns:minmax(0,2.55fr) minmax(250px,1fr);gap:16px}\n.saker-ov-findingssingle{display:block;margin-top:16px}\n.saker-ov-viewswitch{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--saker-border-subtle);\n  border-radius:8px;background:var(--saker-surface-muted)}\n.saker-ov-viewswitch button{border:1px solid transparent;border-radius:6px;background:transparent;color:var(--saker-muted);font:inherit;\n  font-size:var(--saker-label-size);font-weight:600;padding:4px 10px;cursor:pointer}\n.saker-ov-viewswitch button.active{background:var(--saker-surface-raised);color:var(--saker-accent);\n  border:1px solid color-mix(in srgb,var(--saker-accent) 28%,var(--saker-border-subtle))}\n.saker-ov-tablewrap{overflow-x:auto}\n.saker-ov-table{width:100%;border-collapse:collapse;table-layout:fixed}\n.saker-ov-table th{padding:8px 12px;background:var(--saker-surface-muted);color:var(--saker-muted);font-size:var(--saker-label-size);font-weight:580;text-align:left}\n.saker-ov-table td{padding:8px 12px;border-top:1px solid var(--saker-border-subtle);vertical-align:middle;overflow-wrap:anywhere}\n.saker-ov-table tr:hover td{background:var(--saker-surface-muted)}\n.saker-ov-record{border:0;background:transparent;color:inherit;padding:0;text-align:left;font:inherit;cursor:pointer}\n.saker-ov-record:hover strong{color:var(--saker-accent);text-decoration:underline;text-underline-offset:3px}\n.saker-ov-record strong{font-weight:630}\n.saker-ov-status{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size);font-weight:580}\n.saker-ov-status::before{content:\"\";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}\n.saker-ov-status.verified{color:var(--saker-accent)}\n.saker-ov-status.pending::before{background:var(--saker-warn)}\n.saker-ov-status.fixed{color:var(--saker-ok)}\n.saker-ov-scope{display:flex;align-items:baseline;gap:4px;min-width:0}\n.saker-ov-scope>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-ov-scope small{flex:none;color:var(--saker-muted)}\n.saker-ov-ledgerbadge{flex:none;border:1px solid var(--saker-line);border-radius:999px;padding:1px 7px;\n  color:var(--saker-muted);font-size:calc(var(--dsh-content-font-size,14px) * .78);line-height:1.5;white-space:nowrap}\n.saker-ov-priority{padding:0 0 12px;background:linear-gradient(155deg,color-mix(in srgb,var(--saker-warn) 6%,var(--saker-surface-raised)),var(--saker-surface-raised) 70%)}\n.saker-ov-prioritylist{display:grid;gap:8px;padding:12px 16px 0}\n.saker-ov-priorityitem{position:relative;display:grid;gap:4px;width:100%;padding:8px 24px 8px 12px;text-align:left;\n  border:1px solid color-mix(in srgb,var(--saker-warn) 18%,var(--saker-border-subtle));border-radius:6px;background:var(--saker-surface-raised);\n  color:inherit;font:inherit;cursor:pointer}\n.saker-ov-priorityitem::after{content:\"↗\";position:absolute;right:8px;top:50%;transform:translateY(-50%);color:var(--saker-muted)}\n.saker-ov-priorityitem:hover{border-color:color-mix(in srgb,var(--saker-warn) 42%,var(--saker-border-subtle))}\n.saker-ov-priorityitem strong{font-size:var(--saker-label-size);font-weight:620;line-height:1.5;overflow-wrap:anywhere}\n.saker-ov-priorityitem>span{display:flex;align-items:center;gap:8px;min-width:0}\n.saker-ov-priorityitem small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-empty{margin:0;padding:16px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-task-asset-bar{justify-content:flex-end;margin-bottom:8px}\n.saker-coverage-counts{margin-bottom:12px}\n.saker-wb-v2 .saker-wb-original{background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-wb-graph-links summary{cursor:pointer;padding:8px 12px;color:var(--saker-muted)}\n.saker-wb-nav-refresh{margin-inline-start:auto;flex:none}\n.saker-wb-v2 .saker-wb-navbtn,.saker-wb-v2 .saker-wb-tab,.saker-wb-v2 .saker-wb-search{font-size:var(--saker-ui-size)}\n.saker-wb-v2 .saker-wb-sub,.saker-wb-v2 .saker-wb-cell-sub,.saker-wb-v2 .saker-wb-metadl,.saker-wb-v2 .saker-graph-legend{font-size:var(--saker-label-size)}\n.saker-wb-v2 .saker-wb-band,.saker-wb-v2 .saker-wb-inspector,.saker-wb-v2 .saker-graph{border-radius:10px}\n.saker-asset-browser{display:grid;grid-template-columns:minmax(175px,225px) minmax(0,1fr);gap:16px;align-items:start;container-type:inline-size}\n.saker-asset-directory,.saker-asset-canvas{min-width:0}\n.saker-asset-directory{border:1px solid var(--saker-border-subtle);border-radius:10px;padding:8px;max-height:72vh;overflow:auto;background:var(--saker-surface-raised)}\n.saker-asset-directory .saker-wb-toolbar{margin:0;padding:4px 4px 8px}\n.saker-asset-directory .saker-wb-search{min-width:0;width:100%}\n.saker-wb-v2 .saker-asset-directory .saker-wb-pager{padding:8px 4px 0;background:var(--saker-surface-raised)}\n.saker-asset-directory-head{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-asset-select{display:none;min-width:0;width:100%;height:34px;padding:0 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);color:inherit;font:inherit}\n.saker-asset-entry{display:grid;gap:4px;width:100%;min-width:0;text-align:left;padding:8px;border:1px solid transparent;border-radius:7px;\n  color:inherit;background:transparent;font:inherit;cursor:pointer}\n.saker-asset-entry:hover{background:var(--saker-surface-muted)}\n.saker-asset-entry[aria-pressed=true]{background:var(--saker-accent-faint);border-color:color-mix(in srgb,var(--saker-accent) 34%,transparent)}\n.saker-asset-entry strong,.saker-asset-entry span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\n.saker-asset-entry strong{font-weight:650}\n.saker-asset-entry small{color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-asset-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 12px;overflow-wrap:anywhere}\n.saker-asset-heading h2,.saker-asset-heading p{margin:0}\n.saker-asset-heading h2{font-size:1.18em;font-weight:650}\n.saker-asset-heading-actions{display:flex;align-items:center;gap:12px;flex:0 0 auto}\n.saker-asset-source-link{border:0;background:transparent;color:var(--saker-accent);font:inherit;font-size:var(--saker-label-size);font-weight:650;cursor:pointer;white-space:nowrap}\n.saker-asset-source-link:hover{color:var(--sk-accent-strong,var(--saker-accent));text-decoration:underline}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs{margin:0 0 12px;background:transparent;border:0;padding:0;border-bottom:1px solid var(--sk-line);border-radius:0;gap:18px}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab{height:34px;padding:0 2px;border:0;border-radius:0;background:transparent;\n  border-bottom:2px solid transparent;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:600}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab:hover{background:transparent;color:var(--sk-ink)}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab.active{background:transparent;border-bottom-color:var(--sk-accent);color:var(--sk-accent)}\n.saker-asset-recordlink{border:0;background:transparent;padding:0;color:var(--sk-accent);font:inherit;font-weight:610;text-align:left;cursor:pointer}\n.saker-asset-recordlink:hover{text-decoration:underline}\n.saker-asset-endpointwrap{margin-top:2px;border:1px solid var(--sk-line);border-radius:10px;overflow:hidden}\n.saker-asset-endpointtable th{background:color-mix(in srgb,var(--sk-subtle) 72%,var(--sk-surface))}\n@container (width < 820px){\n  .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n  .saker-asset-directory{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:8px;max-height:none}\n  .saker-asset-directory .saker-wb-toolbar{padding:0}\n  .saker-asset-directory .saker-wb-toolbar>.saker-wb-sub:empty,.saker-asset-directory .saker-wb-toolbar>.saker-wb-spacer{display:none}\n  .saker-asset-directory .saker-wb-pager{grid-column:1/-1}\n  .saker-asset-directory-head,.saker-asset-entry{display:none}\n  .saker-asset-select{display:block}\n}\n.saker-wb-workgrid.has-detail .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n@container (max-width:840px){\n  .saker-overview-columns{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-secondary{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-overview-metrics.saker-overview-secondary{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-metric{min-height:80px;padding:8px 12px}\n  .saker-overview-metric strong{font-size:1.4em}\n  .saker-severity-strip{grid-template-columns:repeat(3,minmax(0,1fr))}\n}\n@container (max-width:900px){\n  .saker-ov-charts{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-ov-reviewlinks{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-ov-metric{padding:8px 12px;gap:8px;border-left-width:3px}\n  .saker-ov-iconwell{width:36px;height:36px;border-radius:8px}\n  .saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.71)}\n  .saker-wb-v2 .saker-wb-intro h1{font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-wb-task-head{position:static;flex-direction:column;gap:8px;padding:8px 0}\n  .saker-wb-v2 .saker-wb-task-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n    margin-top:4px;font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-wb-task-actions{max-width:100%;flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;padding-bottom:4px}\n  .saker-wb-v2 .saker-wb-round-switch{margin-top:4px}\n}\n@container (max-width:640px){\n  .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-reviewlinks{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-donutwrap{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-tokenplot{grid-template-columns:32px repeat(7,minmax(0,1fr));column-gap:4px}\n  .saker-ov-tokenplot::before{left:36px}\n  .saker-ov-tokenlegend{grid-template-columns:repeat(2,minmax(0,1fr))}\n}\n@container (max-width:760px){.saker-wb-page,.saker-methods-page{--saker-card-pad:14px}}\n@container (max-width:640px){\n  .saker-wb-metadl{grid-template-columns:minmax(0,1fr);gap:4px}\n  .saker-wb-metadl dd+dt{margin-top:8px}\n}\n\n/* 2026-12-03 design pass: follow workbench-design-20261202/SAKER-WORKBENCH.html.\n   The sample uses a calm paper surface, a 60px masthead, 30px page titles,\n   white 12px-radius sections and 8px/14px table cells. Keep host navigation\n   untouched; every rule below is scoped to the Saker workbench. */\n.saker-wb{\n  --sk-paper:#f6f7f8;--sk-surface:#fff;--sk-subtle:#f7f8fa;--sk-hover:#f0f2f5;\n  --sk-ink:#1f2632;--sk-muted:#566171;--sk-line:#e0e3e8;--sk-line-strong:#c6cdd8;\n  --sk-accent:#334f8e;--sk-accent-ink:#fff;--sk-accent-soft:#edf1f9;\n  --sk-navy:#142344;--sk-orange:#f48e48;--sk-blue:#4c7bef;--sk-yellow:#f5c751;\n  --sk-red:#be554d;--sk-attention:#fff3e7;\n  --saker-accent:var(--sk-accent);--saker-accent-soft:var(--sk-accent-soft);\n  --saker-accent-text:var(--sk-accent-ink);\n  --saker-surface-raised:var(--sk-surface);--saker-surface-muted:var(--sk-subtle);\n  --saker-border-subtle:var(--sk-line);--saker-muted:var(--sk-muted);\n  --saker-card-pad:17px;\n  background:var(--sk-paper);color:var(--sk-ink);\n}\nhtml[data-ds-theme-source=\"dark\"] .saker-wb{\n  --sk-paper:#15171d;--sk-surface:#1d2028;--sk-subtle:#222631;--sk-hover:#282e3d;\n  --sk-ink:#edf0f6;--sk-muted:#aab5ca;--sk-line:#343b4b;--sk-line-strong:#515d74;\n  --sk-accent:#a7bdf8;--sk-accent-ink:#172345;--sk-accent-soft:#293751;\n  --sk-navy:#172848;--sk-orange:#ff9c53;--sk-blue:#85a8f8;--sk-yellow:#efc658;\n  --sk-red:#e08a83;--sk-attention:#412f28;\n}\n\n/* Masthead ---------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-nav{\n  width:100%;height:60px;flex:0 0 60px;flex-direction:row;align-items:center;\n  gap:16px;padding:0 24px;border:0;border-bottom:1px solid var(--sk-line);\n  background:var(--sk-surface);overflow:visible\n}\n.saker-wb-v2 .saker-wb-brand{\n  min-height:0;padding:0;border:0;border-radius:0;background:transparent;\n  gap:8px;flex:0 0 auto;align-items:center\n}\n.saker-wb-v2 .saker-wb-brand>svg{\n  width:29px;height:29px;padding:4px;border-radius:8px;\n  background:var(--sk-navy);color:#fff\n}\n.saker-wb-v2 .saker-wb-brand-name{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.286);font-weight:680;letter-spacing:-.045em;line-height:20px\n}\n.saker-wb-brandcopy{display:grid}\n.saker-wb-brand-sub{\n  color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size,14px) * .571);font-weight:600;letter-spacing:.08em;\n  text-transform:uppercase;margin-top:4px\n}\n.saker-wb-v2 .saker-wb-navgroup{\n  flex:0 0 auto;flex-direction:row;gap:4px;align-items:center\n}\n.saker-wb-v2 .saker-wb-group,.saker-wb-v2 .saker-wb-navfoot{display:none}\n.saker-wb-v2 .saker-wb-navbtn{\n  width:auto;height:35px;padding:6px 10px;gap:8px;border-radius:6px;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size,14px);font-weight:560;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-navbtn svg{color:currentColor;flex:0 0 16px;width:16px;height:16px}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:650;\n  box-shadow:none\n}\n.saker-wb-navtools{display:flex;align-items:center;gap:16px;margin-left:auto;flex:0 0 auto}\n.saker-wb-navstatus{display:inline-flex;align-items:center;gap:8px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-navstatus::before{content:\"\";width:6px;height:6px;border-radius:50%;background:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-nav-refresh{height:34px;padding:0 8px;border:0;background:transparent;color:var(--sk-accent);font-weight:600}\n.saker-wb-v2 .saker-wb-nav-refresh:hover{background:var(--sk-hover)}\n\n/* Shell ------------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-main{background:var(--sk-paper)}\n.saker-wb-v2 .saker-wb-scroll{background:var(--sk-paper)}\n.saker-wb-v2 .saker-wb-page{\n  width:100%;max-width:1440px;margin:0 auto;padding:24px\n}\n.saker-wb-v2 .saker-wb-context{\n  height:44px;min-height:44px;background:var(--sk-surface);\n  border-bottom:1px solid var(--sk-line)\n}\n.saker-wb-v2 .saker-wb-intro{\n  display:flex;align-items:flex-end;justify-content:space-between;gap:12px;\n  margin-bottom:16px;padding:0\n}\n.saker-wb-v2 .saker-wb-intro>div:first-child{min-width:0}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow{\n  display:flex;align-items:center;gap:8px;color:var(--sk-muted);\n  font-size:calc(var(--dsh-content-font-size,14px) * .786);font-weight:650;letter-spacing:.16em;text-transform:uppercase\n}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow::before{\n  content:\"\";width:7px;height:7px;border-radius:50%;background:var(--sk-accent)\n}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.714);line-height:1.5;font-weight:660;letter-spacing:-.024em;\n  margin:8px 0 0;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-wb-page-sub{\n  max-width:80ch;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-intro-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto}\n\n/* Sections ---------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-band{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  padding:0;margin:0;box-shadow:none\n}\n.saker-wb-v2 .saker-wb-bandhead{\n  min-height:48px;padding:8px 16px;display:flex;align-items:center;\n  justify-content:space-between;gap:8px;flex-wrap:wrap;\n  border-bottom:1px solid var(--sk-line)\n}\n.saker-wb-v2 .saker-wb-bandhead h2{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.143);font-weight:660;letter-spacing:-.012em;line-height:22px\n}\n.saker-wb-v2 .saker-wb-bandhead small{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:400}\n.saker-wb-v2 .saker-wb-cardbody{padding:16px}\n.saker-wb-v2 .saker-wb-bandfoot{\n  padding:8px 16px;border-top:1px solid var(--sk-line);color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-v2 .saker-wb-with-gap{gap:16px}\n.saker-wb-v2 .saker-wb-cards{gap:16px}\n\n/* Filter bar, tables, pagers --------------------------------------------- */\n.saker-wb-v2 .saker-wb-band>.saker-wb-toolbar{\n  padding:12px 16px;margin:0;border-bottom:1px solid var(--sk-line);gap:8px\n}\n.saker-wb-v2 .saker-wb-toolbar .saker-wb-search{\n  height:34px;min-width:0;max-width:420px;flex:1 1 340px;border-radius:6px;\n  border-color:var(--sk-line-strong);background:var(--sk-surface);padding:0 12px\n}\n.saker-wb-v2 .saker-wb-toolbar select{\n  height:34px;border-radius:6px;border-color:var(--sk-line-strong);\n  background:var(--sk-surface);padding:0 10px;max-width:132px\n}\n.saker-wb-v2 .saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-v2 .saker-wb-table{\n  width:100%;border-collapse:collapse;table-layout:fixed\n}\n.saker-wb-v2 .saker-wb-table th{\n  padding:8px 14px;background:var(--sk-subtle);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560;border:0;text-align:left;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-table td{\n  padding:8px 16px;border-top:1px solid var(--sk-line);border-bottom:0;\n  vertical-align:middle;white-space:normal;overflow-wrap:anywhere;\n  font-size:var(--dsh-content-font-size,14px);line-height:21px;height:auto\n}\n.saker-wb-v2 .saker-wb-table tbody tr{height:auto}\n.saker-wb-v2 .saker-wb-table tbody tr:hover td{background:var(--sk-hover)}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:var(--sk-accent-soft)}\n.saker-wb-v2 .saker-wb-cell-main{\n  max-width:none;font-weight:620;font-size:var(--dsh-content-font-size,14px);line-height:20px;\n  white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-wb-v2 .saker-wb-cell-sub{\n  max-width:none;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:20px;\n  white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-wb-v2 .saker-wb-cell-sub.saker-wb-clamp-2,\n.saker-wb-v2 .saker-wb-cell-main.saker-wb-clamp-2{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal\n}\n.saker-wb-v2 .saker-wb-pager{\n  padding:8px 12px;border-top:1px solid var(--sk-line);\n  justify-content:space-between;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-muted)\n}\n.saker-wb-v2 .saker-wb-table+.saker-wb-pager{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-empty{\n  border:0;background:transparent;color:var(--sk-muted);\n  padding:24px 16px;font-size:var(--dsh-content-font-size,14px);line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-error{\n  margin:12px 16px;border-radius:6px;padding:12px\n}\n\n/* Buttons, tabs, fields, badges ------------------------------------------ */\n.saker-wb-v2 .saker-wb-btn{\n  height:34px;padding:0 10px;border:1px solid var(--sk-line-strong);\n  border-radius:6px;background:var(--sk-surface);color:var(--sk-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:560;gap:4px\n}\n.saker-wb-v2 .saker-wb-btn:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-wb-btn.primary{\n  background:var(--sk-accent);border-color:var(--sk-accent);color:var(--sk-accent-ink)\n}\n.saker-wb-v2 .saker-wb-btn.primary:hover{\n  background:color-mix(in srgb,var(--sk-accent),var(--sk-paper) 13%)\n}\n.saker-wb-v2 .saker-wb-btn.subtle{border-color:transparent;background:transparent;color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-btn.danger{color:var(--sk-red);border-color:var(--sk-line-strong);background:var(--sk-surface)}\n.saker-wb-v2 .saker-wb-tabbar{\n  display:flex;gap:12px;border-bottom:1px solid var(--sk-line);\n  margin-bottom:16px;overflow-x:auto\n}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab{\n  height:auto;padding:7px 3px 9px;border:0;border-bottom:2px solid transparent;\n  border-radius:6px;background:transparent;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size,14px);font-weight:500;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab:hover{background:transparent;color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab.active{\n  background:transparent;color:var(--sk-ink);font-weight:640;\n  border-bottom-color:var(--sk-accent);box-shadow:none\n}\n.saker-wb-v2 .saker-wb-chip{\n  display:inline-flex;align-items:center;height:auto;min-height:0;\n  padding:2px 7px;border:1px solid var(--sk-line);border-radius:6px;\n  background:var(--sk-subtle);color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:560\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip{\n  padding:0;border:0;background:transparent;gap:4px;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip::before{\n  content:\"\";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.ok{color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn{color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn::before{background:var(--sk-orange)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.bad{color:var(--sk-red)}\n.saker-sev{display:inline-flex;align-items:center;gap:8px;font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap;color:var(--sk-ink)}\n.saker-sev::before{content:\"\";width:8px;height:8px;border-radius:2px;background:#a0b2cc;flex:none}\n.saker-sev.sev-critical::before{background:#c96045}\n.saker-sev.sev-high::before{background:var(--sk-orange)}\n.saker-sev.sev-medium::before{background:var(--sk-blue)}\n.saker-sev.sev-low::before{background:#93addf}\n.saker-wb-v2 .saker-wb-scope{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-scope select{height:34px;border-radius:6px;border-color:var(--sk-line-strong);background:var(--sk-surface)}\n.saker-wb-v2 .saker-wb-scope{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap}\n.saker-wb-v2 .saker-wb-scope select{max-width:178px}\n.saker-wb-v2 .saker-wb-scope>span{display:none}\n.saker-wb-v2 .saker-wb-toolbar>.saker-wb-row{flex-wrap:nowrap;gap:8px;min-width:0}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-toolbar>.saker-wb-row{flex-wrap:wrap}\n}\n.saker-wb-linkbtn{\n  border:0;background:transparent;padding:0;color:var(--sk-accent);\n  font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:600;cursor:pointer;text-align:left;white-space:nowrap\n}\n.saker-wb-linkbtn:hover{text-decoration:underline;text-underline-offset:3px}\n.saker-wb-v2 .saker-wb-mocknote{\n  padding:8px 16px;border-top:1px solid var(--sk-line);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px);grid-column:auto\n}\n.saker-wb-v2 .saker-wb-band>.saker-wb-notice{margin:12px 16px}\n.saker-diag-metrics{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  overflow:hidden\n}\n.saker-diag-metric{display:grid;gap:4px;padding:12px 16px;border-left:1px solid var(--sk-line)}\n.saker-diag-metric:first-child{border-left:0}\n.saker-diag-metric span{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-diag-metric strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.429);font-weight:630;line-height:28px;overflow-wrap:anywhere}\n.saker-wb-logtable{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-logrow{\n  display:grid;grid-template-columns:96px 120px minmax(0,1fr);gap:16px;\n  border:0;border-bottom:1px solid var(--sk-line);border-radius:0;\n  padding:8px 16px;background:transparent;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-ink)\n}\n.saker-wb-v2 .saker-wb-logrow:last-child{border-bottom:0}\n.saker-wb-logtime{color:var(--sk-muted);font-variant-numeric:tabular-nums;white-space:nowrap}\n.saker-wb-logkind{color:var(--sk-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-logtext{min-width:0;overflow-wrap:anywhere;line-height:1.5;}\n.saker-wb-v2 .saker-asset-band{overflow:hidden}\n.saker-wb-v2 .saker-asset-band .saker-asset-browser{\n  display:grid;grid-template-columns:minmax(198px,228px) minmax(0,1fr);\n  gap:0;align-items:stretch;min-height:478px\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory{\n  border:0;border-right:1px solid var(--sk-line);border-radius:0;padding:12px;\n  max-height:none;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-toolbar{\n  padding:0 0 8px;margin:0;border:0;display:block\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-search{\n  width:100%;max-width:none;height:34px\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-spacer,\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-toolbar>.saker-wb-sub{display:none}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory-head{padding:8px;color:var(--sk-ink)}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry{border:1px solid transparent;border-radius:6px;padding:8px}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry[aria-pressed=true]{\n  background:var(--sk-hover);border-color:transparent;box-shadow:inset 2px 0 var(--sk-accent)\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-canvas{padding:16px;min-width:0}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-heading h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.357)}\n.saker-wb-v2 .saker-asset-canvas .saker-graph-frame,\n.saker-wb-v2 .saker-asset-canvas .saker-wb-graph{\n  border-color:var(--sk-line);border-radius:9px;background:var(--sk-subtle)\n}\n@container (max-width:820px){\n  .saker-wb-v2 .saker-asset-band .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory{border-right:0;border-bottom:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory{display:block;max-height:260px;overflow:auto}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory-head{display:flex}\n  .saker-wb-v2 .saker-asset-band .saker-asset-entry{display:grid}\n  .saker-wb-v2 .saker-asset-band .saker-asset-select{display:none}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-logrow{grid-template-columns:1fr;gap:4px}\n  .saker-diag-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-diag-metric{border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-diag-metric:first-child{border-top:0}\n}\n\n/* Details and inspector --------------------------------------------------- */\n.saker-wb-v2 .saker-wb-inspector{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-inspector-head{padding:12px 16px;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-inspector-body{padding:16px}\n.saker-wb-v2 .saker-wb-inspect-tabs{padding:8px 16px 0;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-inspector-foot{padding:8px 16px;border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-metadl{\n  display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);\n  gap:8px 16px;margin:0;padding:0;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-wb-v2 .saker-wb-metadl dt{color:var(--sk-muted);font-weight:400}\n.saker-wb-v2 .saker-wb-metadl dd{margin:0;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-longvalue{overflow-wrap:anywhere;word-break:break-word;user-select:text}\n\n/* Overview metric band: one card, four columns (sample 01-OVERVIEW). */\n.saker-wb-v2 .saker-ov{gap:16px}\n.saker-wb-v2 .saker-ov-metrics{\n  grid-template-columns:repeat(4,minmax(0,1fr));gap:0;\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  overflow:hidden\n}\n.saker-wb-v2 .saker-ov-metric{\n  border:0;border-left:1px solid var(--sk-line);border-radius:0;\n  padding:12px;gap:8px;background:transparent;box-shadow:none;\n  align-items:flex-start\n}\n.saker-wb-v2 .saker-ov-metric:first-child{border-left:0}\n.saker-wb-v2 .saker-ov-metric:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-ov-iconwell{\n  width:28px;height:28px;border-radius:8px;\n  background:color-mix(in srgb,var(--metric-color,var(--sk-accent)) 12%,var(--sk-surface));\n  color:var(--metric-color,var(--sk-accent))\n}\n.saker-wb-v2 .saker-ov-metrictext strong{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.929);font-weight:630;line-height:32px\n}\n.saker-wb-v2 .saker-ov-meta{white-space:nowrap}\n.saker-wb-v2 .saker-ov-card,\n.saker-wb-v2 .saker-ov-findingscard,\n.saker-wb-v2 .saker-ov-priority{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  box-shadow:none\n}\n.saker-wb-v2 .saker-ov-cardhead{padding:12px 16px 0}\n.saker-wb-v2 .saker-ov-cardhead h2,.saker-wb-v2 .saker-ov-findingscard h2,.saker-wb-v2 .saker-ov-priority h2{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.143);font-weight:660\n}\n.saker-wb-v2 .saker-ov-findingscard>.saker-wb-table-wrap{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-ov-prioritylist{padding:0 16px}\n.saker-wb-v2 .saker-ov-priorityrow{\n  border:0;border-top:1px solid var(--sk-line);border-radius:0;\n  margin:0;padding:8px 0;background:transparent\n}\n.saker-wb-v2 .saker-ov-priorityrow:first-child{border-top:0}\n.saker-wb-v2 .saker-ov-table th{\n  padding:8px 16px;background:var(--sk-subtle);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560\n}\n.saker-wb-v2 .saker-ov-table td{\n  padding:8px 16px;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size,14px);line-height:20px\n}\n.saker-wb-v2 .saker-ov-table tr:hover td{background:var(--sk-hover)}\n.saker-wb-v2 .saker-ov-record{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}\n.saker-wb-v2 .saker-ov-record strong{font-weight:620}\n.saker-wb-v2 .saker-ov-status{font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580}\n.saker-wb-v2 .saker-ov-status.verified{color:var(--sk-accent)}\n.saker-wb-v2 .saker-ov-status.pending{color:var(--sk-ink)}\n.saker-wb-v2 .saker-ov-status.pending::before{background:var(--sk-yellow)}\n.saker-wb-v2 .saker-ov-severity{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-ov-priorityitem{\n  border:0;border-top:1px solid var(--sk-line);border-radius:6px;\n  padding:8px 16px 8px 0;background:transparent\n}\n.saker-wb-v2 .saker-ov-priorityitem:first-child{border-top:0}\n.saker-wb-v2 .saker-ov-priorityitem:hover{background:transparent}\n.saker-wb-v2 .saker-ov-priorityitem:hover strong{color:var(--sk-accent)}\n.saker-wb-v2 .saker-ov-priorityitem::after{right:0;color:var(--sk-muted)}\n\n/* Methods library: category rail + list + reading pane (sample 07-METHODS). */\n.saker-wb-v2 .saker-wb-scroll>.saker-methods-page,\n.saker-methods-page{\n  width:100%;max-width:1440px;margin:0 auto;padding:24px;gap:0\n}\n.saker-methods-page .saker-wb-tabbar{margin-bottom:16px}\n.saker-methods-modebar{\n  background:transparent;border:0;border-radius:6px;padding:0 0 8px;margin:0;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);min-height:0\n}\n.saker-methods-workspace{\n  display:grid;grid-template-columns:200px minmax(250px,320px) minmax(0,1fr);\n  gap:16px;align-items:start\n}\n.saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:200px minmax(0,1fr)}\n.saker-methods-content{min-width:0;display:flex;flex-direction:column;gap:12px}\n.saker-methods-content>div,.saker-methods-content>section{min-width:0}\n.saker-methods-nav{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  padding:8px;display:grid;gap:4px\n}\n.saker-methods-navtitle{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  padding:8px;color:var(--sk-ink);font-weight:620;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-methods-navtitle b,.saker-methods-navrow b{font-weight:560;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-methods-navrow{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  width:100%;border:0;background:transparent;border-radius:6px;\n  padding:8px;color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);\n  text-align:left;cursor:pointer\n}\n.saker-methods-navrow:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-methods-navrow.active{background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:610}\n.saker-methods-list{\n  display:flex;flex-direction:column;min-width:0;padding:0;\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  max-height:none\n}\n.saker-methods-listtools .saker-wb-toolbar{\n  display:grid;gap:8px;padding:12px;margin:0;border-bottom:1px solid var(--sk-line)\n}\n.saker-methods-listtools .saker-wb-search{width:100%;max-width:none;flex:1 1 auto;height:34px}\n.saker-methods-listtools .saker-wb-toolbar select{width:100%;max-width:none}\n.saker-methods-listtools .saker-wb-spacer,\n.saker-methods-listtools .saker-wb-toolbar>.saker-wb-sub{display:none}\n.saker-methods-listhead{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  padding:12px;border-bottom:1px solid var(--sk-line);\n  color:var(--sk-ink);font-weight:620;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-methods-listhead small{color:var(--sk-muted);font-weight:400;font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-methods-listbody{padding:8px;display:grid;gap:4px;overflow:auto;max-height:calc(100vh - 310px)}\n.saker-methods-list .saker-method-card{\n  display:block;width:100%;text-align:left;border:1px solid transparent;\n  border-radius:6px;background:transparent;padding:8px;color:var(--sk-ink);\n  font:inherit;cursor:pointer\n}\n.saker-methods-list .saker-method-card:hover{background:var(--sk-hover)}\n.saker-methods-list .saker-method-card.selected{\n  background:var(--sk-hover);box-shadow:inset 2px 0 var(--sk-accent);font-weight:600\n}\n.saker-methods-list .saker-method-card strong{\n  display:block;font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-methods-list .saker-method-card small{display:block;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-method-detail{\n  padding:0;border:1px solid var(--sk-line);border-radius:12px;\n  background:var(--sk-surface);max-height:none\n}\n.saker-method-readhead{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;\n  padding:16px 16px 12px\n}\n.saker-method-readhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.5);font-weight:660;letter-spacing:-.012em;margin:0;overflow-wrap:anywhere}\n.saker-methods-meta{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);margin-top:4px}\n.saker-methods-applicability{margin:6px 0 0;color:var(--sk-ink);line-height:1.5;max-width:72ch;overflow-wrap:anywhere}\n.saker-method-readbody{padding:0 16px 16px}\n.saker-method-versions{border-top:1px solid var(--sk-line);padding-top:8px;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-muted)}\n.saker-method-versions>summary{cursor:pointer;color:var(--sk-ink);font-weight:560}\n.saker-method-body{margin-top:12px;white-space:normal;line-height:1.5;max-width:76ch;color:var(--sk-ink)}\n.saker-method-preview{margin-top:10px;border:1px solid var(--saker-border-subtle);border-radius:8px;\n  background:var(--saker-surface-muted);overflow:hidden}\n.saker-method-preview summary{padding:8px 10px;cursor:pointer;color:var(--saker-muted);font-size:var(--saker-label-size);\n  font-weight:600}\n.saker-method-previewbody{max-height:280px;overflow:auto;padding:4px 12px 12px;background:var(--saker-surface-raised);\n  color:var(--sk-ink);font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-method-previewbody h2,.saker-method-previewbody h3,.saker-method-previewbody h4,\n.saker-method-previewbody h5,\n.saker-method-readmd h2,.saker-method-readmd h3,.saker-method-readmd h4,.saker-method-readmd h5{margin:10px 0 4px;line-height:1.5}\n.saker-method-readmd h2:first-child,.saker-method-readmd h3:first-child,.saker-method-readmd p:first-child{margin-top:0}\n.saker-method-previewbody p,.saker-method-readmd p{margin:6px 0}\n.saker-method-previewbody ul,.saker-method-previewbody ol,\n.saker-method-readmd ul,.saker-method-readmd ol{margin:6px 0;padding-left:24px}\n.saker-method-previewbody pre{margin:8px 0;padding:8px 10px;border-radius:6px;background:var(--saker-surface-muted);\n  white-space:pre-wrap;overflow-wrap:anywhere}\n.saker-method-readmd pre{margin:8px 0;padding:8px 10px;border-radius:6px;background:var(--saker-surface-muted);\n  white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-md-tablewrap{max-width:100%;overflow-x:auto;margin:10px 0;border:1px solid var(--saker-border-subtle);border-radius:8px}\n.saker-md-tablewrap table{border-collapse:collapse;width:100%;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-md-tablewrap th,.saker-md-tablewrap td{padding:6px 8px;border-bottom:1px solid var(--saker-border-subtle);\n  text-align:left;vertical-align:top;overflow-wrap:anywhere;white-space:normal}\n.saker-md-tablewrap th{background:var(--saker-surface-muted);font-weight:600}\n.saker-md-tablewrap tr:last-child td{border-bottom:0}\n.saker-method-preview-empty{margin:0;color:var(--saker-muted)}\n.saker-method-properties{margin-top:14px;padding-top:10px;border-top:1px solid var(--sk-line)}\n.saker-method-properties>summary{cursor:pointer;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-properties .saker-field{margin-top:10px}\n.saker-field-error{display:block;margin-top:4px;color:var(--sk-danger,#c62828);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92);line-height:1.5}\n.saker-method-detail .saker-method-editor .saker-method-readbody{display:grid;gap:12px}\n.saker-method-detail .saker-method-editor textarea{min-height:260px;line-height:1.5}\n.saker-method-versionhead{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--sk-ink);font-weight:560}\n.saker-method-versionlist{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}\n.saker-method-version{height:28px;padding:0 8px;border:1px solid var(--sk-line);border-radius:6px;\n  background:var(--sk-surface);color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,12px);cursor:pointer}\n.saker-method-version:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-method-version.active{border-color:var(--sk-accent);background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:610}\n.saker-method-more summary{cursor:pointer;color:var(--sk-ink);font-weight:560}\n.saker-method-summary{margin:12px 0 0;max-width:68ch;line-height:22px}\n.saker-method-facts{\n  display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px 16px;\n  margin:12px 0 0;padding:12px 0;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size,14px)\n}\n.saker-method-facts dt{color:var(--sk-muted)}\n.saker-method-facts dd{margin:0;overflow-wrap:anywhere}\n.saker-method-more{margin-top:4px;padding-top:8px;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-more p{color:var(--sk-muted);line-height:20px;margin:8px 0 0}\n.saker-method-apply{\n  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;\n  margin-top:16px;padding-top:12px;border-top:1px solid var(--sk-line)\n}\n.saker-methods-error{color:var(--sk-red);margin:0 0 8px}\n.saker-methods-notice{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);margin:12px 0 0}\n\n/* Overview detail opens as a right drawer so the dashboard keeps its width. */\n.saker-wb-v2 .saker-wb-dashboard-drawer{position:relative;min-width:0}\n.saker-wb-v2 .saker-wb-dashboard-drawer .saker-wb-inspector{\n  position:fixed;top:112px;right:20px;bottom:20px;width:min(430px,calc(100vw - 32px));\n  z-index:40;overflow:auto;box-shadow:0 8px 32px rgba(0,0,0,.18)\n}\n.saker-wb-v2 .saker-wb-inspector-head{flex-wrap:wrap;gap:8px}\n.saker-wb-v2 .saker-wb-inspector-title{min-width:0}\n.saker-wb-v2 .saker-wb-inspector-title h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.143);line-height:1.5;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-inspector-title h2:focus:not(:focus-visible){outline:none}\n.saker-wb-v2 .saker-wb-inspector-foot .saker-wb-row,\n.saker-wb-v2 .saker-wb-inspector-foot .saker-wb-actions{flex-wrap:wrap}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-dashboard-drawer .saker-wb-inspector{\n    top:104px;left:12px;right:12px;width:auto\n  }\n}\n\n.saker-compare-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}\n.saker-compare-pickers label{display:grid;gap:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-compare-pickers select{height:34px;border:1px solid var(--sk-line-strong);border-radius:6px;\n  background:var(--sk-surface);color:var(--sk-ink);padding:0 8px;font:inherit}\n.saker-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}\n.saker-compare-card{min-width:0;border:1px solid var(--sk-line);border-radius:12px;padding:16px;background:var(--sk-surface)}\n.saker-compare-card h3{margin:0 0 8px;font-size:calc(var(--dsh-content-font-size,14px) * 1.143);overflow-wrap:anywhere}\n.saker-compare-card h4{margin:12px 0 4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-compare-same{grid-column:1/-1;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-image-preview{margin:0;display:grid;gap:8px}\n.saker-image-preview img{max-width:100%;height:auto;border:1px solid var(--sk-line);border-radius:6px;background:var(--sk-subtle)}\n.saker-image-preview figcaption{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px);overflow-wrap:anywhere}\n@container (max-width:760px){\n  .saker-compare-pickers,.saker-compare-grid{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:1100px){\n  .saker-methods-workspace{grid-template-columns:180px minmax(230px,290px) minmax(0,1fr)}\n}\n@container (max-width:900px){\n  .saker-methods-workspace{grid-template-columns:minmax(0,1fr)}\n  .saker-methods-nav{display:flex;flex-wrap:wrap;gap:4px}\n  .saker-methods-navtitle{width:100%;padding-bottom:4px}\n  .saker-methods-navrow{width:auto}\n  .saker-methods-listbody{max-height:none}\n}\n\n@container (max-width:1100px){\n  .saker-wb-v2 .saker-wb-nav{gap:12px;padding:0 16px}\n  .saker-wb-v2 .saker-wb-navbtn{padding:6px 8px}\n  .saker-wb-navstatus{display:none}\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-nav{\n    display:flex;height:60px;flex:0 0 60px;flex-wrap:nowrap;\n    padding:0 12px;gap:12px;overflow-x:auto;overflow-y:hidden\n  }\n  .saker-wb-v2 .saker-wb-brand{width:auto;flex:0 0 auto;justify-content:flex-start}\n  .saker-wb-v2 .saker-wb-navgroup{flex-wrap:nowrap}\n  .saker-wb-v2 .saker-wb-navtools{display:flex;position:sticky;right:0;background:var(--sk-surface);padding-left:8px}\n  .saker-wb-v2 .saker-wb-navtoggle{display:none}\n  .saker-wb-v2 .saker-wb-context.is-top-level,\n  .saker-wb-v2 .saker-wb-mobile-nav{display:none}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-wb-v2 .saker-ov-metric:nth-child(3){border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-ov-metric:nth-child(4){border-top:1px solid var(--sk-line)}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-page{padding:16px}\n  .saker-wb-v2 .saker-wb-intro{flex-direction:column;align-items:flex-start}\n  .saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-metric{border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-ov-metric:first-child{border-top:0}\n  .saker-wb-v2 .saker-wb-table th,.saker-wb-v2 .saker-wb-table td{padding-inline:8px}\n}\n\n/* Task detail header: keep the whole title readable but bounded, and put the\n   actions in one row instead of a tall narrow column. */\n.saker-wb-v2 .saker-wb-task-head{flex-wrap:wrap;gap:12px 16px;padding:12px 0}\n.saker-wb-v2 .saker-wb-task-title{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n  margin-top:8px;font-size:calc(var(--dsh-content-font-size,14px) * 1.571);line-height:1.5;\n  font-weight:660;letter-spacing:-.024em;\n}\n.saker-wb-v2 .saker-wb-task-actions{\n  width:100%;max-width:none;justify-content:flex-start;flex-wrap:wrap\n}\n.saker-wb-v2 .saker-review-linkrow{grid-template-columns:minmax(0,1fr) auto}\n.saker-wb-v2 .saker-review-linkrow .saker-wb-btn{justify-self:end}\n.saker-wb-v2 .saker-wb-task-tabs{\n  background:var(--sk-surface);border:1px solid var(--sk-line);border-radius:6px;\n  padding:4px;gap:4px;margin-bottom:16px\n}\n.saker-wb-v2 .saker-wb-task-tabs .saker-wb-tab{border:0;border-radius:6px;padding:6px 10px;margin:0}\n.saker-wb-v2 .saker-wb-task-tabs .saker-wb-tab.active{\n  background:var(--sk-accent-soft);color:var(--sk-accent)\n}\n\n/* 2026-12-04 final sample: premium tokens, masthead, page rhythm, and the\n   compact overview. This block intentionally follows the older 12-02 rules. */\n.saker-wb{\n  --sk-paper:#f4f6fb;--sk-surface:#fff;--sk-subtle:#f7f8fc;--sk-hover:#f0f2fa;\n  --sk-ink:#171b2c;--sk-muted:#69738a;--sk-line:#e5e8f1;--sk-line-strong:#d4daea;\n  --sk-accent:#5b5bd6;--sk-accent-strong:#4747bd;--sk-accent-ink:#fff;--sk-accent-soft:#eeefff;\n  --sk-navy:#171d38;--sk-orange:#ed9a4b;--sk-blue:#657ff0;--sk-yellow:#f2bd4f;\n  --sk-red:#dc5a5e;--sk-success:#159a8c;--sk-warning:#d98a2b;--sk-info:#5b7cfa;\n  --sk-attention:#fff6e9;--sk-token-read:#43aa9d;--sk-token-write:#9bd3c8;--sk-token-out:#9272d2;\n  --sk-shadow-sm:0 1px 2px #18213f05,0 10px 28px -24px #18213f38;\n  --sk-shadow-md:0 2px 6px #18213f08,0 18px 42px -28px #18213f45;\n  --sk-shadow-lg:0 24px 70px -32px #18213f55;\n  --saker-accent:var(--sk-accent);--saker-accent-soft:var(--sk-accent-soft);\n  --saker-accent-faint:color-mix(in srgb,var(--sk-accent) 7%,transparent);\n  --saker-accent-text:var(--sk-accent-ink);\n  --saker-surface-raised:var(--sk-surface);--saker-surface-muted:var(--sk-subtle);\n  --saker-border-subtle:var(--sk-line);--saker-muted:var(--sk-muted);\n  --saker-label-size:12px;--saker-ui-size:14px;\n  color:var(--sk-ink);background:var(--sk-paper)\n}\nhtml[data-ds-theme-source=\"dark\"] .saker-wb{\n  --sk-paper:#11141d;--sk-surface:#1a1f2c;--sk-subtle:#202636;--sk-hover:#262d40;\n  --sk-ink:#eef1fa;--sk-muted:#98a3bd;--sk-line:#2b3346;--sk-line-strong:#3b4660;\n  --sk-accent:#a5a8ff;--sk-accent-strong:#c0c2ff;--sk-accent-ink:#171936;--sk-accent-soft:#2a2d4d;\n  --sk-navy:#182447;--sk-orange:#ff9c53;--sk-blue:#85a8f8;--sk-yellow:#efc658;\n  --sk-red:#ff7b80;--sk-success:#4bd1bd;--sk-warning:#f3b35b;--sk-info:#8aa7ff;\n  --sk-attention:#382d25;--sk-token-read:#6cc0b5;--sk-token-write:#bfded6;--sk-token-out:#ae94e8;\n  --sk-shadow-sm:0 1px 2px #00000024,0 12px 30px -24px #000000a6;\n  --sk-shadow-md:0 2px 8px #00000030,0 20px 46px -30px #000000b3;\n  --sk-shadow-lg:0 28px 80px -34px #000000cc\n}\n.saker-wb-v2 .saker-wb-main,\n.saker-wb-v2 .saker-wb-scroll{\n  background:\n    radial-gradient(circle at 8% -12%,color-mix(in srgb,var(--sk-accent) 10%,transparent),transparent 34rem),\n    radial-gradient(circle at 98% -8%,color-mix(in srgb,var(--sk-success) 7%,transparent),transparent 30rem),\n    var(--sk-paper)\n}\n.saker-wb-v2 .saker-wb-nav{\n  height:72px;flex-basis:72px;gap:24px;padding:0 32px;\n  border-bottom:1px solid color-mix(in srgb,var(--sk-line) 82%,transparent);\n  background:color-mix(in srgb,var(--sk-surface) 92%,transparent);\n  box-shadow:var(--sk-shadow-sm);\n  backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%)\n}\n.saker-wb-v2 .saker-wb-brand{gap:11px;min-width:176px}\n.saker-wb-v2 .saker-wb-brand>svg{\n  width:38px;height:38px;padding:7px;border-radius:12px;color:#fff;\n  background:linear-gradient(145deg,#7c7ef2 0%,#5555cf 52%,#3838a8 100%);\n  box-shadow:0 9px 20px -10px #4f46e5b3,inset 0 1px 0 #ffffff59\n}\n.saker-wb-v2 .saker-wb-brand-name{font-size:calc(var(--dsh-content-font-size,14px) * 1.4286);font-weight:720;line-height:1}\n.saker-wb-brand-sub{margin-top:6px;font-size:calc(var(--dsh-content-font-size,14px) * .6071);font-weight:700;letter-spacing:.18em;color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-navgroup{gap:5px}\n.saker-wb-v2 .saker-wb-navbtn{\n  height:38px;padding:7px 12px;gap:7px;border:1px solid transparent;border-radius:10px;\n  font-size:var(--dsh-content-font-size,14px);font-weight:550;color:var(--sk-muted)\n}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:linear-gradient(180deg,color-mix(in srgb,var(--sk-accent) 13%,var(--sk-surface)),var(--sk-accent-soft));\n  border-color:color-mix(in srgb,var(--sk-accent) 16%,transparent);\n  color:var(--sk-accent);font-weight:650;\n  box-shadow:inset 0 1px 0 #ffffff70,0 4px 12px -10px color-mix(in srgb,var(--sk-accent) 70%,transparent)\n}\n.saker-wb-navtools{gap:10px}\n.saker-wb-navstatus{\n  height:32px;padding:0 11px;border:1px solid var(--sk-line);border-radius:999px;\n  background:color-mix(in srgb,var(--sk-surface) 76%,transparent);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-navstatus::before{width:6px;height:6px;background:var(--sk-success);box-shadow:0 0 0 4px color-mix(in srgb,var(--sk-success) 12%,transparent)}\n.saker-wb-v2 .saker-wb-nav-refresh{\n  height:36px;min-width:36px;padding:0 10px;border:1px solid var(--sk-line);border-radius:10px;\n  background:color-mix(in srgb,var(--sk-surface) 82%,transparent);color:var(--sk-muted);font-weight:600;\n  box-shadow:inset 0 1px 0 #ffffffb3\n}\n.saker-wb-v2 .saker-wb-nav-refresh:hover{color:var(--sk-accent);background:var(--sk-accent-soft);border-color:color-mix(in srgb,var(--sk-accent) 24%,var(--sk-line))}\n.saker-wb-v2 .saker-wb-page,\n.saker-wb-v2 .saker-methods-page{width:100%;max-width:1480px;margin-inline:auto;padding:18px 24px 32px}\n.saker-wb-v2 .saker-wb-intro{\n  position:relative;padding-left:16px;min-height:36px;margin-bottom:14px;align-items:center\n}\n.saker-wb-v2 .saker-wb-intro::before{\n  content:\"\";position:absolute;left:0;top:3px;bottom:2px;width:3px;border-radius:99px;\n  background:linear-gradient(180deg,var(--sk-accent),color-mix(in srgb,var(--sk-success) 72%,var(--sk-accent)));\n  box-shadow:0 0 16px color-mix(in srgb,var(--sk-accent) 26%,transparent)\n}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow{display:none}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.7143);line-height:1.5;font-weight:690;letter-spacing:-.035em\n}\n.saker-wb-v2 .saker-wb-page-sub{margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-band,\n.saker-wb-v2 .saker-ov-card,\n.saker-wb-v2 .saker-ov-findingscard,\n.saker-wb-v2 .saker-ov-priority{\n  border:1px solid var(--sk-line);border-radius:16px;background:var(--sk-surface);\n  box-shadow:var(--sk-shadow-sm);overflow:hidden\n}\n.saker-wb-v2 .saker-wb-bandhead{min-height:54px;padding:13px 20px;border-bottom-color:var(--sk-line);background:linear-gradient(180deg,color-mix(in srgb,var(--sk-subtle) 58%,var(--sk-surface)),var(--sk-surface))}\n.saker-wb-v2 .saker-wb-bandhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.1071);font-weight:650;letter-spacing:-.015em}\n.saker-wb-v2 .saker-wb-cardbody{padding:18px}\n.saker-wb-v2 .saker-wb-btn,.saker-wb-v2 .saker-wb-toolbar .saker-wb-search,\n.saker-wb-v2 .saker-wb-toolbar select,saker-select{\n  height:38px;border-radius:9px;border-color:var(--sk-line-strong);background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-btn{font-weight:600}\n.saker-wb-v2 .saker-wb-btn.primary{\n  border-color:color-mix(in srgb,var(--sk-accent) 72%,var(--sk-accent-strong));\n  background:linear-gradient(180deg,color-mix(in srgb,var(--sk-accent) 88%,#fff),var(--sk-accent-strong));\n  box-shadow:0 8px 18px -10px color-mix(in srgb,var(--sk-accent) 82%,transparent),inset 0 1px 0 #ffffff38\n}\n.saker-wb-v2 .saker-wb-table th{padding:10px 16px;background:color-mix(in srgb,var(--sk-subtle) 76%,var(--sk-surface));font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8846);font-weight:650;letter-spacing:.025em}\n.saker-wb-v2 .saker-wb-table td{padding:12px 16px;font-size:calc(var(--dsh-content-font-size,14px) * .9643);line-height:1.5;border-top-color:var(--sk-line)}\n.saker-wb-v2 .saker-wb-table tbody tr:hover td{background:color-mix(in srgb,var(--sk-accent) 4%,var(--sk-surface))}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:color-mix(in srgb,var(--sk-accent-soft) 72%,var(--sk-surface))}\n.saker-wb-v2 .saker-wb-pager{background:color-mix(in srgb,var(--sk-subtle) 44%,var(--sk-surface));padding:11px 14px}\n\n.saker-wb-v2 .saker-ov{gap:18px}\n.saker-wb-v2 .saker-ov-metrics{\n  grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:0;\n  border:0;border-radius:0;background:transparent;overflow:visible\n}\n.saker-wb-v2 .saker-ov-metric{\n  --metric-color:var(--sk-accent);\n  position:relative;display:flex;align-items:center;gap:9px;min-height:74px;padding:9px 12px;\n  border:1px solid color-mix(in srgb,var(--sk-line) 84%,transparent);border-radius:14px;\n  background:linear-gradient(165deg,color-mix(in srgb,var(--metric-color) 4%,var(--sk-surface)),var(--sk-surface) 62%);\n  box-shadow:var(--sk-shadow-sm),inset 0 1px 0 #ffffffcc;overflow:hidden;text-align:left\n}\n.saker-wb-v2 .saker-ov-metric::after{\n  content:\"\";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;\n  background:linear-gradient(180deg,var(--metric-color),color-mix(in srgb,var(--metric-color) 25%,transparent))\n}\n.saker-wb-v2 .saker-ov-metric:hover{transform:none;border-color:color-mix(in srgb,var(--metric-color) 34%,var(--sk-line));background:linear-gradient(165deg,color-mix(in srgb,var(--metric-color) 6%,var(--sk-surface)),var(--sk-surface) 62%)}\n.saker-wb-v2 .saker-ov-iconwell{\n  width:30px;height:30px;border-radius:7px;\n  background:color-mix(in srgb,var(--metric-color,var(--sk-accent)) 10%,var(--sk-surface));\n  color:var(--metric-color,var(--sk-accent));\n  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--metric-color,var(--sk-accent)) 15%,transparent)\n}\n.saker-wb-v2 .saker-ov-metrictext{gap:1px}\n.saker-wb-v2 .saker-ov-meta{font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.6429);line-height:1.12;font-weight:730;letter-spacing:-.05em}\n.saker-wb-v2 .saker-ov-charts{grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:12px;margin-bottom:14px}\n.saker-wb-v2 .saker-ov-card{display:flex;flex-direction:column;box-shadow:none}\n.saker-wb-v2 .saker-ov-cardhead{min-height:unset;padding:11px 14px 0;border:0}\n.saker-wb-v2 .saker-ov-cardhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.1071);font-weight:650}\n.saker-wb-v2 .saker-ov-titleicon{width:24px;height:24px;border-radius:6px;background:color-mix(in srgb,var(--sk-accent) 9%,var(--sk-surface))}\n.saker-wb-v2 .saker-ov-severitybody{padding:7px 14px 9px}\n.saker-wb-v2 .saker-ov-severity-summary{width:100%;table-layout:fixed;border-collapse:collapse;text-align:center}\n.saker-wb-v2 .saker-ov-severity-summary th,\n.saker-wb-v2 .saker-ov-severity-summary td{padding:6px 1px;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-ov-severity-summary th:first-child{width:54px;text-align:left;font-size:var(--dsh-content-font-size-secondary,12px);color:var(--sk-ink);font-weight:600}\n.saker-wb-v2 .saker-ov-severity-summary .saker-ov-severity{justify-content:center;white-space:normal;font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-ov-severity-summary .saker-ov-severity i{display:none}\n.saker-wb-v2 .saker-ov-severity-count{width:100%;min-height:27px;padding:1px;border:0;border-radius:5px;background:transparent;color:var(--sk-accent);font-weight:650;font-variant-numeric:tabular-nums}\n.saker-wb-v2 .saker-ov-severity-count:hover:not(:disabled){background:var(--sk-accent-soft)}\n.saker-wb-v2 .saker-ov-token{padding:0 0 9px}\n.saker-wb-v2 .saker-ov-token-total{font-size:calc(var(--dsh-content-font-size,14px) * 1.6429);font-weight:700;letter-spacing:-.035em}\n.saker-wb-v2 .saker-ov-tokenplot{grid-template-columns:40px repeat(7,minmax(0,1fr));column-gap:6px;margin:4px 14px 0}\n.saker-wb-v2 .saker-ov-tokenaxis{height:88px;font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8077)}\n.saker-wb-v2 .saker-ov-tokenday{grid-template-rows:88px 20px;border:1px solid transparent;border-radius:8px}\n.saker-wb-v2 .saker-ov-tokenstack{width:min(35px,66%);border-radius:5px 5px 2px 2px;box-shadow:var(--sk-shadow-sm)}\n.saker-wb-v2 .saker-ov-tokenlegend{margin:8px 14px 0;gap:8px;border-top-color:var(--sk-line)}\n.saker-wb-v2 .saker-ov-tokenlegend strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.0357);font-weight:700}\n.saker-wb-v2 .saker-ov-tokennote{margin:4px 14px 0}\n.saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1.85fr) minmax(0,1fr);gap:12px;margin-top:0}\n.saker-wb-v2 .saker-ov-findingscard>.saker-ov-cardhead,\n.saker-wb-v2 .saker-ov-priority>.saker-ov-cardhead{padding:8px 12px;min-height:37px}\n.saker-wb-v2 .saker-ov-table th{padding:7px 10px}\n.saker-wb-v2 .saker-ov-table td{padding:7px 10px;font-size:calc(var(--dsh-content-font-size,14px) * .9643)}\n.saker-wb-v2 .saker-ov-priority{background:linear-gradient(155deg,color-mix(in srgb,var(--sk-warning) 6%,var(--sk-surface)),var(--sk-surface) 72%);border-left-color:color-mix(in srgb,var(--sk-warning) 18%,var(--sk-line))}\n.saker-ov-tokenempty{display:grid;place-items:center;gap:4px;min-height:138px;padding:16px;border:1px dashed var(--saker-border-subtle,rgba(127,127,127,.2));border-radius:8px;color:var(--saker-muted);text-align:center}\n.saker-ov-tokenempty strong{color:var(--saker-ink,inherit);font-size:var(--dsh-content-font-size,14px)}\n.saker-ov-tokenempty span{font-size:var(--dsh-content-font-size-secondary,12px);line-height:1.5}\n.saker-ov-table .saker-ov-textbtn{white-space:nowrap}\n.saker-wb-v2 .saker-ov-prioritylist{gap:6px;padding:0 8px 8px}\n.saker-wb-v2 .saker-ov-priorityitem{padding:6px 8px;border:1px solid color-mix(in srgb,var(--sk-warning) 13%,var(--sk-line));border-radius:8px;background:color-mix(in srgb,var(--sk-surface) 90%,transparent)}\n.saker-wb-v2 .saker-ov-priorityitem:hover{border-color:color-mix(in srgb,var(--sk-warning) 38%,var(--sk-line));background:color-mix(in srgb,var(--sk-warning) 5%,var(--sk-surface))}\n.saker-wb-v2 .saker-ov-priorityitem strong{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-ov-priorityitem small{font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8846)}\n.saker-wb-v2 .saker-wb-task-sections{\n  display:flex;width:max-content;max-width:100%;align-items:center;gap:2px;\n  margin:0 0 14px;padding:3px;border:1px solid var(--sk-line);border-radius:10px;\n  background:var(--sk-surface);box-shadow:var(--sk-shadow-sm);overflow-x:auto\n}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab{\n  height:32px;min-width:0;padding:0 12px;border:0;border-radius:7px;\n  color:var(--sk-muted);background:transparent;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab.active{background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:650}\n@container (min-width:901px){\n  .saker-wb-navstatus{display:inline-flex}\n}\n.saker-wb-v2 .saker-sev,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip,\n.saker-wb-v2 .saker-ov-status{\n  padding:3px 8px;border-radius:999px;font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8462);font-weight:650;letter-spacing:.01em\n}\n.saker-wb-v2 .saker-sev::before,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip::before,\n.saker-wb-v2 .saker-ov-status::before{\n  width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 2px color-mix(in srgb,currentColor 15%,transparent)\n}\n.saker-wb-v2 .saker-sev,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip,\n.saker-wb-v2 .saker-ov-status{background:color-mix(in srgb,currentColor 10%,transparent)}\n.saker-wb-v2 .saker-sev.sev-critical{color:var(--sk-red)}\n.saker-wb-v2 .saker-sev.sev-high{color:var(--sk-warning)}\n.saker-wb-v2 .saker-sev.sev-medium{color:var(--sk-info)}\n.saker-wb-v2 .saker-sev.sev-low{color:#6d8fd8}\n.saker-wb-v2 .saker-sev.sev-info,\n.saker-wb-v2 .saker-sev.sev-unrated{color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.ok,\n.saker-wb-v2 .saker-ov-status.verified{color:var(--sk-success)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn,\n.saker-wb-v2 .saker-ov-status.pending{color:var(--sk-warning)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.bad{color:var(--sk-red)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn::before,\n.saker-wb-v2 .saker-ov-status.pending::before{background:currentColor}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-wb-v2 .saker-ov-charts,.saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-table .saker-ov-scope{display:none}\n  .saker-wb-v2 .saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-methods-workspace{grid-template-columns:minmax(230px,280px) minmax(0,1fr)}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-nav{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-navtitle{display:none}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-navrow{width:auto;padding:7px 10px}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-list{grid-column:1;max-height:min(58vh,620px)}\n  .saker-wb-v2 .saker-methods-workspace .saker-method-detail{grid-column:2;order:0;max-height:min(58vh,620px)}\n  .saker-wb-v2 .saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:620px){\n  .saker-wb-v2 .saker-methods-workspace{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-list,\n  .saker-wb-v2 .saker-methods-workspace .saker-method-detail{grid-column:1;order:0;max-height:none}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-metric{min-height:68px}\n}\n@container (min-width:960px){\n  .saker-wb-v2 .saker-ov{gap:10px}\n  .saker-wb-v2 .saker-ov-metric{min-height:64px;padding:6px 12px}\n  .saker-wb-v2 .saker-ov-charts{margin-bottom:8px}\n  .saker-wb-v2 .saker-ov-findingscard>.saker-ov-cardhead{min-height:32px;padding:6px 12px}\n  .saker-wb-v2 .saker-ov-cardhead{padding:8px 14px 0}\n  .saker-wb-v2 .saker-ov-table th,.saker-wb-v2 .saker-ov-table td{padding:3px 10px}\n}\n\n/* Host window fallback: the desktop shell can keep a wider content surface\n   than the container reports while the native window is being resized. */\n@media (max-width:900px){\n  .saker-wb.saker-wb-v2{\n    width:100%;max-width:100vw;min-width:0;flex-direction:column;overflow-x:hidden\n  }\n  .saker-wb-v2 .saker-wb-nav{\n    width:100%;max-width:100vw;height:auto;flex:0 0 auto;flex-direction:column;\n    align-items:stretch;gap:8px;padding:8px 12px;overflow:visible\n  }\n  .saker-wb-v2 .saker-wb-brand{\n    width:100%;min-width:0;padding:0;border-right:0;justify-content:flex-start\n  }\n  .saker-wb-v2 .saker-wb-navgroup{\n    display:none\n  }\n  .saker-wb-v2 .saker-wb-navbtn{width:100%;justify-content:center;padding-inline:6px}\n  .saker-wb-v2 .saker-wb-context.is-top-level{\n    display:flex;height:auto;min-height:44px;padding:8px 12px;gap:8px\n  }\n  .saker-wb-v2 .saker-wb-mobile-nav{\n    display:block;width:auto;max-width:none;min-width:0;flex:1 1 auto\n  }\n  .saker-wb-v2 .saker-wb-navtools{width:100%;margin-left:0;justify-content:flex-end}\n  .saker-wb-v2 .saker-wb-main{width:100%;max-width:100vw;min-width:0}\n  .saker-wb-v2 .saker-wb-page,\n  .saker-wb-v2 .saker-methods-page{max-width:100%;padding-inline:16px}\n}\n@media (max-width:640px){\n  .saker-wb-v2 .saker-wb-page,\n  .saker-wb-v2 .saker-methods-page{padding-inline:12px}\n  .saker-wb-v2 .saker-wb-intro{flex-direction:column;align-items:flex-start}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-charts,\n  .saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n}\n.saker-wb-v2 .saker-wb-scopeswitch{\n  display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--sk-line);\n  border-radius:8px;background:var(--sk-surface);box-shadow:inset 0 1px 0 #ffffff80\n}\n.saker-wb-v2 .saker-wb-scopeswitch-btn{\n  height:28px;padding:0 9px;border:1px solid transparent;border-radius:6px;background:transparent;\n  color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,12px);font-weight:600;cursor:pointer\n}\n.saker-wb-v2 .saker-wb-scopeswitch-btn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-scopeswitch-btn.active{background:var(--sk-accent-soft);color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-management-filters{\n  display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px\n}\n.saker-wb-v2 .saker-wb-management-filters label{display:grid;gap:4px;min-width:0;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-wb-management-filters input,.saker-wb-v2 .saker-wb-management-filters select{\n  height:32px;min-width:0;border:1px solid var(--sk-line-strong);border-radius:7px;background:var(--sk-surface);\n  color:var(--sk-ink);padding:0 8px;font:inherit;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-wb-v2 .saker-wb-management-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}\n.saker-wb-v2 .saker-wb-management-rebind{\n  display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;\n  border:1px solid var(--sk-line);border-radius:9px;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-management-rebind select{\n  height:32px;min-width:220px;border:1px solid var(--sk-line-strong);border-radius:7px;\n  background:var(--sk-surface);color:var(--sk-ink);padding:0 8px;font:inherit\n}\n.saker-wb-v2 .saker-wb-management-pending{\n  display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;\n  border:1px solid color-mix(in srgb,var(--sk-warning) 28%,var(--sk-line));\n  border-radius:10px;background:color-mix(in srgb,var(--sk-warning) 7%,var(--sk-surface));\n  color:var(--sk-ink);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-v2 .saker-wb-management-pending details{flex-basis:100%;min-width:0;color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-management-pending summary{cursor:pointer}\n.saker-wb-v2 .saker-wb-management-pending ul{margin:6px 0 0;padding-left:20px;max-height:160px;overflow:auto}\n.saker-wb-v2 .saker-wb-management-pending li{overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-preview{\n  display:grid;gap:8px;margin:0 0 14px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--sk-warning) 28%,var(--sk-line));\n  border-radius:10px;background:color-mix(in srgb,var(--sk-warning) 5%,var(--sk-surface))\n}\n.saker-wb-v2 .saker-wb-management-impact{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--sk-ink);\n  font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-management-skipped{margin:0;padding-left:20px;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px);line-height:1.5}\n.saker-wb-v2 .saker-wb-management-table td strong{display:block;font-weight:620;white-space:normal;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-table td small{display:block;color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92);\n  line-height:1.5;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-table input[type=checkbox]{width:16px;height:16px;accent-color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-error{color:var(--sk-red);font-size:var(--dsh-content-font-size-secondary,13px);margin:0 0 10px}\n.saker-wb-v2 .saker-wb-success{color:var(--sk-success);font-size:var(--dsh-content-font-size-secondary,13px);margin:0 0 10px}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-management-filters{grid-template-columns:minmax(0,1fr)}\n}\n\n/* Pagination remains reachable before a long list; the bottom pager stays as\n   a second affordance for readers who scan to the end. */\n.saker-wb-toolbar-pager{display:flex;align-items:center;min-width:0}\n.saker-wb-pager.is-inline{\n  margin:0;padding:0;border:0;background:transparent;gap:6px;justify-content:flex-end;\n  font-size:var(--dsh-content-font-size-secondary,12px);color:var(--sk-muted,#667085)\n}\n.saker-wb-pager.is-inline .saker-wb-btn{height:32px;padding:0 9px}\n.saker-wb-pager.is-inline>span{white-space:nowrap;font-variant-numeric:tabular-nums}\n.saker-wb-listnav{\n  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;\n  margin:0 0 10px;color:var(--sk-muted,#667085);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-listnav .saker-wb-pager.is-inline{margin-left:auto}\n.saker-wb-management-skipped li{display:grid;gap:4px;padding:7px 0;border-top:1px solid var(--sk-line,rgba(127,127,127,.18))}\n.saker-wb-management-skipped li:first-child{border-top:0}\n.saker-wb-management-skipped strong{color:var(--sk-ink,inherit);font-size:var(--dsh-content-font-size,14px)}\n.saker-wb-management-skipped small{color:var(--sk-muted,#667085);line-height:1.5}\n.saker-wb-management-skipped details{min-width:0;color:var(--sk-muted,#667085)}\n.saker-wb-management-skipped summary{cursor:pointer}\n.saker-wb-management-skipped code{overflow-wrap:anywhere;white-space:normal;user-select:text;-webkit-user-select:text}\n.saker-wb-project-empty>strong{display:block;color:var(--sk-ink,inherit);font-size:calc(var(--dsh-content-font-size,14px) * 1.08)}\n.saker-wb-project-empty>p{max-width:760px;margin:6px 0 14px;color:var(--sk-muted,#667085);line-height:1.5}\n.saker-wb-v2 .saker-wb-management-preview{\n  position:sticky;top:8px;z-index:8;background:color-mix(in srgb,var(--sk-warning) 6%,var(--sk-surface));\n  border-color:color-mix(in srgb,var(--sk-warning) 42%,var(--sk-line))\n}\n.saker-wb-v2 .saker-wb-management-previewhead{display:grid;gap:8px;min-width:0}\n.saker-wb-v2 .saker-wb-management-previewhead>strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.05);outline:none}\n.saker-wb-v2 .saker-wb-management-previewactions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.saker-wb-v2 .saker-wb-management-skipped>summary{\n  width:fit-content;max-width:100%;cursor:pointer;color:var(--sk-ink);font-weight:600\n}\n.saker-wb-v2 .saker-wb-management-skipped>ul{margin:8px 0 0;padding-left:20px;max-height:220px;overflow:auto}\n@container (max-width:760px){\n  .saker-wb-toolbar-pager{order:20;flex:1 1 100%;min-width:0}\n  .saker-wb-pager.is-inline{width:100%;justify-content:space-between}\n}\n@media(max-width:680px){\n  .saker-wb-pager.is-inline{flex-wrap:wrap}\n  .saker-wb-pager.is-inline>span{order:-1;flex-basis:100%;text-align:left}\n}\n\n/* The dsh settings pane owns scrolling and horizontal gutters. */\n.saker-native-settings{\n  min-width:0;max-width:100%;padding-block:20px 8px;container-type:inline-size;\n}\n.saker-settings-library{\n  --library-ink:var(--dsw-alias-label-primary,CanvasText);\n  --library-muted:var(--dsw-alias-label-secondary,#61666b);\n  --library-border:var(--dsw-alias-border-l1,rgba(127,127,127,.25));\n  --library-hover:var(--dsw-alias-bg-hover,rgba(127,127,127,.08));\n  --library-accent:var(--dsw-alias-state-business-primary,#356ae0);\n  --library-accent-soft:var(--dsw-alias-state-business-primary-alpha,rgba(53,106,224,.09));\n  --library-background:var(--dsw-alias-bg-base,Canvas);\n  --sk-ink:var(--library-ink);--sk-muted:var(--library-muted);\n  --sk-line:var(--library-border);--sk-surface:var(--library-background);\n  color:var(--library-ink);font-size:var(--dsh-content-font-size,14px);line-height:1.5;\n  display:flex;flex-direction:column;gap:14px;min-width:0;max-width:100%;overflow-wrap:anywhere;\n}\n.saker-settings-library *{box-sizing:border-box}\n.saker-settings-header{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;\n}\n.saker-settings-heading{flex:1 1 220px;min-width:0}\n.saker-settings-heading h2,.saker-settings-library .saker-method-readhead h2{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.15);font-weight:650;line-height:1.5;\n}\n.saker-settings-heading h2:focus{outline:none}\n.saker-settings-heading p,.saker-settings-sub,.saker-settings-feedback{\n  margin:4px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.saker-settings-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}\n.saker-settings-header-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}\n.saker-kb-preference{\n  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;width:100%;max-width:100%;padding:12px 14px;border:1px solid var(--library-border);\n  border-radius:10px;background:color-mix(in srgb,var(--library-background) 94%,CanvasText 6%);min-width:0\n}\n.saker-kb-preference>*{min-width:0;max-width:100%}\n.saker-kb-preference-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0;max-width:100%}\n.saker-kb-preference-head>div:first-child{flex:1 1 180px;min-width:0}\n.saker-kb-preference-head>.saker-wb-row{flex:1 1 100%;min-width:0;max-width:100%;flex-wrap:wrap}\n.saker-kb-preference .saker-wb-chip{white-space:normal;overflow-wrap:anywhere;max-width:100%}\n.saker-kb-preference .saker-check,.saker-kb-preference .saker-settings-actions{min-width:0;max-width:100%;flex-wrap:wrap}\n.saker-kb-preference-head strong{display:block;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-kb-preference-head p{margin:3px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb-preference-strategy{display:grid;gap:4px;max-width:320px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-kb-preference-strategy select{\n  min-height:32px;border:1px solid var(--library-border);border-radius:6px;\n  background:var(--library-background);color:var(--library-ink);padding:4px 8px;font:inherit\n}\n.saker-settings-button,.saker-settings-library .saker-method-editor .saker-wb-btn{\n  display:inline-flex;align-items:center;justify-content:center;min-height:32px;max-width:100%;\n  padding:4px 11px;border:1px solid var(--library-border);border-radius:6px;\n  background:var(--library-background);color:var(--library-ink);\n  font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580;text-align:center;cursor:pointer;\n}\n.saker-settings-button.primary,.saker-settings-library .saker-method-editor .saker-wb-btn.primary{\n  background:var(--library-accent);border-color:var(--library-accent);color:#fff;\n}\n.saker-settings-button.danger{color:var(--saker-danger,#c62828);border-color:color-mix(in srgb,var(--saker-danger,#c62828) 52%,transparent)}\n.saker-settings-button:hover:not(:disabled),.saker-settings-library .saker-method-editor .saker-wb-btn:hover:not(:disabled){filter:brightness(.95)}\n.saker-settings-button:disabled,.saker-settings-library .saker-method-editor button:disabled{opacity:.55;cursor:default}\n.saker-settings-back{\n  align-self:flex-start;padding:4px 0;border:0;background:transparent;color:var(--library-accent);\n  font:inherit;cursor:pointer;\n}\n.saker-settings-library :focus-visible{\n  outline:2px solid var(--library-accent);outline-offset:2px;\n}\n.saker-settings-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}\n.saker-settings-filters input,.saker-settings-filters select,.saker-settings-scope select,\n.saker-settings-library .saker-method-editor input,.saker-settings-library .saker-method-editor textarea{\n  min-height:34px;min-width:0;max-width:100%;padding:5px 9px;\n  border:1px solid var(--library-border);border-radius:6px;background:var(--library-background);\n  color:var(--library-ink);font:inherit;\n}\n.saker-settings-filters input{width:100%;flex:1 1 190px}\n.saker-settings-filters select{flex:0 1 auto}\n.saker-settings-scope{display:grid;gap:4px;min-width:0;color:var(--library-muted)}\n.saker-settings-scope select{width:100%}\n.saker-settings-scope>small{line-height:1.5;overflow-wrap:anywhere;text-wrap:pretty}\n.saker-settings-tabs{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--library-border)}\n.saker-settings-tabs button{\n  min-height:34px;margin-bottom:-1px;padding:4px 4px 6px;border:0;border-bottom:2px solid transparent;\n  background:transparent;color:var(--library-muted);font:inherit;cursor:pointer;\n}\n.saker-settings-tabs button[aria-pressed=true]{border-color:var(--library-accent);color:var(--library-accent);font-weight:600}\n.saker-settings-tabs button:disabled{opacity:.55;cursor:default}\n.saker-settings-subtabs{border-bottom:0}\n.saker-settings-subtabs button{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-settings-list{\n  list-style:none;margin:0;padding:0;border:1px solid var(--library-border);border-radius:9px;min-width:0;\n}\n.saker-settings-list li{min-width:0;margin:0;padding:0}\n.saker-settings-list li+li{border-top:1px solid var(--library-border)}\n.saker-settings-row{\n  display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:10px;\n  width:100%;min-width:0;text-align:left;padding:10px 12px;border:0;border-radius:8px;\n  background:transparent;color:var(--library-ink);font:inherit;cursor:pointer;\n}\n.saker-settings-row:hover{background:var(--library-hover)}\n.saker-settings-row-text{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}\n.saker-settings-row-text strong{font-weight:600}\n.saker-settings-row-text>span,.saker-settings-row-label{\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)\n}\n.saker-settings-row-label{white-space:nowrap}\n.saker-settings-chevron{\n  grid-column:3;width:6px;height:6px;border:solid var(--library-muted);border-width:1.5px 1.5px 0 0;\n  transform:rotate(45deg);margin-inline-end:3px;\n}\n.saker-settings-empty{\n  margin:0;padding:24px 14px;border:1px dashed var(--library-border);border-radius:9px;color:var(--library-muted);\n}\n.saker-settings-empty strong{color:var(--library-ink);font-weight:600}\n.saker-settings-empty p,.saker-settings-disclosure p{margin:4px 0 0}\n.saker-settings-disclosure{\n  min-width:0;padding-block:9px;border-top:1px solid var(--library-border);\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.saker-settings-disclosure summary{width:fit-content;max-width:100%;cursor:pointer}\n.saker-settings-disclosure code{display:block;overflow-wrap:anywhere;margin-top:5px}\n.saker-settings-reading .saker-settings-header{padding-bottom:12px;border-bottom:1px solid var(--library-border)}\n.saker-settings-reading .saker-method-readmd{margin:0;min-width:0;max-width:72ch;font-size:inherit;line-height:1.5}\n.saker-settings-reading .saker-method-readmd :is(h2,h3,h4){margin:16px 0 4px;font-size:inherit}\n.saker-settings-reading .saker-method-readmd :is(h2,h3,h4):first-child{margin-top:0}\n.saker-settings-reading pre,.saker-settings-library .saker-method-previewbody{\n  max-width:100%;max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;\n}\n.saker-settings-library .saker-wb-error{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}\n.saker-settings-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;color:var(--library-muted)}\n.saker-settings-library .saker-method-readhead,.saker-settings-library .saker-method-readbody{padding:0}\n.saker-settings-library .saker-method-readhead{flex-wrap:wrap;margin-bottom:14px}\n.saker-settings-library .saker-method-readhead>.saker-wb-row{margin:0;flex-wrap:wrap;gap:8px}\n.saker-settings-library .saker-methods-meta{margin:4px 0 0}\n.saker-settings-library .saker-method-editor textarea{width:100%;min-height:10rem;resize:vertical}\n.saker-settings-library .saker-kb-preview{margin:0}\n.saker-kb-history-status{\n  display:grid;gap:6px;min-width:0;padding:12px 14px;border:1px solid var(--library-border);\n  border-radius:9px;background:var(--library-background)\n}\n.saker-kb-history-status strong{display:block;font-size:var(--dsh-content-font-size,14px)}\n.saker-kb-history-status p{margin:4px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb-history-status code{display:block;overflow-wrap:anywhere;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-settings-preferences .saker-kb-preference{max-width:760px}\n@container (max-width:340px){\n  .saker-settings-filters select{flex:1 1 100%}\n  .saker-settings-row{gap:7px;padding-inline:9px}\n  .saker-settings-header{gap:8px}\n  .saker-settings-heading{flex-basis:100%}\n}\n.dsh-chat-setup .dsh-chat-method-chip>span{font-weight:500}\r\n\n/* Method library in dsh settings. The first job is choosing the right\n   decision procedure; editing the body comes after that. */\n.saker-settings-methods{gap:18px}\n.saker-settings-methods>.saker-settings-header .saker-settings-heading h2{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.35);letter-spacing:-.015em\n}\n.saker-settings-methods>.saker-settings-header .saker-settings-heading p{\n  max-width:72ch;line-height:1.5;\n}\n.saker-method-principlebar{\n  display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,.9fr);gap:16px;align-items:center;\n  padding:12px 15px;border:1px solid var(--library-border);border-radius:9px;\n  background:color-mix(in srgb,var(--library-background) 95%,CanvasText 5%)\n}\n.saker-method-principlebar>div{min-width:0}\n.saker-method-eyebrow{\n  display:block;color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);\n  font-weight:700;letter-spacing:.08em;line-height:1.5;\n}\n.saker-method-principlebar strong{\n  display:block;margin-top:3px;color:var(--library-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:650;line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-principlebar p{\n  margin:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-filters{margin-top:-2px}\n.saker-method-filters input{\n  min-height:38px;padding-inline:11px;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-method-purpose-tabs{margin-top:-6px}\n.saker-method-purpose-tabs button[aria-pressed=true]{\n  border-color:var(--library-ink);color:var(--library-ink);font-weight:650\n}\n.saker-method-gridhead{\n  display:flex;align-items:flex-end;justify-content:space-between;gap:12px;\n  margin-top:0;padding-top:13px;border-top:1px solid var(--library-border)\n}\n.saker-method-gridhead>div{min-width:0}\n.saker-method-gridhead h3{\n  margin:0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.1);\n  font-weight:650;line-height:1.5;\n}\n.saker-method-gridhead p{\n  max-width:70ch;margin:4px 0 0;color:var(--library-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;\n}\n.saker-method-gridhead>span{\n  flex:none;padding:2px 8px;border:1px solid var(--library-border);border-radius:999px;\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);\n  font-variant-numeric:tabular-nums;white-space:nowrap\n}\n.saker-method-grid{\n  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));\n  gap:12px;align-items:stretch;min-width:0\n}\n.saker-method-library-card{\n  --method-accent:var(--library-accent);\n  display:flex;flex-direction:column;align-items:stretch;min-width:0;min-height:188px;\n  padding:16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background);color:var(--library-ink);\n  font:inherit;text-align:left;cursor:pointer;appearance:none;\n  transition:border-color .15s ease,background-color .15s ease\n}\n.saker-method-library-card:hover{\n  border-color:color-mix(in srgb,var(--method-accent) 55%,var(--library-border));\n  background:color-mix(in srgb,var(--library-background) 97%,var(--method-accent) 3%)\n}\n.saker-method-library-card:focus-visible{\n  outline:2px solid var(--method-accent);outline-offset:2px\n}\n.saker-method-library-card.wish-review{--method-accent:#7357c8}\n.saker-method-library-card.triage-evidence{--method-accent:#0f766e}\n.saker-method-library-card.nday-applicability{--method-accent:#a16207}\n.saker-method-library-card.upstream-commit-review{--method-accent:#2563a8}\n.saker-method-library-head{\n  display:flex;align-items:center;gap:8px;width:100%;min-width:0\n}\n.saker-method-card-index{\n  display:inline-flex;align-items:center;justify-content:center;flex:none;\n  min-width:28px;height:28px;padding:0 7px;border:1px solid color-mix(in srgb,var(--method-accent) 28%,var(--library-border));\n  border-radius:7px;background:color-mix(in srgb,var(--method-accent) 7%,var(--library-background));\n  color:var(--method-accent);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;line-height:1.5;\n  font-variant-numeric:tabular-nums\n}\n.saker-method-source{\n  min-width:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:560\n}\n.saker-method-card-arrow{\n  margin-left:auto;color:var(--library-muted);font-size:calc(var(--dsh-content-font-size,14px) * 1.5);\n  line-height:1.5;font-weight:400\n}\n.saker-method-card-situation{\n  display:grid;grid-template-columns:36px minmax(0,1fr);gap:6px;align-items:start;\n  margin-top:14px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-card-situation b{\n  color:var(--method-accent);font-weight:650\n}\n.saker-method-card-title{\n  display:block;margin-top:5px;color:var(--library-ink);\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.18);font-weight:660;\n  line-height:1.5;letter-spacing:-.01em;overflow-wrap:anywhere\n}\n.saker-method-question{\n  display:block;margin-top:9px;padding-left:10px;border-left:2px solid\n    color-mix(in srgb,var(--method-accent) 45%,var(--library-border));\n  color:var(--library-ink);font-size:var(--dsh-content-font-size,14px);font-weight:560;\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-question b{\n  display:block;margin-bottom:1px;color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .77);\n  font-weight:700;letter-spacing:.06em;line-height:1.5;\n}\n.saker-method-card-foot{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  margin-top:auto;padding-top:13px;color:var(--library-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-method-card-foot>span:last-child{\n  color:var(--method-accent);font-weight:620\n}\n.saker-method-blueprint{\n  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0\n}\n.saker-method-blueprint>div{\n  min-width:0;padding:9px 11px;border:1px solid var(--library-border);border-radius:7px;\n  background:color-mix(in srgb,var(--library-background) 96%,CanvasText 4%)\n}\n.saker-method-blueprint>div:first-child{\n  border-left:3px solid var(--library-accent)\n}\n.saker-method-blueprint span{\n  display:block;color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:650;line-height:1.5;\n}\n.saker-method-blueprint strong{\n  display:block;margin-top:4px;color:var(--library-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:560;line-height:1.5;overflow-wrap:anywhere\n}\n.saker-settings-reading .saker-method-blueprint+.saker-method-body{margin-top:14px}\n.saker-method-fullbody{\n  padding:0;border:1px solid var(--library-border);border-radius:8px;background:var(--library-background)\n}\n.saker-method-fullbody>summary{\n  padding:9px 11px;color:var(--library-ink);font-weight:600;list-style:none;cursor:pointer\n}\n.saker-method-fullbody>summary::-webkit-details-marker{display:none}\n.saker-method-fullbody>summary::after{\n  content:\"\";float:right;width:7px;height:7px;margin-top:5px;border:solid var(--library-muted);\n  border-width:0 1.5px 1.5px 0;transform:rotate(45deg)\n}\n.saker-method-fullbody[open]>summary::after{transform:rotate(225deg)}\n.saker-method-fullbody .saker-method-body{margin:0;padding:0 11px 12px;max-width:none}\n.saker-settings-reading .saker-method-body h1,\n.saker-settings-reading .saker-method-body h2,\n.saker-settings-reading .saker-method-body h3{\n  scroll-margin-top:16px\n}\n@container (max-width:480px){\n  .saker-method-principlebar{grid-template-columns:minmax(0,1fr);gap:7px}\n  .saker-method-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-method-library-card{min-height:0}\n  .saker-method-blueprint{grid-template-columns:minmax(0,1fr)}\n  .saker-method-gridhead{align-items:flex-start}\n}\n@container (max-width:560px){\n  .saker-settings-reading .saker-method-blueprint{grid-template-columns:minmax(0,1fr)}\n}\n@media (max-height:680px){\n  .saker-settings-methods{gap:12px}\n  .saker-settings-methods>.saker-settings-header .saker-settings-heading p,\n  .saker-method-principlebar{display:none}\n}\n\n/* Integrated method > module > workflow surface. Keep the hierarchy dense:\n   one primary method, four workflows, and a filterable module catalogue. */\n.saker-settings-library,.saker-work-mode-grid{\n  --saker-text-xs:calc(var(--dsh-content-font-size,14px) * .786);\n  --saker-text-sm:calc(var(--dsh-content-font-size,14px) * .857);\n  --saker-text-md:var(--dsh-content-font-size-secondary,13px);\n  --saker-text-base:var(--dsh-content-font-size,14px);\n  --saker-text-lg:calc(var(--dsh-content-font-size,14px) * 1.143);\n}\n.saker-method-v2-tabs{\n  display:flex;align-items:center;gap:6px;padding:4px;border:1px solid var(--library-border);\n  border-radius:10px;background:color-mix(in srgb,var(--library-background) 95%,CanvasText 5%);\n  width:fit-content;max-width:100%\n}\n.saker-method-v2-tabs button{\n  min-height:32px;padding:5px 14px;border:0;border-radius:7px;background:transparent;\n  color:var(--library-muted);font:inherit;font-weight:600;cursor:pointer\n}\n.saker-method-v2-tabs button.active{\n  color:var(--library-ink);background:var(--library-background);\n  outline:1px solid color-mix(in srgb,var(--library-border) 78%,transparent)\n}\n.saker-method-scope{max-width:460px}\n.saker-method-home,.saker-module-catalog,.saker-module-reader,.saker-workflow-catalog{\n  display:flex;flex-direction:column;gap:16px;min-width:0\n}\n.saker-method-hero{\n  display:grid;gap:16px;min-width:0;padding:20px;border:1px solid var(--library-border);\n  border-radius:14px;background:\n    linear-gradient(135deg,color-mix(in srgb,var(--library-accent) 7%,var(--library-background)) 0,var(--library-background) 44%),\n    var(--library-background)\n}\n.saker-method-hero-copy{display:block;min-width:0}\n.saker-method-kicker{\n  display:block;color:var(--library-accent);font-size:var(--saker-text-xs);font-weight:750;letter-spacing:.09em;\n  line-height:1.5;text-transform:uppercase\n}\n.saker-method-hero h3,.saker-method-runtime h3,.saker-workflow-catalog h3,.saker-module-catalog h3,.saker-module-reader h3{\n  margin:5px 0 0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.45);\n  line-height:1.5;letter-spacing:-.018em\n}\n.saker-method-hero-copy p{\n  max-width:76ch;margin:7px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5;\n}\n.saker-method-hero-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}\n.saker-method-flowline{\n  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;margin:0;padding:1px;\n  list-style:none;border:1px solid var(--library-border);border-radius:10px;overflow:hidden;\n  background:var(--library-border)\n}\n.saker-method-flowline li{\n  min-width:0;padding:12px 14px;background:var(--library-background)\n}\n.saker-method-flowline span{display:block;color:var(--library-accent);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:var(--saker-text-xs);font-weight:600;line-height:1.5}\n.saker-method-flowline strong{display:block;margin-top:3px;font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-method-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-method-facts>div{\n  min-width:0;padding:14px 16px;border:1px solid var(--library-border);border-radius:9px;\n  background:color-mix(in srgb,var(--library-background) 97%,CanvasText 3%)\n}\n.saker-method-facts span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-method-facts strong{display:block;margin-top:4px;font-size:var(--saker-text-md);line-height:1.5;font-weight:560;overflow-wrap:anywhere}\n.saker-method-coverage{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-method-coverage>span{margin-right:4px;color:var(--library-muted);font-size:var(--saker-text-sm)}\n.saker-method-coverage b{\n  padding:3px 8px;border:1px solid color-mix(in srgb,var(--library-accent) 24%,var(--library-border));\n  border-radius:999px;background:color-mix(in srgb,var(--library-accent) 5%,var(--library-background));\n  color:var(--library-ink);font-size:var(--saker-text-xs);font-weight:600;line-height:1.5;\n}\n.saker-method-runtime,.saker-module-highlight{\n  min-width:0;padding:18px;border:1px solid var(--library-border);border-radius:12px;background:var(--library-background)\n}\n.saker-method-sectionhead,.saker-module-reader-head{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap\n}\n.saker-method-sectionhead>div{flex:1 1 360px;min-width:0}\n.saker-method-sectionhead>.saker-settings-sub{flex:1 1 320px;margin:0;max-width:62ch}\n.saker-method-runtime-steps{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0 0;\n  padding:0;list-style:none\n}\n.saker-method-runtime-steps li{\n  display:grid;grid-template-columns:28px minmax(0,1fr);gap:9px;min-width:0;\n  padding:12px;border:1px solid var(--library-border);border-radius:9px\n}\n.saker-method-runtime-steps li>span{\n  display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;\n  background:var(--library-accent-soft);color:var(--library-accent);\n  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:var(--saker-text-xs);font-weight:700;line-height:1.5;\n}\n.saker-method-runtime-steps strong{display:block;font-size:var(--saker-text-md)}\n.saker-method-runtime-steps p{margin:3px 0 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-runtime-note{\n  display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:12px;padding:10px 12px;\n  border-left:3px solid var(--library-accent);border-radius:0 7px 7px 0;\n  background:color-mix(in srgb,var(--library-accent) 5%,var(--library-background))\n}\n.saker-method-runtime-note strong{font-size:var(--saker-text-sm)}\n.saker-method-runtime-note p{margin:0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-personal{padding-top:4px;border-top:1px solid var(--library-border)}\n.saker-method-personal summary{cursor:pointer;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-personal-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:8px;margin-top:10px}\n.saker-method-personal-list button{\n  display:grid;gap:4px;min-width:0;padding:11px 12px;border:1px solid var(--library-border);\n  border-radius:8px;background:var(--library-background);color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-method-personal-list button:hover{background:var(--library-hover)}\n.saker-method-personal-list button span{color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-workflow-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}\n.saker-workflow-card{\n  --flow-accent:var(--library-accent);\n  display:flex;flex-direction:column;min-width:0;padding:16px;border:1px solid var(--library-border);\n  border-top:3px solid var(--flow-accent);border-radius:10px;background:var(--library-background)\n}\n.saker-workflow-head{display:flex;align-items:center;justify-content:space-between;gap:8px}\n.saker-workflow-head span{color:var(--flow-accent);font-size:var(--saker-text-xs);font-weight:700;letter-spacing:.05em}\n.saker-workflow-head b{\n  padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--flow-accent) 9%,var(--library-background));\n  color:var(--flow-accent);font-size:var(--saker-text-xs);font-weight:700\n}\n.saker-workflow-card h4{margin:7px 0 0;font-size:var(--saker-text-lg);line-height:1.5}\n.saker-workflow-card>p{margin:5px 0 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-workflow-stages{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0 0;padding:0;list-style:none}\n.saker-workflow-stages li{\n  padding:3px 7px;border:1px solid var(--library-border);border-radius:5px;\n  color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;\n}\n.saker-workflow-card dl{display:grid;gap:7px;margin:12px 0 0}\n.saker-workflow-card dl>div{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px}\n.saker-workflow-card dt{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-workflow-card dd{margin:0;font-size:var(--saker-text-xs);line-height:1.5;overflow-wrap:anywhere}\n.saker-workflow-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:14px}\n.saker-workflow-actions>span{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-search input{\n  width:100%;min-height:38px;padding:6px 11px;border:1px solid var(--library-border);\n  border-radius:8px;background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-module-cats{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-cats button{\n  display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:4px 9px;\n  border:1px solid var(--library-border);border-radius:7px;background:var(--library-background);\n  color:var(--library-muted);font:inherit;font-size:var(--saker-text-sm);cursor:pointer;white-space:nowrap\n}\n.saker-module-cats button.active{color:var(--library-accent);border-color:color-mix(in srgb,var(--library-accent) 40%,var(--library-border));background:var(--library-accent-soft)}\n.saker-module-cats button span{font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-module-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}\n.saker-module-pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}\n.saker-module-pager>span{color:var(--library-muted);font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-module-card{\n  display:flex;flex-direction:column;align-items:stretch;min-width:0;min-height:132px;padding:13px;\n  border:1px solid var(--library-border);border-radius:9px;background:var(--library-background);\n  color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-module-card:hover,.saker-module-card:focus-visible{border-color:color-mix(in srgb,var(--library-accent) 45%,var(--library-border))}\n.saker-module-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}\n.saker-module-card-top>b{color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-card-top>span,.saker-module-reader-badges>span{\n  padding:2px 7px;border-radius:999px;font-size:var(--saker-text-xs);font-weight:650;line-height:1.5;\n}\n.saker-module-card-top>.ok,.saker-module-reader-badges>.ok,.saker-module-capabilities>.ok{color:var(--saker-ok,#18794e);background:color-mix(in srgb,var(--saker-ok,#18794e) 9%,var(--library-background))}\n.saker-module-card-top>.warn,.saker-module-reader-badges>.warn,.saker-module-capabilities>.warn{color:var(--saker-warn,#a16207);background:color-mix(in srgb,var(--saker-warn,#a16207) 10%,var(--library-background))}\n.saker-module-card-top>.bad,.saker-module-reader-badges>.bad,.saker-module-capabilities>.bad{color:var(--saker-danger,#c62828);background:color-mix(in srgb,var(--saker-danger,#c62828) 8%,var(--library-background))}\n.saker-module-card>strong{margin-top:8px;font-size:var(--saker-text-base);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-card-question{display:block;margin-top:5px;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-card>small{margin-top:auto;padding-top:10px;color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-reader-head h3{font-size:calc(var(--dsh-content-font-size,14px) * 1.4)}\n.saker-module-reader-head p{max-width:74ch;margin:6px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5}\n.saker-module-reader-head>div:first-child{flex:1 1 500px;min-width:0}\n.saker-module-reader-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-reader-badges>.maturity{color:var(--library-muted);background:color-mix(in srgb,var(--library-background) 94%,CanvasText 6%)}\n.saker-module-reader-body{display:flex;flex-direction:column;gap:14px;min-width:0}\n.saker-module-summary-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-summary-grid>div{padding:12px 13px;border:1px solid var(--library-border);border-radius:9px;min-width:0}\n.saker-module-summary-grid span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-summary-grid strong{display:block;margin-top:4px;font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-highlight{border-left:3px solid var(--saker-warn,#a16207)}\n.saker-module-highlight ul{margin:8px 0 0;padding-left:16px;columns:2;column-gap:24px}\n.saker-module-highlight li{break-inside:avoid;margin:3px 0;font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-reader-body h4{margin:0 0 8px;font-size:var(--saker-text-md)}\n.saker-module-matrix{display:grid;gap:8px}\n.saker-module-matrix>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:5px 10px;padding:11px 12px;border:1px solid var(--library-border);border-radius:8px}\n.saker-module-matrix b{grid-row:1/4;color:var(--library-accent);font-size:var(--saker-text-xs);font-weight:700}\n.saker-module-matrix strong{font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-matrix p,.saker-module-matrix small{margin:0;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-module-matrix small{color:var(--saker-warn,#a16207)}\n.saker-module-capabilities{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-capabilities>span{padding:3px 8px;border-radius:6px;font-size:var(--saker-text-xs);font-weight:600}\n.saker-module-sources{display:grid;gap:5px;margin:0;padding-left:16px}\n.saker-module-sources li{min-width:0;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-sources a{color:var(--library-accent);text-underline-offset:2px}\n.saker-module-reader-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}\n.saker-module-reader-topbar>.saker-settings-sub{margin:0}\n.saker-module-hero{\n  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px;align-items:start;\n  padding:20px;border:1px solid var(--library-border);border-radius:14px;\n  background:linear-gradient(135deg,color-mix(in srgb,var(--library-accent) 7%,var(--library-background)),var(--library-background) 52%)\n}\n.saker-module-hero-copy{min-width:0}\n.saker-module-hero h3{\n  margin:5px 0 0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.45);\n  line-height:1.5;letter-spacing:-.018em;overflow-wrap:anywhere\n}\n.saker-module-hero-copy>p{\n  max-width:76ch;margin:7px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5;\n}\n.saker-module-hero-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}\n.saker-module-hero-meta>span{\n  padding:3px 8px;border:1px solid var(--library-border);border-radius:999px;\n  color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;\n}\n.saker-module-hero-side{display:grid;gap:12px;justify-items:end;min-width:150px}\n.saker-module-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-facts>div{\n  min-width:0;padding:14px 16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background)\n}\n.saker-module-facts span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-facts strong{display:block;margin-top:4px;font-size:var(--saker-text-md);line-height:1.5;font-weight:560;overflow-wrap:anywhere}\n.saker-module-section-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}\n.saker-module-panel{\n  min-width:0;padding:16px;border:1px solid var(--library-border);border-radius:12px;\n  background:var(--library-background)\n}\n.saker-module-panel h4{margin:0 0 10px;color:var(--library-ink);font-size:var(--saker-text-md);line-height:1.5}\n.saker-module-panel-warn{\n  border-left:3px solid color-mix(in srgb,var(--saker-warn,#a16207) 62%,var(--library-border));\n  background:color-mix(in srgb,var(--saker-warn,#a16207) 3%,var(--library-background))\n}\n.saker-module-prose{margin:0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-inputlist,.saker-module-checklist{display:grid;gap:8px;margin:0;padding:0;list-style:none}\n.saker-module-inputlist li{\n  display:flex;align-items:baseline;justify-content:space-between;gap:10px;\n  padding:8px 10px;border:1px solid var(--library-border);border-radius:8px\n}\n.saker-module-inputlist strong{min-width:0;font-size:var(--saker-text-sm);font-weight:600;overflow-wrap:anywhere}\n.saker-module-inputlist small{flex:none;color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-checklist li{\n  position:relative;padding-left:16px;color:var(--library-muted);font-size:var(--saker-text-sm);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-module-checklist li::before{\n  content:\"\";position:absolute;left:0;top:.62em;width:6px;height:6px;border-radius:50%;\n  background:var(--library-accent)\n}\n.saker-module-reqgroups{display:grid;gap:6px;margin:0 0 10px}\n.saker-module-reqgroups>div{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-reqgroups span{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-reqgroups b{\n  padding:2px 7px;border:1px solid var(--library-border);border-radius:999px;\n  font-size:var(--saker-text-xs);font-weight:600\n}\n.saker-module-knowledge{display:grid;gap:10px}\n.saker-module-knowledge>div{padding:9px 10px;border:1px solid var(--library-border);border-radius:8px}\n.saker-module-knowledge strong{display:block;font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-knowledge code{\n  display:block;margin-top:4px;padding:5px 7px;border-radius:5px;background:var(--saker-surface-muted);\n  color:var(--library-ink);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;\n  font-size:var(--saker-text-xs);overflow-wrap:anywhere\n}\n.saker-module-knowledge small{display:block;margin-top:4px;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-module-matrix-label{display:block;margin-bottom:2px;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-matrix>div{grid-template-columns:42px repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-matrix b{grid-row:auto}\n.saker-module-matrix p,.saker-module-matrix small{margin:0}\n@container (max-width:760px){\n  .saker-module-hero{grid-template-columns:minmax(0,1fr);gap:14px}\n  .saker-module-hero-side{justify-items:start}\n  .saker-module-facts,.saker-module-section-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix>div{grid-template-columns:32px minmax(0,1fr)}\n  .saker-module-matrix>div>div{grid-column:2}\n}\n.saker-work-mode-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}\n.saker-work-mode{\n  display:grid;grid-template-columns:30px minmax(0,1fr);gap:9px;min-width:0;padding:12px;\n  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:9px;\n  background:var(--dsw-alias-bg-base,transparent);color:var(--dsw-alias-label-primary,inherit);\n  font:inherit;text-align:left;cursor:pointer\n}\n.saker-work-mode:hover{background:var(--dsw-alias-bg-hover,rgba(128,128,128,.08))}\n.saker-work-mode.active{border-color:var(--dsw-alias-state-business-primary,#4b74d9);background:var(--dsw-alias-state-business-primary-alpha,rgba(75,116,217,.08))}\n.saker-work-mode-icon{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:7px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.08));font-size:var(--saker-text-lg)}\n.saker-work-mode strong{display:block;font-size:var(--saker-text-md);line-height:1.5}\n.saker-work-mode small{display:block;margin-top:3px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--saker-text-xs);line-height:1.5;white-space:normal}\n@container (max-width:760px){\n  .saker-method-flowline{grid-template-columns:repeat(3,minmax(0,1fr))}\n  .saker-method-facts,.saker-module-summary-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-method-runtime-steps{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-workflow-grid,.saker-module-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-highlight ul{columns:1}\n}\n@container (max-width:480px){\n  .saker-method-flowline,.saker-method-runtime-steps{grid-template-columns:minmax(0,1fr)}\n  .saker-method-hero,.saker-method-runtime{padding:14px}\n  .saker-work-mode-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix>div{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix b{grid-row:auto}\n}\n\n.saker-settings-knowledge{max-width:1180px}\n.saker-kb-browsebar{\n  display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;min-width:0;\n  padding-bottom:2px;border-bottom:1px solid var(--library-border)\n}\n.saker-kb-browsebar>.saker-settings-tabs{flex:1 1 360px;margin:0}\n.saker-kb-search{flex:1 1 260px;min-width:0;max-width:430px}\n.saker-kb-search input{\n  width:100%;min-height:34px;padding:5px 9px;border:1px solid var(--library-border);border-radius:7px;\n  background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-kb-loaded{flex:none;padding-bottom:7px;color:var(--library-muted);font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-kb-scopeline{\n  display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;padding:9px 11px;\n  border:1px solid var(--library-border);border-radius:8px;\n  background:color-mix(in srgb,var(--library-background) 96%,CanvasText 4%)\n}\n.saker-kb-scopeline strong{font-size:var(--saker-text-sm)}\n.saker-kb-scopeline span{color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-kb-scopeline span+span::before{content:\"·\";margin-right:8px;color:var(--library-border)}\n.saker-settings-knowledge .saker-settings-list{border-radius:10px;overflow:hidden}\n.saker-settings-knowledge .saker-settings-row{min-height:56px}\n.saker-kb-emptyactions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}\n.saker-settings-knowledge .saker-kb-detailbody{\n  min-width:0;max-width:100%;padding:16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background)\n}\n.saker-settings-knowledge .saker-wb-original{\n  max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;user-select:text;\n  -webkit-user-select:text;padding:12px;border:1px solid var(--library-border);border-radius:8px;\n  background:color-mix(in srgb,var(--library-background) 97%,CanvasText 3%)\n}\n.saker-kb-remove{\n  padding:12px 14px;border:1px solid color-mix(in srgb,var(--saker-danger,#c62828) 30%,var(--library-border));\n  border-radius:9px;background:color-mix(in srgb,var(--saker-danger,#c62828) 4%,var(--library-background))\n}\n.saker-kb-remove p{margin:5px 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n@container (max-width:700px){\n  .saker-kb-browsebar{align-items:stretch}\n  .saker-kb-search{max-width:none;flex-basis:100%}\n  .saker-kb-loaded{padding-bottom:4px}\n}\n\n/* Responsive tabular views. The narrow layout keeps all operational facts,\n   but moves context below the primary record instead of shrinking cells until\n   status chips and actions touch or cross their borders. */\n.saker-wb-v2 .saker-wb-table .saker-wb-mobile-context,\n.saker-wb-v2 .saker-wb-table .saker-wb-mobile-result,\n.saker-wb-v2 .saker-wb-table .saker-findings-mobile-scope,\n.saker-wb-v2 .saker-ov-table .saker-ov-mobile-scope{display:none}\n.saker-wb-v2 .saker-wb-table .saker-wb-linkbtn,\n.saker-wb-v2 .saker-ov-table .saker-ov-textbtn{\n  white-space:normal;overflow-wrap:anywhere;line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-task-table .saker-wb-chip{\n  max-width:100%;white-space:normal;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-record{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;\n  white-space:normal;overflow:hidden;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-mobile-scope{\n  margin-top:3px;min-width:0;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-mobile-scope small{\n  display:block;color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92)\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-nav{height:60px;flex-basis:60px;padding:0 16px}\n  .saker-wb-v2 .saker-wb-context.is-top-level{height:48px;min-height:48px;padding:4px 12px}\n  .saker-wb-v2 .saker-wb-context.is-top-level>.saker-wb-btn.subtle{display:none}\n  .saker-wb-v2 .saker-wb-task-table .saker-col-project,\n  .saker-wb-v2 .saker-wb-task-table .saker-col-updated,\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) .saker-col-target,\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-scope{display:none}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-task{width:43%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-state{width:18%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-result{width:27%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-view{width:12%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-finding{width:32%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-severity{width:11%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-original{width:14%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-evidence{width:15%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-review{width:13%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-delivery{width:15%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-record{width:52%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-severity{width:12%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-check{width:18%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-action{width:18%!important}\n  .saker-wb-v2 .saker-wb-table .saker-wb-mobile-context,\n  .saker-wb-v2 .saker-wb-table .saker-findings-mobile-scope,\n  .saker-wb-v2 .saker-ov-mobile-scope{display:block}\n  .saker-wb-v2 .saker-wb-task-table td.saker-col-state,\n  .saker-wb-v2 .saker-wb-task-table td.saker-col-view,\n  .saker-wb-v2 .saker-findings-table td.saker-col-action,\n  .saker-wb-v2 .saker-ov-table td.saker-ov-col-action{\n    padding-inline:12px\n  }\n}\n@container (max-width:620px){\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro{display:block;text-align:left}\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro>div:first-child{text-align:left}\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro-actions{margin-top:10px}\n  .saker-wb-v2 .saker-wb-task-table .saker-col-result{display:none}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-task{width:52%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-state{width:24%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-view{width:24%!important}\n  .saker-wb-v2 .saker-wb-task-table .saker-wb-mobile-result{margin-top:2px}\n}\n@media (max-height:700px){\n  .saker-native-settings{padding-block:10px 6px}\n  .saker-settings-library,\n  .saker-settings-methods{gap:10px}\n  .saker-settings-methods>.saker-settings-header .saker-settings-heading p,\n  .saker-settings-knowledge>.saker-settings-header .saker-settings-heading p,\n  .saker-method-sectionhead .saker-method-kicker{display:none}\n  .saker-method-v2-tabs{width:100%}\n  .saker-method-v2-tabs button{flex:1 1 0;min-width:0}\n  .saker-method-sectionhead{gap:6px}\n  .saker-method-sectionhead h3{font-size:calc(var(--dsh-content-font-size,14px) * 1.25)}\n  .saker-module-search{margin-top:0}\n  .saker-module-cats{\n    flex-wrap:wrap;overflow:visible;padding-bottom:0\n  }\n  .saker-module-cats button{flex:0 0 auto}\n  .saker-module-grid{gap:8px}\n  .saker-kb-browsebar{gap:8px}\n  .saker-knowledge-editor{gap:8px}\n  .saker-knowledge-editor textarea{height:120px;min-height:120px;max-height:120px}\n}\n\n.dsh-chat-method-select{\n  display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;\n  border:1px solid var(--dsw-alias-border-l2);border-radius:7px;\n  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit\n}\n.dsh-chat-method-select>span{\n  color:var(--dsw-alias-label-secondary);font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap\n}\n.dsh-chat-method-select select{\n  max-width:138px;border:0;outline:0;background:transparent;color:inherit;font:inherit;cursor:pointer\n}\n.dsh-chat-method-select select:disabled{cursor:wait;opacity:.55}\n\n.saker-method-compact{display:flex;flex-direction:column;gap:12px}\n.saker-method-compact-head{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:16px;\n  padding:12px 14px;border:1px solid var(--library-border);border-radius:9px;background:var(--library-background)\n}\n.saker-method-compact-head>.saker-settings-button{flex:0 0 auto;white-space:nowrap}\n.saker-method-compact-head h3{margin:0 0 3px;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-method-compact-head p{margin:0;max-width:68ch;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-method-compact-facts{\n  display:grid;grid-template-columns:minmax(0,1fr);margin:0;border:1px solid var(--library-border);\n  border-radius:7px;overflow:hidden;background:var(--library-background)\n}\n.saker-method-compact-facts>div{\n  display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px;min-width:0;padding:7px 10px;\n  border-top:1px solid var(--library-border)\n}\n.saker-method-compact-facts>div:first-child{border-top:0}\n.saker-method-compact-facts dt{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-compact-facts dd{margin:0;line-height:1.5;overflow-wrap:anywhere}\n.saker-method-compact-more{\n  border:1px solid var(--library-border);border-radius:8px;background:var(--library-background)\n}\n.saker-method-compact-more>summary{\n  padding:10px 12px;color:var(--library-muted);font-weight:600;cursor:pointer\n}\n.saker-method-compact-steps{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0;padding:0 12px 8px;list-style:none\n}\n.saker-method-compact-steps li{display:flex;align-items:center;gap:7px;min-width:0;padding:7px 9px;border-radius:6px;background:color-mix(in srgb,var(--library-background) 92%,var(--library-border))}\n.saker-method-compact-steps span{color:var(--library-accent);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700}\n.saker-method-compact-steps strong{font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere}\n.saker-method-compact-more>.saker-settings-sub{margin:4px 12px}\n\n.saker-settings-methods{gap:12px}\n.saker-settings-methods>.saker-settings-header{padding-bottom:2px}\n.saker-flow-list{\n  display:flex;flex-direction:column;border:1px solid var(--library-border);border-radius:9px;overflow:hidden\n}\n.saker-flow-row{border-top:1px solid var(--library-border);background:var(--library-background)}\n.saker-flow-row:first-child{border-top:0}\n.saker-flow-row>summary{\n  display:grid;grid-template-columns:minmax(0,1fr) auto 14px;gap:12px;align-items:center;\n  padding:11px 12px;cursor:pointer;list-style:none\n}\n.saker-flow-row>summary::-webkit-details-marker{display:none}\n.saker-flow-row>summary::after{\n  content:\"\";width:7px;height:7px;border:solid var(--library-muted);border-width:0 1.5px 1.5px 0;\n  transform:rotate(45deg);transition:transform .15s ease;margin-left:2px\n}\n.saker-flow-row[open]>summary::after{transform:rotate(225deg)}\n.saker-flow-row>summary:hover{background:color-mix(in srgb,var(--library-background) 94%,var(--library-border))}\n.saker-flow-row-main{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 9px;min-width:0}\n.saker-flow-row-kicker{\n  color:var(--flow-accent,var(--library-accent));font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;letter-spacing:.05em;white-space:nowrap\n}\n.saker-flow-row-main strong{min-width:0;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-flow-row-main small{\n  grid-column:1/-1;min-width:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-flow-row-meta{display:flex;align-items:center;gap:7px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap}\n.saker-flow-row-meta b{\n  padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--flow-accent,var(--library-accent)) 9%,var(--library-background));\n  color:var(--flow-accent,var(--library-accent));font-weight:650\n}\n.saker-flow-row-meta em{font-style:normal}\n.saker-flow-row-body{display:grid;gap:10px;padding:0 12px 12px 12px}\n.saker-flow-row-stages{display:flex;flex-wrap:wrap;gap:5px;margin:0;padding:0;list-style:none}\n.saker-flow-row-stages li{\n  padding:3px 7px;border:1px solid var(--library-border);border-radius:5px;\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere\n}\n.saker-flow-row-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}\n.saker-flow-row-facts>div{\n  min-width:0;padding:7px 9px;border-radius:6px;\n  background:color-mix(in srgb,var(--library-background) 94%,var(--library-border))\n}\n.saker-flow-row-facts dt{color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:650}\n.saker-flow-row-facts dd{margin:3px 0 0;font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere}\n.saker-flow-row-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.saker-flow-row-actions>span{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n\n.saker-knowledge-page,.saker-knowledge-detail-page,.saker-knowledge-editor-page{min-width:0}\n.saker-knowledge-searchrow{\n  display:flex;align-items:center;gap:10px\n}\n.saker-knowledge-searchrow input{\n  flex:1;min-width:0;height:36px;padding:6px 11px;border:1px solid var(--library-border);border-radius:8px;\n  background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-knowledge-searchrow>span{\n  flex:none;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-variant-numeric:tabular-nums\n}\n.saker-knowledge-list{\n  display:flex;flex-direction:column;max-height:min(42vh,360px);overflow:auto;overscroll-behavior:contain;\n  border:1px solid var(--library-border);border-radius:9px\n}\n.saker-knowledge-listhead,.saker-knowledge-row{\n  display:grid;grid-template-columns:minmax(0,1fr) 64px 130px 92px;gap:10px;align-items:center\n}\n.saker-knowledge-listhead{\n  position:sticky;top:0;z-index:1;\n  padding:8px 12px;background:color-mix(in srgb,var(--library-background) 92%,var(--library-border));color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;letter-spacing:.04em\n}\n.saker-knowledge-row{\n  width:100%;min-width:0;padding:10px 12px;border:0;border-top:1px solid var(--library-border);\n  background:var(--library-background);color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-knowledge-row:hover,.saker-knowledge-row:focus-visible{background:color-mix(in srgb,var(--library-background) 92%,var(--library-border))}\n.saker-knowledge-title{display:flex;min-width:0;flex-direction:column;gap:2px}\n.saker-knowledge-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-knowledge-title small{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n  color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);line-height:1.5;overflow-wrap:anywhere\n}\n.saker-knowledge-type,.saker-knowledge-source{\n  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)\n}\n.saker-knowledge-row time{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);text-align:right;white-space:nowrap}\n.saker-knowledge-editor{display:flex;flex-direction:column;gap:12px}\n.saker-knowledge-editor textarea{\n  height:clamp(180px,30vh,260px);min-height:180px;max-height:260px;resize:vertical\n}\n.saker-knowledge-empty{padding-block:24px}\n@container (max-width:640px){\n  .saker-method-compact-steps{grid-template-columns:1fr 1fr}\n  .saker-flow-row>summary{grid-template-columns:minmax(0,1fr) 14px}\n  .saker-flow-row-meta{justify-content:flex-start}\n  .saker-flow-row-meta{grid-column:1}\n  .saker-flow-row>summary::after{grid-column:2;grid-row:1}\n  .saker-flow-row-facts{grid-template-columns:minmax(0,1fr)}\n  .saker-knowledge-listhead,.saker-knowledge-row{grid-template-columns:minmax(0,1fr) 58px 74px}\n  .saker-knowledge-source,.saker-knowledge-head-source{display:none}\n}\n@container (max-width:420px){\n  .saker-method-compact-head{flex-direction:column}\n  .saker-method-compact-facts>div{grid-template-columns:1fr;gap:2px}\n}\n@media (max-height:700px){\n  .saker-knowledge-editor textarea{height:120px;min-height:120px;max-height:120px}\n}\n\n/* Source IDs, request paths, and receipt IDs in row lists must wrap instead of\n   inheriting the compact single-line cell rule from large tables. */\n.saker-wb-v2 .saker-wb-linkrow .saker-wb-cell-main,\n.saker-wb-v2 .saker-wb-linkrow .saker-wb-cell-sub{\n  min-width:0;max-width:100%;white-space:normal;overflow:visible;text-overflow:clip;\n  overflow-wrap:anywhere;word-break:break-word;user-select:text;-webkit-user-select:text\n}\n";
+var SAKER_WB_CSS = "\n.saker-wb{--saker-accent:var(--dsw-alias-state-business-primary,#4b74d9);--saker-accent-soft:color-mix(in srgb,var(--saker-accent) 12%,transparent);--saker-accent-faint:color-mix(in srgb,var(--saker-accent) 7%,transparent);--saker-accent-text:#fff;\n  --saker-muted:color-mix(in srgb,var(--dsh-text-secondary,CanvasText) 78%,Canvas 22%);\n  --saker-ok:color-mix(in srgb,#2f8a58 66%,CanvasText 34%);\n  --saker-ok-bg:color-mix(in srgb,#2f8a58 12%,Canvas);\n  --saker-warn:color-mix(in srgb,#b45309 62%,CanvasText 38%);\n  --saker-warn-bg:color-mix(in srgb,#b45309 12%,Canvas);\n  --saker-bad:color-mix(in srgb,#c62828 66%,CanvasText 34%);\n  --saker-bad-bg:color-mix(in srgb,#c62828 12%,Canvas);\n  height:100%;min-height:0;display:flex;color:var(--dsh-text-primary,CanvasText);background:var(--dsh-bg-primary,Canvas);font-size:var(--dsh-content-font-size,1em);line-height:1.5}\n.saker-wb *{box-sizing:border-box}\n.saker-wb-nav{width:168px;flex:0 0 168px;border-right:1px solid var(--dsh-border,rgba(127,127,127,.26));padding:8px 4px;display:flex;flex-direction:column;gap:8px;overflow:auto;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-wb-brand{display:flex;align-items:center;gap:8px;padding:4px 8px;font-weight:600;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-brand svg{width:22px;height:22px;color:var(--saker-accent)}\n.saker-wb-group{font-size:var(--dsh-content-font-size-secondary,0.93em);letter-spacing:.04em;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));padding:0 8px}\n.saker-wb-navbtn{width:100%;height:28px;display:flex;align-items:center;gap:8px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer;text-align:left;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-navbtn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-navbtn.active{background:var(--saker-accent-soft);font-weight:600;color:var(--saker-accent)}\n.saker-wb-main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size}\n.saker-wb-head{min-height:36px;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-title{font-size:var(--dsh-content-font-size,1em);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-sub{color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));font-size:var(--dsh-content-font-size-secondary,0.93em);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-spacer{flex:1}\n.saker-wb-content{flex:1;min-height:0;overflow:auto;padding:8px 12px 16px}\n.saker-wb-btn{height:28px;padding:0 8px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-secondary,Canvas);color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size,1em);display:inline-flex;align-items:center;gap:4px}\n.saker-wb-btn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-btn.primary{border-color:var(--saker-accent);background:var(--saker-accent);color:var(--saker-accent-text);font-weight:600}\n.saker-wb-btn.danger{border-color:var(--dsh-danger,#d9534f);color:var(--dsh-danger,#d9534f)}\n.saker-wb-btn:disabled{opacity:.45;cursor:not-allowed}\n.saker-wb-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:8px}\n.saker-wb-kpi{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent);min-width:0}\n.saker-wb-kpi b{display:block;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-wb-kpi span{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-card{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent);margin-bottom:8px;min-width:0}\n.saker-wb-card h3{margin:0 0 4px;font-size:var(--dsh-content-font-size,1em);font-weight:600}\n.saker-wb-table{width:100%;border-collapse:collapse;font-size:var(--dsh-content-font-size,1em)}\n.saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-table td,.saker-wb-table th{white-space:nowrap}\n.saker-wb-table th{text-align:left;font-size:var(--dsh-content-font-size,1em);font-weight:600;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));padding:0 8px 4px;white-space:nowrap}\n.saker-wb-table td{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding:4px 8px;height:32px;vertical-align:middle}\n.saker-wb-table tbody tr{cursor:pointer}\n.saker-wb-table tbody tr:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-cell-main{font-weight:550;max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-cell-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-chip{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 8px;border-radius:999px;border:1px solid var(--dsh-border,rgba(127,127,127,.3));font-size:var(--dsh-content-font-size-secondary,0.93em);white-space:nowrap}\n.saker-wb-chip.ok{color:var(--saker-ok);border-color:color-mix(in srgb,var(--saker-ok) 48%,transparent);background:var(--saker-ok-bg)}\n.saker-wb-chip.warn{color:var(--saker-warn);border-color:color-mix(in srgb,var(--saker-warn) 48%,transparent);background:var(--saker-warn-bg)}\n.saker-wb-chip.bad{color:var(--saker-bad);border-color:color-mix(in srgb,var(--saker-bad) 48%,transparent);background:var(--saker-bad-bg)}\n.saker-wb-tabs{display:flex;gap:4px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24));margin-bottom:8px}\n.saker-wb-tab{height:28px;padding:0 8px;border:0;border-bottom:2px solid transparent;background:transparent;color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-tab.active{border-bottom-color:var(--saker-accent);font-weight:600;color:var(--saker-accent)}\n.saker-wb-empty,.saker-wb-error{border:1px dashed var(--dsh-border,rgba(127,127,127,.35));border-radius:8px;padding:12px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-error{color:var(--dsh-danger,#d9534f);border-style:solid}\n.saker-wb-detail{flex:0 0 280px;border-left:1px solid var(--dsh-border,rgba(127,127,127,.24));padding:8px;overflow:auto;min-width:0}\n.saker-wb-split{display:flex;min-height:0;gap:0}\n.saker-wb-graph{width:100%;height:300px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent)}\n.saker-wb-graph text{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-primary,CanvasText)}\n.saker-wb-graph line{stroke:var(--dsh-border,rgba(127,127,127,.45));stroke-width:1}\n.saker-wb-form{display:grid;gap:8px;max-width:620px}\n.saker-wb-form label{display:grid;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-form input,.saker-wb-form textarea{width:100%;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:4px 8px;font:inherit}\n.saker-wb-form textarea{min-height:70px;resize:vertical}\n.saker-wb-row{display:flex;align-items:center;gap:8px;min-width:0}\n.saker-wb-notice{border:1px solid color-mix(in srgb,var(--saker-accent) 28%,transparent);background:var(--saker-accent-faint);padding:8px;border-radius:6px;margin-bottom:8px;display:flex;gap:8px;align-items:center;font-size:var(--dsh-content-font-size-secondary,0.93em)}\n@container (max-width:980px){.saker-wb-table .saker-col-secondary{display:none}.saker-wb-cell-main,.saker-wb-cell-sub{max-width:360px}}\n@media (max-width:800px){.saker-wb-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.saker-wb-detail{display:none}.saker-wb-content{padding:8px 8px 16px}}\n.saker-mod{display:grid;grid-template-columns:200px minmax(0,1fr);gap:12px;align-items:start}\n.saker-mod-cats{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;padding:8px;background:var(--dsh-bg-secondary,transparent)}\n.saker-mod-cat{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;border:0;background:transparent;color:inherit;border-radius:6px;padding:8px;font-size:var(--dsh-content-font-size,1em);cursor:pointer;text-align:left}\n.saker-mod-cat:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-mod-cat.active{background:var(--saker-accent-soft);font-weight:600;color:var(--saker-accent)}\n.saker-mod-cat span{color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-mod-list{display:flex;flex-direction:column;gap:8px;min-width:0}\n.saker-mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;min-width:0}\n.saker-mod-search{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}\n.saker-mod-search input{flex:1;min-width:180px;height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 10px;font-size:var(--dsh-content-font-size,1em)}\n.saker-mod-search select{height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit;max-width:132px}\n.saker-mod-item{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;padding:8px;background:var(--dsh-bg-secondary,transparent);cursor:pointer;min-width:0}\n.saker-mod-item:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-mod-item.active{border-color:var(--saker-accent);background:var(--saker-accent-faint)}\n.saker-mod-item-main{flex:1;min-width:0}\n.saker-mod-item-title{font-size:var(--dsh-content-font-size,1em);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-mod-item-sub{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-mod-fav{border:0;background:transparent;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));cursor:pointer;font-size:var(--dsh-content-font-size,1em);line-height:1.5;padding:4px}\n.saker-mod-fav.on{color:var(--saker-accent)}\n.saker-mod-detail{position:fixed;top:0;right:0;bottom:0;width:min(440px,92vw);z-index:60;overflow:auto;border-left:1px solid var(--dsh-border,rgba(127,127,127,.3));padding:16px;background:var(--dsh-bg-primary,Canvas);box-shadow:-8px 0 24px rgba(0,0,0,.18);font-size:var(--dsh-content-font-size,1em);min-width:0}\n.saker-mod-detail h3{margin:0 0 4px;font-size:var(--dsh-content-font-size,1em)}\n.saker-mod-detail h4{margin:12px 0 4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%))}\n.saker-mod-detail pre{margin:0;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:var(--dsh-content-font-size,1em);line-height:1.5;max-height:300px;overflow:auto}\n.saker-mod-pager{display:flex;gap:8px;align-items:center;justify-content:center;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-module-picker{width:min(460px,calc(100vw - 32px))}\n.saker-module-search{width:100%;height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;padding:0 8px;font-size:var(--dsh-content-font-size,1em);background:var(--dsh-bg-primary,Canvas);color:inherit;margin:8px 0}\n.saker-module-search-row{display:flex;align-items:center;gap:8px;margin:8px 0;min-width:0}\n.saker-module-search-row .saker-module-search{flex:1;min-width:0;margin:0}\n.saker-module-search-row select{height:36px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit;max-width:180px}\n.saker-module-rows{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow:auto}\n.saker-module-row{display:flex;flex-direction:column;gap:4px;width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;padding:8px;background:transparent;color:inherit;cursor:pointer;font-size:var(--dsh-content-font-size,1em)}\n.saker-module-row:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-module-row strong{font-size:var(--dsh-content-font-size,1em)}\n.saker-module-row small{font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n@media (max-width:1300px){.saker-mod{grid-template-columns:180px minmax(0,1fr)}}\n.saker-wb-detail h4{margin:12px 0 4px;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;color:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%))}\n.saker-wb-detail pre{margin:0;padding:8px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:6px;white-space:pre-wrap;word-break:break-word;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;max-height:260px;overflow:auto;background:var(--dsh-bg-primary,Canvas)}\n\n/* 0.9.13: typography follows the host text-size setting instead of a fixed\n   density pass. Only genuinely secondary labels use the host secondary tier. */\n.saker-wb{font-size:var(--dsh-content-font-size,inherit)}\n.saker-wb-title,.saker-wb-btn,.saker-wb-table,.saker-wb-table th,.saker-wb-navbtn,.saker-wb-brand,.saker-wb-card h3,.saker-wb-kpi b,.saker-mod-cat,.saker-mod-item-title,.saker-mod-detail,.saker-mod-detail h3,.saker-mod-detail pre,.saker-module-search,.saker-module-row,.saker-module-row strong{font-size:var(--dsh-content-font-size,inherit)}\n.saker-wb-sub,.saker-wb-group,.saker-wb-kpi span,.saker-wb-cell-sub,.saker-wb-chip,.saker-wb-tab,.saker-wb-empty,.saker-wb-error,.saker-wb-form label,.saker-wb-notice,.saker-mod-cat span,.saker-mod-item-sub,.saker-mod-detail h4,.saker-mod-pager,.saker-module-row small,.saker-wb-detail h4{font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-chip{height:auto;min-height:23px;line-height:1.5}\n.saker-wb-head{flex-wrap:wrap;align-items:flex-start}\n.saker-wb-head>div:first-child{flex:1 1 320px;min-width:0}\n.saker-wb-head>.saker-wb-row{flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end}\n.saker-wb-btn{white-space:nowrap;flex:0 0 auto}\n.saker-wb-tab{height:auto;padding:6px 8px}\n\n/* 0.9.30: 可收起内导航与语义图标 */\n.saker-wb-navtoggle{margin-left:auto;border:0;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;flex:0 0 auto}\n.saker-wb-navtoggle:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-wb-navbtn svg{flex:0 0 16px}\n.saker-wb.is-nav-collapsed .saker-wb-nav{width:52px;flex-basis:52px;padding:8px 4px}\n.saker-wb.is-nav-collapsed .saker-wb-navlabel,.saker-wb.is-nav-collapsed .saker-wb-group,.saker-wb.is-nav-collapsed .saker-wb-brand-name{display:none}\n.saker-wb.is-nav-collapsed .saker-wb-navbtn{justify-content:center;padding:0}\n.saker-wb.is-nav-collapsed .saker-wb-brand{justify-content:center;padding:0 0 8px;flex-wrap:wrap;gap:4px}\n.saker-wb.is-nav-collapsed .saker-wb-navtoggle{margin:0}\n\n/* 列表工具栏、范围选择与分页 */\n.saker-wb-scope{display:inline-flex;align-items:center;gap:8px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));min-width:0}\n.saker-wb-scope select{max-width:260px;height:28px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit}\n.saker-wb-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;min-width:0}\n.saker-wb-search{height:30px;min-width:200px;flex:1 1 240px;max-width:420px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-toolbar select{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit;max-width:220px}\n.saker-wb-pager{display:flex;align-items:center;justify-content:center;gap:8px;padding:8px 0;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-scroll{max-height:360px;overflow:auto}\n.saker-wb-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px}\n.saker-wb-cardbtn{width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));background:var(--dsh-bg-secondary,transparent);color:inherit;cursor:pointer;font:inherit}\n.saker-wb-cardbtn:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-cardbtn.active{border-color:var(--saker-accent);background:var(--saker-accent-faint)}\n.saker-wb-detail-card{margin-top:12px}\n.saker-wb-field{display:grid;gap:4px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));margin:8px 0}\n.saker-wb-field input{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-advanced{margin-top:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding-top:8px}\n.saker-wb-advanced summary{cursor:pointer;color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%));font-size:var(--dsh-content-font-size-secondary,0.93em)}\n.saker-wb-notice.warn{border-color:color-mix(in srgb,var(--saker-warn) 40%,transparent);background:var(--saker-warn-bg);color:var(--saker-warn)}\n.saker-wb-error .saker-wb-sub{color:inherit;opacity:.85}\n\n/* 模块库 */\n.saker-modlib{display:flex;flex-direction:column;min-height:0}\n.saker-mod-body{min-height:0}\n.saker-mod-subcats{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;padding-top:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-mod-subcat{display:flex;justify-content:space-between;gap:8px;border:0;border-radius:6px;background:transparent;color:inherit;padding:4px 8px;font-size:var(--dsh-content-font-size-secondary,0.93em);cursor:pointer;text-align:left;width:100%}\n.saker-mod-subcat:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.12))}\n.saker-mod-subcat.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:600}\n@container (max-width:900px){.saker-mod{grid-template-columns:1fr}.saker-mod-cats{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.saker-mod-cat{width:auto}.saker-mod-subcats{width:100%}}\n\n/* 角色库 */\n.saker-roles{display:flex;flex-direction:column;gap:8px;min-height:0}\n.saker-roles .saker-wb-detail-card{max-width:760px}\n.saker-roles select{height:30px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 6px;font:inherit;max-width:420px}\n\n/* 知识 */\n.saker-knowledge{gap:12px;align-items:stretch;min-height:0}\n.saker-knowledge .saker-wb-main{overflow:auto}\n.saker-knowledge .saker-wb-detail{display:block;flex:0 0 min(460px,42%);overflow:auto;border-left:1px solid var(--dsh-border,rgba(127,127,127,.24));padding-left:12px}\n\n/* 图：分层、关系方向、缩放与图例 */\n.saker-graph{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent);overflow:hidden}\n.saker-graph-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-graph-legend{display:flex;flex-wrap:wrap;gap:8px;padding:8px;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-graph-legend-item{display:inline-flex;align-items:center;gap:4px}\n.saker-graph-legend-item i{width:9px;height:9px;border-radius:2px;display:inline-block}\n.saker-graph-stage{position:relative;min-width:0}\n.saker-graph-minimap{position:absolute;right:12px;bottom:12px;width:136px;height:78px;padding:8px;border:1px solid var(--saker-border-subtle);\n  border-radius:8px;background:var(--saker-surface-raised);box-shadow:0 2px 12px color-mix(in srgb,var(--dsh-text-primary,CanvasText) 8%,transparent);cursor:crosshair}\n.saker-graph-minimap svg{display:block;width:100%;height:100%}\n@container (width < 610px){.saker-graph-minimap{display:none}}\n.saker-graph-canvas{overflow:auto;max-height:560px;min-height:240px;cursor:grab;padding:8px;\n  background-color:var(--saker-surface-muted,var(--dsh-bg-secondary,Canvas));\n  background-image:radial-gradient(color-mix(in srgb,var(--dsh-text-primary,CanvasText) 15%,transparent) 1px,transparent 1px);\n  background-size:18px 18px}\n.saker-graph-asset-view .saker-graph-canvas{height:clamp(260px,48dvh,500px);min-height:0}\n.saker-graph-task-view .saker-graph-canvas{height:var(--saker-graph-height,300px);min-height:0}\n.saker-graph-canvas:active{cursor:grabbing}\n.saker-graph-canvas svg{display:block;overflow:visible}\n.saker-graph-node{cursor:pointer}\n.saker-graph-node text{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-primary,CanvasText)}\n.saker-graph-node-labels{height:100%;display:flex;flex-direction:column;justify-content:center;gap:4px;overflow:hidden}\n.saker-graph-node-title,.saker-graph-node-sub{min-width:0;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-graph-node-title{font-size:var(--saker-ui-size,var(--dsh-content-font-size,1em));font-weight:640;color:var(--dsh-text-primary,CanvasText)}\n.saker-graph-node-sub{font-size:var(--saker-label-size,var(--dsh-content-font-size-secondary,.93em));color:var(--saker-muted)}\n.saker-graph-node-dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-inline-end:8px;vertical-align:.12em}\n.saker-graph-node-frame{fill:var(--dsh-bg-primary,Canvas);stroke:var(--saker-graph-edge,#8592a8);stroke-width:1px}\n.saker-graph-node:focus-visible .saker-graph-node-frame{stroke:var(--saker-accent);stroke-width:2px}\n.saker-graph-node.is-hit .saker-graph-node-frame,.saker-graph-node.is-selected .saker-graph-node-frame{stroke:var(--saker-accent);stroke-width:2px;fill:color-mix(in srgb,var(--saker-accent) 7%,var(--dsh-bg-primary,Canvas))}\n.saker-graph-edge{fill:none;stroke:var(--saker-graph-edge,#8592a8);stroke-width:1.5px}\n.saker-graph-edge-label{font-family:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em);fill:var(--dsh-text-tertiary,color-mix(in srgb,CanvasText 60%,Canvas 40%));pointer-events:none}\n.saker-graph-detail{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));padding:8px}\n\n@container (max-width:760px){.saker-wb-toolbar .saker-wb-search{max-width:none;flex:1 1 100%}.saker-wb-scope select{max-width:180px}}\n\n/* 2026-11-18 workspace redesign: task/evidence first, visible inspector. */\n.saker-wb-v2{background:var(--dsh-bg-primary,Canvas);color:var(--dsh-text-primary,CanvasText);overflow:hidden;container-type:inline-size}\n.saker-wb-v2 .saker-wb-nav{width:248px;flex-basis:248px;padding:8px;gap:4px;background:color-mix(in srgb,var(--dsh-bg-primary,Canvas) 88%,var(--dsh-text-primary,CanvasText) 12%)}\n.saker-wb-v2 .saker-wb-brand{min-height:36px;padding:8px;gap:8px;font-size:var(--dsh-content-font-size,1em);font-weight:700}\n.saker-wb-v2 .saker-wb-brand svg{color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-navgroup{display:flex;flex-direction:column;gap:4px;min-height:0}\n.saker-wb-v2 .saker-wb-group{padding:8px;letter-spacing:0;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-navbtn{height:36px;padding:0 8px;border-radius:6px;gap:8px;font-size:var(--dsh-content-font-size,1em);font-weight:500}\n.saker-wb-v2 .saker-wb-navbtn.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:700}\n.saker-wb-v2 .saker-wb-navfoot{margin-top:auto;padding:8px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));color:var(--saker-muted);display:flex;flex-direction:column;gap:4px}\n.saker-wb-v2 .saker-wb-navfoot small{font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;color:var(--saker-muted);white-space:normal}\n.saker-wb-v2 .saker-wb-main{container-type:normal}\n.saker-wb-v2.is-nav-collapsed .saker-wb-navfoot{display:none}\n.saker-wb-v2 .saker-wb-main{min-height:0;min-width:0;overflow:hidden}\n.saker-wb-v2 .saker-wb-context{height:46px;min-height:46px;padding:0 16px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24));background:var(--dsh-bg-secondary,Canvas);display:flex;align-items:center;gap:8px;min-width:0}\n.saker-wb-crumb{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-crumb strong{font-weight:750}\n.saker-wb-crumb span{color:var(--saker-muted);overflow:hidden;text-overflow:ellipsis}\n.saker-wb-context-note{font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted);white-space:nowrap}\n.saker-wb-mobile-nav{display:none;height:32px;max-width:160px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-v2 .saker-wb-scroll{flex:1;min-height:0;max-height:none;overflow:auto;scrollbar-gutter:stable;container-type:inline-size}\n.saker-wb-page{max-width:1480px;margin:0 auto;padding:24px;min-width:0}\n.saker-wb-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:12px;min-width:0}\n.saker-wb-intro h1,.saker-wb-page-title{margin:0;font-size:calc(var(--dsh-content-font-size,1em) * 1.3);line-height:1.5;font-weight:740}\n.saker-wb-intro-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}\n.saker-wb-eyebrow{color:var(--saker-accent);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;font-weight:700;margin-bottom:4px}\n.saker-wb-page-sub{margin:4px 0 0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,Canvas);margin-bottom:12px}\n.saker-wb-facts.compact{margin:8px 0}\n.saker-wb-fact{padding:8px 12px;min-width:0;border-left:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-fact:first-child{border-left:0}\n.saker-wb-fact.clickable{border-top:0;border-right:0;border-bottom:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-wb-fact.clickable:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-fact strong{display:block;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-wb-fact span{font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-wb-dash-next{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.5fr);gap:12px;align-items:start}\n.saker-wb-band{border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,Canvas);min-width:0}\n.saker-wb-bandhead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-bandhead h2{margin:0;font-size:var(--dsh-content-font-size,1em);font-weight:700}\n.saker-wb-bandhead small,.saker-wb-bandfoot small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-bandfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-actions{padding:0 12px}\n.saker-wb-actionrow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-actionrow:first-child{border-top:0}\n.saker-wb-actionrow strong{font-weight:650}\n.saker-wb-actionrow p{margin:4px 0 0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-listing{padding-bottom:0}\n.saker-wb-tabbar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:0 0 8px;margin-bottom:8px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-tabbar .saker-wb-tab{min-height:32px;padding:5px 10px;border-radius:6px;border-bottom:0}\n.saker-wb-tabbar .saker-wb-tab.active{background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:700}\n.saker-wb-v2 .saker-wb-toolbar{padding:8px 0;margin-bottom:0}\n.saker-wb-v2 .saker-wb-scopebar{padding:0 0 8px}\n.saker-wb-v2 .saker-wb-scope{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.saker-wb-v2 .saker-wb-scope input{height:32px;min-width:180px;max-width:260px;border:1px solid var(--dsh-border,rgba(127,127,127,.35));border-radius:6px;background:var(--dsh-bg-primary,Canvas);color:inherit;padding:0 8px;font:inherit}\n.saker-wb-v2 .saker-wb-scope select{height:32px;max-width:320px}\n.saker-wb-v2 .saker-wb-table{width:100%;table-layout:fixed;font-size:var(--dsh-content-font-size,1em)}\n.saker-wb-v2 .saker-wb-table th{padding:8px 12px;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 94%,var(--dsh-text-primary,CanvasText) 6%);color:var(--saker-muted);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.22));font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-v2 .saker-wb-table td{padding:8px 12px;height:auto;min-height:38px;white-space:normal;overflow-wrap:anywhere;vertical-align:middle;line-height:1.5}\n.saker-wb-v2 .saker-wb-table th{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-v2 .saker-wb-table .saker-wb-cell-main,.saker-wb-v2 .saker-wb-table .saker-wb-cell-sub{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-wb-v2 .saker-wb-table td.num,.saker-wb-v2 .saker-wb-table th.num{white-space:nowrap;font-variant-numeric:tabular-nums}\n.saker-http-status{font-weight:650;font-variant-numeric:tabular-nums}\n.saker-http-subtime{display:none}\n.saker-wb-v2 .saker-wb-table .saker-wb-clamp-2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n.saker-wb-v2 .saker-wb-table tbody tr{outline:none}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:var(--saker-accent-soft)}\n.saker-wb-v2 .saker-wb-table tbody tr:focus-visible td{box-shadow:inset 0 2px 0 var(--saker-accent),inset 0 -2px 0 var(--saker-accent)}\n.saker-wb-v2 .saker-wb-cell-main{font-weight:600;max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-cell-sub{max-width:none;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;line-height:1.5}\n.saker-wb-v2 .saker-wb-task-table col:first-child{min-width:260px}\n/* 任务列表是扫描入口：标题与次行各占一行，完整内容仍可在详情读取。 */\n.saker-wb-v2 .saker-wb-task-table .saker-wb-cell-main,\n.saker-wb-v2 .saker-wb-task-table .saker-wb-cell-sub{-webkit-line-clamp:1}\n.saker-wb-v2 .saker-wb-task-table td{height:34px;padding-block:4px}\n.saker-wb-v2 .saker-wb-task-table td:nth-child(3){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-v2 .saker-wb-pager{position:sticky;bottom:0;z-index:3;margin-top:0;padding:8px 12px;background:var(--dsh-bg-secondary,Canvas);border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));justify-content:space-between}\n.saker-wb-workgrid{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start;min-width:0}\n.saker-wb-workgrid.has-detail{grid-template-columns:minmax(480px,1fr) minmax(340px,38%)}\n.saker-wb-workgrid.is-detail-only{grid-template-columns:minmax(0,1fr)}\n.saker-wb-listpane,.saker-wb-detailpane{min-width:0}\n.saker-wb-detailpane{position:sticky;top:0}\n.saker-wb-workgrid.is-detail-only .saker-wb-listpane{display:none}\n.saker-wb-workgrid.is-detail-only .saker-wb-detailpane{position:static}\n.saker-wb-detailback{display:none}\n.saker-wb-detailback{margin:0 0 8px;justify-self:start}\n.saker-wb-inspector{border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:8px;background:var(--dsh-bg-primary,Canvas);min-width:0;overflow:hidden;display:flex;flex-direction:column;max-height:calc(100dvh - 250px)}\n.saker-wb-workgrid.is-detail-only .saker-wb-inspector{max-height:none}\n.saker-wb-inspector-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.2));min-width:0}\n.saker-wb-inspector-head>.saker-wb-row{flex-shrink:0}\n.saker-wb-inspector-title{min-width:0}\n.saker-wb-inspector-title h2{margin:0;font-size:var(--dsh-content-font-size,1em);line-height:1.5;font-weight:700;overflow-wrap:anywhere;outline:none}\n.saker-wb-inspector-body{padding:12px;overflow:auto;min-height:120px;scrollbar-gutter:stable}\n.saker-wb-inspector-foot{padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.2));display:flex;flex-wrap:wrap;gap:8px;background:var(--dsh-bg-secondary,Canvas)}\n.saker-wb-inspect-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:8px 12px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-inspect-tab{min-height:32px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--saker-muted);padding:4px 8px;border-radius:6px;font:inherit;font-size:var(--dsh-content-font-size-secondary,.93em);cursor:pointer}\n.saker-wb-inspect-tab.active{border-bottom-color:var(--saker-accent);color:var(--saker-accent);font-weight:700}\n.saker-wb-inspector h3{font-size:var(--dsh-content-font-size,1em);margin:12px 0 8px;font-weight:700;line-height:1.5}\n.saker-wb-inspector p{margin:8px 0;line-height:1.5}\n.saker-wb-chiprow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px}\n.saker-wb-summary{font-size:var(--dsh-content-font-size,1em);line-height:1.5}\n.saker-wb-metadl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;margin:8px 0;font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-metadl dt{color:var(--saker-muted);white-space:nowrap}\n.saker-wb-metadl dd{margin:0;overflow-wrap:anywhere;line-height:1.5}\n.saker-wb-detailsec{border-top:1px solid var(--dsh-border,rgba(127,127,127,.16));padding-top:4px;margin-top:8px}\n.saker-wb-original{margin:8px 0;padding:12px;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 80%,CanvasText 20%);border:1px solid var(--dsh-border,rgba(127,127,127,.2));border-radius:6px;white-space:pre;overflow:auto;max-height:360px;font-family:Consolas,\"Cascadia Mono\",monospace;font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-linklist{display:flex;flex-direction:column}\n.saker-wb-linkrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-height:38px;padding:4px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.15));min-width:0}\n.saker-wb-linkrow:first-child{border-top:0}\n.saker-wb-linkrow .saker-wb-cell-main{white-space:normal;overflow-wrap:anywhere}\n.saker-wb-linkrow .saker-wb-cell-main{display:flex;flex-direction:column;gap:2px;min-width:0}\n.saker-wb-linkrow .saker-wb-cell-main strong,.saker-wb-linkrow .saker-wb-cell-main small{display:block;white-space:normal;overflow-wrap:anywhere;word-break:break-word}\n.saker-target-project{display:grid;gap:8px;padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-target-card{display:grid;gap:4px;width:100%;text-align:left;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,transparent);color:inherit;padding:8px 12px;font:inherit;cursor:pointer}\n.saker-target-card:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-target-card small{font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;color:var(--dsh-text-secondary,color-mix(in srgb,CanvasText 70%,Canvas 30%))}\n.saker-wb-history{padding:8px 0;border-top:1px solid var(--dsh-border,rgba(127,127,127,.15))}\n.saker-wb-history:first-child{border-top:0}\n.saker-wb-history small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-wb-history p{margin:4px 0 0}\n.saker-wb-callout{padding:8px 12px;margin:8px 0;border-left:3px solid var(--saker-accent);background:var(--saker-accent-faint);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-skeleton{display:flex;flex-direction:column;gap:8px;padding:4px 0 8px}\n.saker-wb-skeleton-line{display:block;height:12px;border-radius:4px;background:var(--dsh-bg-hover,rgba(127,127,127,.14));width:86%}\n.saker-wb-skeleton-line.wide{width:100%;height:16px}.saker-wb-skeleton-line.short{width:52%}\n.saker-wb-gap-list{padding:0 12px 8px}\n.saker-wb-gap-list p{margin:4px 0;font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-wb-mocknote{grid-column:1/-1;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5;padding:4px 0 0}\n.saker-wb-taskpage{padding-top:0}\n.saker-wb-task-head{position:sticky;top:0;z-index:5;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0 8px;margin:0 0 8px;background:var(--dsh-bg-primary,Canvas);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.24))}\n.saker-wb-task-headmain{min-width:0}\n.saker-wb-task-title{margin:8px 0 0;font-size:calc(var(--dsh-content-font-size,1em) * 1.3);line-height:1.5;font-weight:740;overflow-wrap:anywhere}\n.saker-wb-task-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;max-width:620px}\n.saker-wb-taskgrid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,.75fr);gap:12px;align-items:start}\n.saker-wb-graph-links{margin-top:12px}\n.saker-wb-linkrow[class]{font:inherit}\nbutton.saker-wb-linkrow{width:100%;border-left:0;border-right:0;border-bottom:0;background:transparent;color:inherit;text-align:left;cursor:pointer}\nbutton.saker-wb-linkrow:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.1))}\n.saker-wb-filelist{max-height:280px;overflow:auto;padding:8px 12px;font-family:Consolas,\"Cascadia Mono\",monospace;font-size:var(--dsh-content-font-size-secondary,.93em);line-height:1.5}\n.saker-wb-file{padding:4px 0;overflow-wrap:anywhere;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}\n.saker-wb-handoff .saker-wb-taskgrid{margin-top:12px}\n.saker-wb-advanced summary{cursor:pointer;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);padding:8px 12px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-wb-v2 :focus-visible{outline:2px solid var(--saker-accent);outline-offset:2px}\n.saker-wb-v2 .saker-wb-empty{padding:16px;border-style:solid;background:color-mix(in srgb,var(--dsh-bg-secondary,Canvas) 82%,CanvasText 18%)}\n.saker-wb-v2 .saker-wb-error{padding:12px;background:var(--saker-bad-bg)}\n@media(max-width:760px){.saker-wb-page{padding:12px}.saker-wb-dash-next,.saker-wb-taskgrid{grid-template-columns:1fr}.saker-wb-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.saker-wb-fact:nth-child(3){border-left:0}.saker-wb-intro{align-items:flex-start;flex-direction:column}.saker-wb-intro-actions{justify-content:flex-start}.saker-wb-context-note{display:none}.saker-wb-task-head{position:static;flex-direction:column}.saker-wb-task-actions{justify-content:flex-start;max-width:none}.saker-wb-workgrid.has-detail{grid-template-columns:1fr}.saker-wb-detailpane{position:static}}\n@container (width < 900px){.saker-wb-v2 .saker-wb-nav{display:none}.saker-wb-v2 .saker-wb-mobile-nav{display:block}}\n\n.saker-methods-page{display:flex;flex-direction:column;gap:12px;min-width:0}\n\n.dsh-materials-import[popover]{margin:0}\n\n.dsh-chat-setup .saker-method-quick-picker{\n  width:min(420px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px));\n  max-height:min(440px,var(--dsh-chat-overlay-max-height,70vh));\n}\n.saker-method-quick-picker .saker-work-mode-grid{grid-template-columns:minmax(0,1fr);gap:8px}\n.saker-method-quick-picker .saker-work-mode{padding:13px 14px}\n.saker-method-quick-picker .saker-method-quick-status{margin:0 0 6px}\n.saker-method-quick-picker .saker-method-choicebar{margin-bottom:6px}\n.saker-method-quick-list{display:grid;gap:4px;min-height:0;overflow:auto;padding:2px}\n.saker-method-quick-list button{display:grid;gap:2px;text-align:left;width:100%;min-width:0}\n.saker-method-quick-list button span{display:flex;gap:8px;justify-content:space-between;align-items:center}\n.saker-method-quick-list button small{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}\n.saker-method-quick-picker button[aria-pressed=true]{\n  background:var(--dsw-alias-state-business-primary-alpha,rgba(75,116,217,.10));\n  border-color:var(--dsw-alias-state-business-primary,#4b74d9);\n}\n.saker-methods-modebar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:8px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%));font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-methods-layout{display:grid;grid-template-columns:minmax(220px,290px) minmax(0,1fr);gap:12px;min-height:0}\n.saker-methods-list,.saker-method-detail{min-width:0;border:1px solid var(--dsh-border,rgba(127,127,127,.24));border-radius:10px;background:var(--dsh-bg-primary,Canvas);padding:12px}\n.saker-methods-list{display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:calc(100vh - 250px)}\n.saker-methods-list h2,.saker-method-detail h2{margin:0;font-size:var(--dsh-content-font-size,1em)}\n.saker-method-card,.saker-method-row{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;color:inherit;background:transparent;border:1px solid transparent;border-radius:8px;padding:8px;cursor:pointer;font:inherit}\n.saker-method-card:hover,.saker-method-row:hover{background:var(--dsh-bg-hover,rgba(127,127,127,.09))}\n.saker-method-card.selected,.saker-method-row.selected{border-color:var(--saker-accent);background:var(--saker-accent-soft)}\n.saker-method-card strong,.saker-method-row strong{font-size:var(--dsh-content-font-size,1em)}\n.saker-method-card span{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-method-card p,.saker-method-card small,.saker-method-row small{margin:0;color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em);white-space:normal}\n.saker-method-detail{display:flex;flex-direction:column;gap:8px;overflow:auto;max-height:calc(100vh - 250px)}\n.saker-method-detail h3{margin:8px 0 0;font-size:var(--dsh-content-font-size-secondary,.93em);color:var(--saker-muted)}\n.saker-method-detail p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}\n.saker-method-editor{display:flex;flex-direction:column;gap:8px}\n.saker-method-editor-actions{position:sticky;top:0;z-index:2;margin:0 0 4px;padding:8px 0;background:var(--dsh-bg-primary,Canvas);border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18))}\n.saker-method-choicebar{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}\n.saker-method-next{display:flex;align-items:center;gap:8px;min-width:0;margin:8px 0;padding:9px 10px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.2));border-radius:8px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-method-next span,.saker-method-next small{color:var(--saker-muted);font-size:var(--dsh-content-font-size-secondary,.93em)}\n.saker-method-next strong{min-width:0;flex:1;overflow-wrap:anywhere}\n.saker-method-next small{flex:none}\n.saker-kb-import{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0 0 12px}\n.saker-kb-import>.saker-wb-btn{position:relative;cursor:pointer}\n.saker-kb-subtabs{display:flex;gap:8px;margin:0 0 12px}\n.saker-kb-preview{display:grid;gap:8px;margin:0 0 12px;padding:16px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.22));border-radius:12px;background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%))}\n.saker-kb-preview-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 8px;min-width:0;padding:6px 0;border-top:1px solid var(--saker-border-subtle,rgba(127,127,127,.12))}\n.saker-kb-preview-row small{grid-column:2;color:var(--saker-muted);overflow-wrap:anywhere}\n.saker-kb-batches{display:grid;gap:8px;margin:0 0 12px;padding:12px 14px;border:1px solid var(--saker-border-subtle,rgba(127,127,127,.22));border-radius:10px;min-width:0}\n.saker-kb-batchhead{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;min-width:0}\n.saker-kb-batchhead select{height:32px;padding:0 8px;border:1px solid var(--saker-border,rgba(127,127,127,.28));border-radius:8px;background:var(--saker-surface,#fff);color:inherit;font:inherit;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-kb-batch-list{display:grid;gap:6px;min-width:0}\n.saker-kb-batch-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-kb-batch-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;min-width:0}\n.saker-kb-batch-row>span{min-width:0;overflow-wrap:anywhere}\n.saker-kb-batch-row>button{flex:none}\n.saker-kb-detailbody{display:grid;gap:12px;min-width:0}\n.saker-kb-remove{display:grid;gap:8px;min-width:0;padding:12px 14px;border:1px solid color-mix(in srgb,var(--saker-danger,#c62828) 42%,transparent);border-radius:10px;background:color-mix(in srgb,var(--saker-danger,#c62828) 5%,var(--library-background,Canvas))}\n.saker-kb-remove strong,.saker-kb-remove p{margin:0;overflow-wrap:anywhere}\n.saker-kb-remove p{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb .saker-wb-table td,.saker-kb .saker-wb-card{min-width:0}\n.saker-kb .saker-wb-cell-main,.saker-kb .saker-wb-cell-sub{overflow-wrap:anywhere}\n@container (max-width:760px){\n  .saker-kb-preview{padding:12px}\n  .saker-kb-batch-row{grid-template-columns:minmax(0,1fr) auto}\n  .saker-kb-batch-row>span:nth-child(2){grid-column:1 / -1}\n  .saker-kb-batch-actions{justify-content:flex-start;grid-column:1 / -1}\n  .saker-kb-import{align-items:stretch}\n}\n.saker-method-mode{border:1px solid var(--dsh-border,rgba(127,127,127,.3));border-radius:999px;background:transparent;color:inherit;padding:4px 8px;cursor:pointer;font:inherit}\n.saker-method-mode.is-active{border-color:var(--saker-accent);background:var(--saker-accent-soft);color:var(--saker-accent);font-weight:600}\n.saker-method-legacy,.saker-method-grid,.saker-method-mine{display:flex;flex-direction:column;gap:8px;margin:8px 0}\n.saker-method-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}\n.saker-method-card{background:var(--dsh-bg-secondary,color-mix(in srgb,Canvas 96%,CanvasText 4%));border-color:var(--dsh-border,rgba(127,127,127,.22));min-height:150px}\n.saker-method-card.is-selected{border-color:var(--saker-accent)}\n.saker-method-card-head{display:flex;align-items:center;justify-content:space-between;gap:4px;width:100%}\n.saker-method-card-head strong,.saker-method-row strong{min-width:0;overflow-wrap:anywhere}\n.saker-method-card-head>span{flex:none}\n.saker-method-actions{display:flex;flex-wrap:wrap;gap:4px;margin-top:auto;padding-top:8px}\n.saker-method-actions button,.saker-method-legacy button{border:1px solid var(--dsh-border,rgba(127,127,127,.3));border-radius:6px;background:transparent;color:inherit;padding:5px 8px;cursor:pointer;font:inherit}\n.saker-method-actions button.is-primary{border-color:var(--saker-accent);background:var(--saker-accent);color:var(--saker-accent-fg,white)}\n.saker-method-mine h3,.saker-method-editor-head strong{margin:0}\n.saker-wb-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}\n.saker-wb-fields .saker-field{margin:8px 0;min-width:0}\n@media (max-width:700px){.saker-wb-fields{grid-template-columns:minmax(0,1fr)}}\n.saker-method-row{width:100%;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.16));flex-direction:row;justify-content:space-between;align-items:center}\n.saker-method-row>div{display:flex;flex-direction:column;gap:0}\n@media (max-width:900px){.saker-methods-layout{grid-template-columns:1fr}.saker-methods-list,.saker-method-detail{max-height:none}.saker-method-detail{order:-1}.saker-method-editor-actions{top:0}}\n@container (max-width:860px){.saker-wb-workgrid.has-detail{grid-template-columns:1fr}.saker-wb-workgrid.has-detail .saker-wb-listpane{display:none}.saker-wb-detailpane{position:static}.saker-wb-inspector{max-height:calc(100dvh - 286px)}}\n@container (max-width:860px){.saker-wb-detailback{display:inline-flex}}\n@container (max-width:700px){.saker-wb-dash-next,.saker-wb-taskgrid{grid-template-columns:1fr}.saker-wb-facts{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@container (max-width:820px){\n  .saker-traffic-table .saker-http-time-col{display:none}\n  .saker-traffic-table{table-layout:auto}\n  .saker-http-subtime{display:inline}\n}\n.saker-roles-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,38%);gap:12px;align-items:start}\n.saker-roles-detailpane{position:sticky;top:0;min-width:0}\n@container (max-width:700px){.saker-roles-layout{grid-template-columns:1fr}.saker-roles-detailpane{position:static;order:-1}}\n@media(max-width:640px){.saker-wb-v2 .saker-wb-context{padding:0 8px}.saker-wb-crumb span{white-space:nowrap}.saker-wb-v2 .saker-wb-table .saker-col-secondary{display:none}.saker-wb-v2 .saker-wb-table td,.saker-wb-v2 .saker-wb-table th{padding-inline:8px}.saker-wb-inspector-head{flex-wrap:wrap}.saker-wb-actionrow{grid-template-columns:1fr}.saker-wb-actionrow .saker-wb-btn{justify-self:start}.saker-wb-metadl{grid-template-columns:1fr}.saker-wb-metadl dt{font-weight:650;margin-top:4px}}\n\n/* 2026-11-30 usability pass: keep the Saker chrome out of the content's way.\n   The host already owns a 280px navigation rail, so a second 248px rail at a\n   ~1000px workbench left only ~750px for real work. Between 900 and 1450px the\n   Saker navigation becomes a compact top strip; narrower layouts fall back to\n   the existing native select. */\n.saker-wb-v2{\n  --saker-ui-size:var(--dsh-content-font-size,14px);\n  --saker-label-size:var(--dsh-content-font-size-secondary,calc(var(--saker-ui-size) * .93));\n  --saker-surface-muted:color-mix(in srgb,var(--dsh-bg-primary,Canvas) 97%,var(--dsh-text-primary,CanvasText) 3%);\n  --saker-surface-raised:var(--dsh-bg-primary,Canvas);\n  --saker-border-subtle:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 13%,transparent);\n  --saker-graph-edge:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 48%,var(--dsh-bg-primary,Canvas));\n  --saker-muted:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 73%,var(--dsh-bg-primary,Canvas));\n  flex-direction:column;background:var(--dsh-bg-primary,Canvas);font-size:var(--saker-ui-size)\n}\n.saker-wb-v2 .saker-wb-nav{\n  width:220px;flex-basis:220px;padding:8px;gap:8px;\n  background:var(--dsh-bg-secondary,var(--saker-surface-muted));\n  border-right-color:var(--saker-border-subtle)\n}\n.saker-wb-v2 .saker-wb-brand{min-height:42px;padding:8px 12px;border-radius:10px;background:var(--saker-surface-raised);border:1px solid var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-navgroup{gap:4px}\n.saker-wb-v2 .saker-wb-navbtn{height:34px;border-radius:6px;color:var(--dsh-text-primary,CanvasText)}\n.saker-wb-v2 .saker-wb-navbtn svg{color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 6%,transparent)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:color-mix(in srgb,var(--saker-accent) 9%,var(--dsh-bg-primary,Canvas));\n  color:var(--dsh-text-primary,CanvasText);font-weight:650;\n  box-shadow:inset 3px 0 0 var(--saker-accent)\n}\n.saker-wb-v2 .saker-wb-navbtn.active svg{color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-navfoot{border-top-color:var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-main{container-type:inline-size;background:var(--dsh-bg-primary,Canvas)}\n.saker-wb-v2 .saker-wb-context{height:44px;min-height:44px;background:var(--saker-surface-raised);border-bottom-color:var(--saker-border-subtle)}\n.saker-wb-v2 .saker-wb-scroll{\n  background:color-mix(in srgb,var(--saker-surface-raised) 98%,var(--dsh-text-primary,CanvasText) 2%)\n}\n.saker-wb-v2 .saker-wb-page{padding:16px 24px}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-wb-page .saker-wb-intro.saker-wb-intro-brand .saker-wb-eyebrow{display:none}\n.saker-wb-v2 .saker-wb-intro{gap:12px;margin-bottom:12px;align-items:center}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.714);letter-spacing:-.01em}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title,.saker-wb-v2 .saker-wb-task-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.571);line-height:1.5}\n.saker-wb-v2 .saker-wb-page-sub{max-width:76ch;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-btn{background:var(--saker-surface-raised);border-color:var(--saker-border-subtle);font-size:var(--saker-ui-size);font-weight:520}\n.saker-wb-v2 .saker-wb-btn.subtle{background:transparent;border-color:transparent;color:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-btn:hover{background:color-mix(in srgb,var(--dsh-text-primary,CanvasText) 6%,var(--dsh-bg-primary,Canvas))}\n.saker-wb-v2 .saker-wb-btn.primary{background:var(--saker-accent);border-color:var(--saker-accent);color:var(--saker-accent-text)}\n.saker-wb-v2 .saker-wb-tabbar{border-bottom-color:var(--saker-border-subtle);margin-bottom:12px}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab{border-radius:6px;color:var(--saker-muted)}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab.active{\n  background:color-mix(in srgb,var(--saker-accent) 7%,var(--dsh-bg-primary,Canvas));\n  color:var(--dsh-text-primary,CanvasText);box-shadow:inset 0 -2px 0 var(--saker-accent)\n}\n.saker-wb-v2 .saker-wb-toolbar{gap:12px;padding:0 0 12px}\n.saker-wb-v2 .saker-wb-search,.saker-wb-v2 .saker-wb-toolbar select{\n  background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)\n}\n.saker-wb-v2 .saker-wb-empty,.saker-wb-v2 .saker-wb-band,.saker-wb-v2 .saker-wb-card{\n  background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)\n}\n.saker-methods-page{gap:12px}\n.saker-wb-v2 .saker-wb-scroll>.saker-methods-page{width:100%;max-width:1480px;margin:0 auto;padding:16px 24px;min-height:100%}\n.saker-methods-tools{display:grid;grid-template-columns:max-content minmax(260px,1fr);gap:12px;align-items:center;min-width:0}\n.saker-methods-tools>.saker-wb-toolbar{padding:0;margin:0;min-width:0}\n.saker-methods-tools .saker-wb-search{max-width:none;height:34px}\n.saker-methods-modebar{\n  min-height:34px;padding:8px 12px;border-radius:8px;background:var(--saker-surface-raised);\n  border-color:var(--saker-border-subtle);white-space:nowrap\n}\n.saker-methods-layout{grid-template-columns:minmax(240px,300px) minmax(0,1fr);gap:16px;align-items:start}\n.saker-methods-list,.saker-method-detail{\n  padding:12px;border-radius:10px;border-color:var(--saker-border-subtle);background:var(--saker-surface-raised);\n  box-shadow:0 1px 2px rgba(0,0,0,.035)\n}\n.saker-methods-list{max-height:clamp(420px,calc(100dvh - 330px),640px);gap:12px}\n.saker-method-detail{max-height:clamp(420px,calc(100dvh - 330px),640px)}\n.saker-methods-list .saker-method-card{min-height:0;padding:12px;border-radius:9px;background:var(--saker-surface-raised);border-color:var(--saker-border-subtle)}\n.saker-methods-list .saker-method-card p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.5}\n.saker-methods-list .saker-method-card small{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}\n.saker-method-card.selected,.saker-method-card.is-selected,.saker-method-row.selected{\n  border-color:color-mix(in srgb,var(--saker-accent) 42%,var(--saker-border-subtle));\n  background:color-mix(in srgb,var(--saker-accent) 6%,var(--saker-surface-raised));\n  box-shadow:inset 3px 0 0 var(--saker-accent)\n}\n.saker-method-detail h2{font-size:calc(var(--dsh-content-font-size,1em) * 1.15);line-height:1.5}\n.saker-method-detail h3{margin-top:16px;color:var(--saker-muted);font-weight:650}\n.saker-method-detail p{line-height:1.5;color:var(--dsh-text-primary,CanvasText)}\n.saker-method-detail>.saker-wb-eyebrow{color:var(--saker-muted);font-weight:600}\n@container (width >= 900px){\n  .saker-wb-v2 .saker-wb-nav{\n    width:100%;height:54px;flex:0 0 54px;flex-direction:row;align-items:center;gap:12px;\n    padding:8px 12px;border-right:0;border-bottom:1px solid var(--saker-border-subtle);overflow-x:auto;overflow-y:hidden;\n    background:var(--saker-surface-raised)\n  }\n  .saker-wb-v2 .saker-wb-brand{min-height:36px;padding:0 12px 0 0;border:0;border-right:1px solid var(--saker-border-subtle);border-radius:0;background:transparent;flex:0 0 auto}\n  .saker-wb-v2 .saker-wb-navtoggle{display:none}\n  .saker-wb-v2 .saker-wb-navgroup{flex:0 0 auto;flex-direction:row;gap:4px}\n  .saker-wb-v2 .saker-wb-group,.saker-wb-v2 .saker-wb-navfoot{display:none}\n  .saker-wb-v2 .saker-wb-navbtn{width:auto;height:36px;padding:0 12px;white-space:nowrap}\n  .saker-wb-v2 .saker-wb-navbtn.active{box-shadow:none;color:var(--saker-accent)}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-nav{width:100%;height:54px;flex-basis:54px;padding:8px 12px}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-brand-name,.saker-wb-v2.is-nav-collapsed .saker-wb-navlabel{display:inline}\n  .saker-wb-v2.is-nav-collapsed .saker-wb-navbtn{justify-content:flex-start;padding:0 12px}\n  .saker-wb-v2 .saker-wb-context.is-top-level,.saker-wb-v2 .saker-wb-mobile-nav{display:none}\n}\n@container (max-width:880px){\n  .saker-methods-layout{grid-template-columns:minmax(0,1fr)}\n  .saker-methods-list,.saker-method-detail{max-height:none}\n  .saker-method-detail{order:-1}\n}\n@container (max-width:640px){\n  .saker-methods-tools{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-wb-page{padding:12px}\n  .saker-wb-v2 .saker-wb-scroll>.saker-methods-page{padding:12px}\n  .saker-wb-v2 .saker-wb-intro{align-items:flex-start;flex-direction:column}\n  .saker-wb-v2 .saker-wb-intro-actions{width:100%;justify-content:flex-start}\n  .saker-methods-list .saker-method-card p{display:none}\n}\n\n/* 2026-12-01 workbench structure pass: shared card body geometry and the\n   four-part target overview. Keep the host-owned navigation and type scale. */\n.saker-wb-v2{--saker-card-pad:18px}\n.saker-wb-with-gap{display:grid;gap:12px;min-width:0}\n.saker-wb-cardbody{padding:var(--saker-card-pad);min-width:0}\n.saker-wb-v2 .saker-wb-bandhead{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-bandfoot{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-actions{padding:0 var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-toolbar{padding:0 var(--saker-card-pad) 12px;margin:0}\n.saker-wb-v2 .saker-wb-band>.saker-wb-metadl{padding:var(--saker-card-pad);margin:0}\n.saker-wb-v2 .saker-wb-band>.saker-wb-empty,\n.saker-wb-v2 .saker-wb-band>.saker-wb-notice,\n.saker-wb-v2 .saker-wb-band>.saker-wb-callout{margin:var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-band>.saker-wb-filelist{padding:var(--saker-card-pad)}\n.saker-wb-cardbody>.saker-wb-toolbar{padding:0;margin:0 0 12px}\n.saker-wb-cardbody>.saker-wb-metadl{margin:0}\n.saker-wb-cardbody>.saker-wb-notice,\n.saker-wb-cardbody>.saker-wb-callout{margin:0 0 12px}\n.saker-wb-cardbody>.saker-wb-empty{margin:0}\n.saker-wb-cards{gap:12px}\n.saker-wb-v2 .saker-wb-inspector-head{padding:12px var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-inspector-body{padding:var(--saker-card-pad)}\n.saker-wb-v2 .saker-wb-inspect-tabs{padding:8px var(--saker-card-pad) 0}\n.saker-wb-v2 .saker-wb-inspector-foot{padding:8px var(--saker-card-pad)}\n.saker-wb-v2 .saker-methods-list,.saker-wb-v2 .saker-method-detail{padding:var(--saker-card-pad)}\n.saker-wb-longvalue{min-width:0;white-space:normal;overflow-wrap:anywhere;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}\n.saker-wb-original{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}\n.saker-wb-logrow{min-width:0;padding:12px;border:1px solid var(--saker-border-subtle);border-radius:8px;background:var(--saker-surface-raised)}\n.saker-wb-logrow .saker-wb-cell-sub{overflow-wrap:anywhere;white-space:normal}\n.saker-wb-home-overview{display:grid;gap:16px;min-width:0}\n.saker-overview-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\n.saker-overview-metric{display:grid;gap:4px;min-width:0;min-height:98px;padding:12px 16px;border:1px solid var(--saker-border-subtle);\n  border-radius:11px;background:var(--saker-surface-raised);color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-overview-metric:hover{background:color-mix(in srgb,var(--saker-accent) 4%,var(--saker-surface-raised));border-color:var(--saker-accent-soft)}\n.saker-overview-label{display:flex;align-items:center;gap:8px;min-width:0;font-weight:580}\n.saker-overview-label svg{flex:none;color:var(--saker-muted)}\n.saker-overview-metric[data-saker-metric=\"running\"] .saker-overview-label svg{color:var(--saker-accent)}\n.saker-overview-metric[data-saker-metric=\"review\"] .saker-overview-label svg,\n.saker-overview-metric[data-saker-metric=\"attention\"] .saker-overview-label svg{color:var(--saker-warn)}\n.saker-overview-metric[data-saker-metric=\"verified\"] .saker-overview-label svg{color:var(--saker-ok)}\n.saker-overview-metric[data-saker-metric=\"assets\"] .saker-overview-label svg,\n.saker-overview-metric[data-saker-metric=\"http\"] .saker-overview-label svg{color:var(--saker-accent)}\n.saker-overview-metric strong{font-size:1.65em;line-height:1.5;font-variant-numeric:tabular-nums;font-weight:660}\n.saker-overview-secondary{grid-template-columns:minmax(0,3fr) minmax(260px,2fr);align-items:start}\n.saker-overview-columns{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(250px,1fr);gap:12px;align-items:start}\n.saker-overview-panel{min-width:0;overflow:hidden}\n.saker-overview-panel .saker-wb-bandhead{min-height:46px;padding-block:8px}\n.saker-severity-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}\n.saker-severity-item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0;\n  padding:8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);\n  color:inherit;font:inherit;text-align:left;cursor:pointer}\n.saker-severity-item:hover{border-color:var(--saker-accent-soft);background:var(--saker-surface-muted)}\n.saker-severity-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-severity-item strong{font-variant-numeric:tabular-nums}\n.saker-severity-dot{width:8px;height:8px;border-radius:50%;background:var(--saker-muted)}\n.saker-severity-item[data-severity=\"critical\"] .saker-severity-dot{background:var(--saker-bad)}\n.saker-severity-item[data-severity=\"high\"] .saker-severity-dot{background:var(--saker-warn)}\n.saker-severity-item[data-severity=\"medium\"] .saker-severity-dot{background:#b98b24}\n.saker-severity-item[data-severity=\"low\"] .saker-severity-dot{background:var(--saker-ok)}\n.saker-token-summary{display:grid;gap:12px}\n.saker-token-total{display:grid;gap:4px}\n.saker-token-total>strong{font-size:1.5em;line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-token-four{display:flex;flex-wrap:wrap;gap:8px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-token-four .is-input{color:var(--saker-accent)}\n.saker-token-four .is-cache-read{color:var(--saker-ok)}\n.saker-token-four .is-cache-write{color:#8a6bb8}\n.saker-token-four .is-output{color:var(--saker-warn)}\n.saker-token-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:4px;min-height:72px}\n.saker-token-day{display:grid;grid-template-rows:40px auto auto;justify-items:center;gap:4px;min-width:0;padding:4px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-token-day:hover,.saker-token-day.active{background:var(--saker-accent-faint);border-color:var(--saker-accent-soft)}\n.saker-token-bar{display:block;align-self:end;width:min(24px,70%);min-height:3px;border-radius:4px 4px 0 0;background:var(--saker-accent)}\n.saker-token-day small,.saker-token-day span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size);font-variant-numeric:tabular-nums}\n.saker-wb-round-switch{display:flex;align-items:center;gap:8px;margin:8px 0 0;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-wb-round-switch select{min-width:180px;height:32px;padding:0 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);color:inherit;font:inherit}\n.saker-wb-v2 .saker-wb-task-table th{background:var(--saker-surface-muted);color:var(--saker-muted);font-weight:580}\n.saker-wb-v2 .saker-wb-task-table td{padding-block:8px;border-top-color:var(--saker-border-subtle)}\n.saker-wb-task-result .saker-wb-cell-main{font-variant-numeric:tabular-nums}\n.saker-overview-attention-list{display:grid;padding:0 12px}\n.saker-overview-attention-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;padding:8px 0;border:0;border-top:1px solid var(--saker-border-subtle);\n  background:transparent;color:inherit;min-width:0;font:inherit;text-align:left;cursor:pointer}\n.saker-overview-attention-row:first-child{border-top:0}\n.saker-overview-attention-row:hover .saker-overview-attention-text strong{color:var(--saker-accent)}\n.saker-overview-attention-icon{display:grid;place-items:center;width:26px;height:26px;border-radius:6px;color:var(--saker-warn);background:var(--saker-warn-bg)}\n.saker-overview-attention-text{min-width:0;display:grid;gap:4px}\n.saker-overview-attention-text strong{font-weight:620;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-wb-overview-reason{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;white-space:normal}\n.saker-wb-overview-empty{margin:0;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow{display:flex;align-items:center;gap:8px;letter-spacing:.12em;font-weight:650}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro.saker-wb-intro-brand .saker-wb-eyebrow{display:flex}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow::before{content:\"\";width:7px;height:7px;border-radius:50%;background:var(--saker-accent)}\n.saker-wb-v2 .saker-wb-intro h1{font-size:calc(var(--dsh-content-font-size,14px) * 1.714);letter-spacing:-.02em;line-height:1.5}\n.saker-wb-v2 .saker-wb-intro .saker-wb-page-sub{max-width:760px;margin-top:4px;line-height:1.5}\n.saker-ov{display:grid;gap:16px;min-width:0}\n.saker-ov-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}\n.saker-ov-metric{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start;min-width:0;\n  padding:12px 16px;border:1px solid var(--saker-border-subtle);border-left:4px solid var(--metric-color);\n  border-radius:12px;background:var(--saker-surface-raised);color:inherit;font:inherit;text-align:left;cursor:pointer;\n  box-shadow:0 1px 2px color-mix(in srgb,var(--dsh-text-primary,CanvasText) 4%,transparent)}\n.saker-ov-metric:hover{background:var(--saker-surface-muted);border-color:color-mix(in srgb,var(--metric-color) 36%,var(--saker-border-subtle))}\n.saker-ov-iconwell{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;flex:none;\n  color:var(--metric-color);background:color-mix(in srgb,var(--metric-color) 12%,var(--saker-surface-raised))}\n.saker-ov-metrictext{display:grid;gap:4px;min-width:0}\n.saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.93);line-height:1.5;font-weight:650;font-variant-numeric:tabular-nums}\n.saker-ov-reviewlinks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:10px}\n.saker-ov-reviewlink{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;\n  padding:8px 12px;border:1px solid var(--saker-border-subtle);border-radius:10px;\n  background:var(--saker-surface);color:var(--saker-ink);font:inherit;text-align:left;cursor:pointer}\n.saker-ov-reviewlink span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\n  color:var(--saker-ink-muted);font-size:calc(var(--dsh-content-font-size,14px) * .86)}\n.saker-ov-reviewlink strong{font-variant-numeric:tabular-nums;font-size:calc(var(--dsh-content-font-size,14px) * 1.14)}\n.saker-ov-reviewlink:hover{background:var(--saker-surface-muted);border-color:color-mix(in srgb,var(--sk-accent,#5b5bd6) 28%,var(--saker-border-subtle))}\n.saker-ov-meta{color:var(--saker-muted);font-size:var(--saker-label-size);line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-ov-charts{display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:16px;align-items:stretch}\n.saker-ov-card,.saker-ov-findingscard,.saker-ov-priority{min-width:0;border:1px solid var(--saker-border-subtle);border-radius:12px;\n  background:var(--saker-surface-raised);overflow:hidden}\n.saker-ov-card{display:flex;flex-direction:column}\n.saker-ov-cardhead{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:8px 16px;\n  border-bottom:1px solid var(--saker-border-subtle)}\n.saker-ov-cardhead h2{display:flex;align-items:center;gap:8px;margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.14);line-height:1.5;font-weight:660}\n.saker-ov-titleicon{display:grid;place-items:center;width:28px;height:28px;border-radius:8px;color:var(--saker-accent);\n  background:var(--saker-accent-faint)}\n.saker-ov-chip{padding:4px 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-donutwrap{display:grid;grid-template-columns:minmax(150px,.9fr) minmax(0,1fr);gap:16px;align-items:center;padding:12px 16px 16px}\n.saker-ov-donutcard .saker-ov-donutwrap{flex:1}\n.saker-ov-donut{display:block;width:100%;max-width:188px;height:auto;margin-inline:auto}\n.saker-ov-donut-number{fill:var(--dsh-text-primary,CanvasText);font-size:calc(var(--dsh-content-font-size,14px) * 2.43);font-weight:700;letter-spacing:-.04em}\n.saker-ov-donut-caption{fill:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-legend{display:grid;gap:4px;min-width:0}\n.saker-ov-legendrow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;padding:4px 8px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-ov-legendrow:hover:not(:disabled){background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-ov-legendrow:disabled{opacity:.5;cursor:default}\n.saker-ov-legendrow strong{font-variant-numeric:tabular-nums}\n.saker-ov-severity{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-size:var(--saker-label-size)}\n.saker-ov-severity i{width:8px;height:8px;border-radius:2px;flex:none}\n.saker-ov-token{padding-bottom:12px}\n.saker-ov-token .saker-ov-cardhead{align-items:center}\n.saker-ov-token-total{display:flex;align-items:baseline;gap:4px;font-size:calc(var(--dsh-content-font-size,14px) * 1.29);font-weight:650;font-variant-numeric:tabular-nums}\n.saker-ov-token-total small{font-size:var(--saker-label-size);font-weight:520;color:var(--saker-muted)}\n.saker-ov-tokenplot{position:relative;display:grid;grid-template-columns:40px repeat(7,minmax(0,1fr));align-items:end;column-gap:4px;margin:12px 16px 0}\n.saker-ov-tokenplot::before{content:\"\";position:absolute;inset:0 0 20px 44px;pointer-events:none;\n  background:repeating-linear-gradient(to bottom,var(--saker-border-subtle) 0 1px,transparent 1px calc(100% / 3));border-bottom:1px solid var(--saker-border-subtle)}\n.saker-ov-tokenaxis{display:flex;height:80px;margin-bottom:24px;flex-direction:column;justify-content:space-between;\n  color:var(--saker-muted);font-size:calc(var(--saker-label-size) * .85);text-align:right;font-variant-numeric:tabular-nums}\n.saker-ov-tokenday{position:relative;display:grid;grid-template-rows:80px 20px;justify-items:center;min-width:0;padding:0 4px;\n  border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}\n.saker-ov-tokenday:hover,.saker-ov-tokenday[aria-pressed=true]{background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-ov-tokenstack{display:flex;flex-direction:column-reverse;align-self:end;width:min(30px,66%);overflow:hidden;border-radius:3px 3px 0 0}\n.saker-ov-tokenstack i{display:block;width:100%;min-height:0}\n.saker-token-input{background:#4c7bef}\n.saker-token-read{background:#3f9b91}\n.saker-token-write{background:#a0cfc5}\n.saker-token-output{background:#8a68c4}\n.saker-ov-tokenlegend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 16px 0;padding-top:8px;\n  border-top:1px solid var(--saker-border-subtle)}\n.saker-ov-tokenlegend div{min-width:0}\n.saker-ov-tokenlegend span{display:flex;align-items:center;gap:4px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-tokenlegend i{width:7px;height:7px;border-radius:2px}\n.saker-ov-tokenlegend strong{display:block;font-size:var(--saker-ui-size);line-height:1.5;font-variant-numeric:tabular-nums}\n.saker-ov-tokennote{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;margin:4px 16px 0;\n  color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-textbtn{border:0;background:transparent;color:var(--saker-accent);font:inherit;font-weight:600;padding:4px 8px;border-radius:6px;cursor:pointer}\n.saker-ov-textbtn:hover{background:var(--saker-accent-faint)}\n.saker-ov-findings{display:grid;grid-template-columns:minmax(0,2.55fr) minmax(250px,1fr);gap:16px}\n.saker-ov-findingssingle{display:block;margin-top:16px}\n.saker-ov-viewswitch{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--saker-border-subtle);\n  border-radius:8px;background:var(--saker-surface-muted)}\n.saker-ov-viewswitch button{border:1px solid transparent;border-radius:6px;background:transparent;color:var(--saker-muted);font:inherit;\n  font-size:var(--saker-label-size);font-weight:600;padding:4px 10px;cursor:pointer}\n.saker-ov-viewswitch button.active{background:var(--saker-surface-raised);color:var(--saker-accent);\n  border:1px solid color-mix(in srgb,var(--saker-accent) 28%,var(--saker-border-subtle))}\n.saker-ov-tablewrap{overflow-x:auto}\n.saker-ov-table{width:100%;border-collapse:collapse;table-layout:fixed}\n.saker-ov-table th{padding:8px 12px;background:var(--saker-surface-muted);color:var(--saker-muted);font-size:var(--saker-label-size);font-weight:580;text-align:left}\n.saker-ov-table td{padding:8px 12px;border-top:1px solid var(--saker-border-subtle);vertical-align:middle;overflow-wrap:anywhere}\n.saker-ov-table tr:hover td{background:var(--saker-surface-muted)}\n.saker-ov-record{border:0;background:transparent;color:inherit;padding:0;text-align:left;font:inherit;cursor:pointer}\n.saker-ov-record:hover strong{color:var(--saker-accent);text-decoration:underline;text-underline-offset:3px}\n.saker-ov-record strong{font-weight:630}\n.saker-ov-status{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size);font-weight:580}\n.saker-ov-status::before{content:\"\";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}\n.saker-ov-status.verified{color:var(--saker-accent)}\n.saker-ov-status.pending::before{background:var(--saker-warn)}\n.saker-ov-status.fixed{color:var(--saker-ok)}\n.saker-ov-scope{display:flex;align-items:baseline;gap:4px;min-width:0}\n.saker-ov-scope>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-ov-scope small{flex:none;color:var(--saker-muted)}\n.saker-ov-ledgerbadge{flex:none;border:1px solid var(--saker-line);border-radius:999px;padding:1px 7px;\n  color:var(--saker-muted);font-size:calc(var(--dsh-content-font-size,14px) * .78);line-height:1.5;white-space:nowrap}\n.saker-ov-priority{padding:0 0 12px;background:linear-gradient(155deg,color-mix(in srgb,var(--saker-warn) 6%,var(--saker-surface-raised)),var(--saker-surface-raised) 70%)}\n.saker-ov-prioritylist{display:grid;gap:8px;padding:12px 16px 0}\n.saker-ov-priorityitem{position:relative;display:grid;gap:4px;width:100%;padding:8px 24px 8px 12px;text-align:left;\n  border:1px solid color-mix(in srgb,var(--saker-warn) 18%,var(--saker-border-subtle));border-radius:6px;background:var(--saker-surface-raised);\n  color:inherit;font:inherit;cursor:pointer}\n.saker-ov-priorityitem::after{content:\"↗\";position:absolute;right:8px;top:50%;transform:translateY(-50%);color:var(--saker-muted)}\n.saker-ov-priorityitem:hover{border-color:color-mix(in srgb,var(--saker-warn) 42%,var(--saker-border-subtle))}\n.saker-ov-priorityitem strong{font-size:var(--saker-label-size);font-weight:620;line-height:1.5;overflow-wrap:anywhere}\n.saker-ov-priorityitem>span{display:flex;align-items:center;gap:8px;min-width:0}\n.saker-ov-priorityitem small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-ov-empty{margin:0;padding:16px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-task-asset-bar{justify-content:flex-end;margin-bottom:8px}\n.saker-coverage-counts{margin-bottom:12px}\n.saker-wb-v2 .saker-wb-original{background:var(--saker-surface-muted);border-color:var(--saker-border-subtle)}\n.saker-wb-graph-links summary{cursor:pointer;padding:8px 12px;color:var(--saker-muted)}\n.saker-wb-nav-refresh{margin-inline-start:auto;flex:none}\n.saker-wb-v2 .saker-wb-navbtn,.saker-wb-v2 .saker-wb-tab,.saker-wb-v2 .saker-wb-search{font-size:var(--saker-ui-size)}\n.saker-wb-v2 .saker-wb-sub,.saker-wb-v2 .saker-wb-cell-sub,.saker-wb-v2 .saker-wb-metadl,.saker-wb-v2 .saker-graph-legend{font-size:var(--saker-label-size)}\n.saker-wb-v2 .saker-wb-band,.saker-wb-v2 .saker-wb-inspector,.saker-wb-v2 .saker-graph{border-radius:10px}\n.saker-asset-browser{display:grid;grid-template-columns:minmax(175px,225px) minmax(0,1fr);gap:16px;align-items:start;container-type:inline-size}\n.saker-asset-directory,.saker-asset-canvas{min-width:0}\n.saker-asset-directory{border:1px solid var(--saker-border-subtle);border-radius:10px;padding:8px;max-height:72vh;overflow:auto;background:var(--saker-surface-raised)}\n.saker-asset-directory .saker-wb-toolbar{margin:0;padding:4px 4px 8px}\n.saker-asset-directory .saker-wb-search{min-width:0;width:100%}\n.saker-wb-v2 .saker-asset-directory .saker-wb-pager{padding:8px 4px 0;background:var(--saker-surface-raised)}\n.saker-asset-directory-head{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-asset-select{display:none;min-width:0;width:100%;height:34px;padding:0 8px;border:1px solid var(--saker-border-subtle);border-radius:6px;background:var(--saker-surface-raised);color:inherit;font:inherit}\n.saker-asset-entry{display:grid;gap:4px;width:100%;min-width:0;text-align:left;padding:8px;border:1px solid transparent;border-radius:7px;\n  color:inherit;background:transparent;font:inherit;cursor:pointer}\n.saker-asset-entry:hover{background:var(--saker-surface-muted)}\n.saker-asset-entry[aria-pressed=true]{background:var(--saker-accent-faint);border-color:color-mix(in srgb,var(--saker-accent) 34%,transparent)}\n.saker-asset-entry strong,.saker-asset-entry span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\n.saker-asset-entry strong{font-weight:650}\n.saker-asset-entry small{color:var(--saker-muted);font-size:var(--saker-label-size)}\n.saker-asset-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:0 0 12px;overflow-wrap:anywhere}\n.saker-asset-heading h2,.saker-asset-heading p{margin:0}\n.saker-asset-heading h2{font-size:1.18em;font-weight:650}\n.saker-asset-heading-actions{display:flex;align-items:center;gap:12px;flex:0 0 auto}\n.saker-asset-source-link{border:0;background:transparent;color:var(--saker-accent);font:inherit;font-size:var(--saker-label-size);font-weight:650;cursor:pointer;white-space:nowrap}\n.saker-asset-source-link:hover{color:var(--sk-accent-strong,var(--saker-accent));text-decoration:underline}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs{margin:0 0 12px;background:transparent;border:0;padding:0;border-bottom:1px solid var(--sk-line);border-radius:0;gap:18px}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab{height:34px;padding:0 2px;border:0;border-radius:0;background:transparent;\n  border-bottom:2px solid transparent;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:600}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab:hover{background:transparent;color:var(--sk-ink)}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-tabs .saker-wb-tab.active{background:transparent;border-bottom-color:var(--sk-accent);color:var(--sk-accent)}\n.saker-asset-recordlink{border:0;background:transparent;padding:0;color:var(--sk-accent);font:inherit;font-weight:610;text-align:left;cursor:pointer}\n.saker-asset-recordlink:hover{text-decoration:underline}\n.saker-asset-endpointwrap{margin-top:2px;border:1px solid var(--sk-line);border-radius:10px;overflow:hidden}\n.saker-asset-endpointtable th{background:color-mix(in srgb,var(--sk-subtle) 72%,var(--sk-surface))}\n@container (width < 820px){\n  .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n  .saker-asset-directory{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:8px;max-height:none}\n  .saker-asset-directory .saker-wb-toolbar{padding:0}\n  .saker-asset-directory .saker-wb-toolbar>.saker-wb-sub:empty,.saker-asset-directory .saker-wb-toolbar>.saker-wb-spacer{display:none}\n  .saker-asset-directory .saker-wb-pager{grid-column:1/-1}\n  .saker-asset-directory-head,.saker-asset-entry{display:none}\n  .saker-asset-select{display:block}\n}\n.saker-wb-workgrid.has-detail .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n@container (max-width:840px){\n  .saker-overview-columns{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-secondary{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-overview-metrics.saker-overview-secondary{grid-template-columns:minmax(0,1fr)}\n  .saker-overview-metric{min-height:80px;padding:8px 12px}\n  .saker-overview-metric strong{font-size:1.4em}\n  .saker-severity-strip{grid-template-columns:repeat(3,minmax(0,1fr))}\n}\n@container (max-width:900px){\n  .saker-ov-charts{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-ov-reviewlinks{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-ov-metric{padding:8px 12px;gap:8px;border-left-width:3px}\n  .saker-ov-iconwell{width:36px;height:36px;border-radius:8px}\n  .saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.71)}\n  .saker-wb-v2 .saker-wb-intro h1{font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-wb-task-head{position:static;flex-direction:column;gap:8px;padding:8px 0}\n  .saker-wb-v2 .saker-wb-task-title{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n    margin-top:4px;font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-wb-task-actions{max-width:100%;flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;padding-bottom:4px}\n  .saker-wb-v2 .saker-wb-round-switch{margin-top:4px}\n}\n@container (max-width:640px){\n  .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-reviewlinks{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-donutwrap{grid-template-columns:minmax(0,1fr)}\n  .saker-ov-tokenplot{grid-template-columns:32px repeat(7,minmax(0,1fr));column-gap:4px}\n  .saker-ov-tokenplot::before{left:36px}\n  .saker-ov-tokenlegend{grid-template-columns:repeat(2,minmax(0,1fr))}\n}\n@container (max-width:760px){.saker-wb-page,.saker-methods-page{--saker-card-pad:14px}}\n@container (max-width:640px){\n  .saker-wb-metadl{grid-template-columns:minmax(0,1fr);gap:4px}\n  .saker-wb-metadl dd+dt{margin-top:8px}\n}\n\n/* 2026-12-03 design pass: follow workbench-design-20261202/SAKER-WORKBENCH.html.\n   The sample uses a calm paper surface, a 60px masthead, 30px page titles,\n   white 12px-radius sections and 8px/14px table cells. Keep host navigation\n   untouched; every rule below is scoped to the Saker workbench. */\n.saker-wb{\n  --sk-paper:#f6f7f8;--sk-surface:#fff;--sk-subtle:#f7f8fa;--sk-hover:#f0f2f5;\n  --sk-ink:#1f2632;--sk-muted:#566171;--sk-line:#e0e3e8;--sk-line-strong:#c6cdd8;\n  --sk-accent:#334f8e;--sk-accent-ink:#fff;--sk-accent-soft:#edf1f9;\n  --sk-navy:#142344;--sk-orange:#f48e48;--sk-blue:#4c7bef;--sk-yellow:#f5c751;\n  --sk-red:#be554d;--sk-attention:#fff3e7;\n  --saker-accent:var(--sk-accent);--saker-accent-soft:var(--sk-accent-soft);\n  --saker-accent-text:var(--sk-accent-ink);\n  --saker-surface-raised:var(--sk-surface);--saker-surface-muted:var(--sk-subtle);\n  --saker-border-subtle:var(--sk-line);--saker-muted:var(--sk-muted);\n  --saker-card-pad:17px;\n  background:var(--sk-paper);color:var(--sk-ink);\n}\nhtml[data-ds-theme-source=\"dark\"] .saker-wb{\n  --sk-paper:#15171d;--sk-surface:#1d2028;--sk-subtle:#222631;--sk-hover:#282e3d;\n  --sk-ink:#edf0f6;--sk-muted:#aab5ca;--sk-line:#343b4b;--sk-line-strong:#515d74;\n  --sk-accent:#a7bdf8;--sk-accent-ink:#172345;--sk-accent-soft:#293751;\n  --sk-navy:#172848;--sk-orange:#ff9c53;--sk-blue:#85a8f8;--sk-yellow:#efc658;\n  --sk-red:#e08a83;--sk-attention:#412f28;\n}\n\n/* Masthead ---------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-nav{\n  width:100%;height:60px;flex:0 0 60px;flex-direction:row;align-items:center;\n  gap:16px;padding:0 24px;border:0;border-bottom:1px solid var(--sk-line);\n  background:var(--sk-surface);overflow:visible\n}\n.saker-wb-v2 .saker-wb-brand{\n  min-height:0;padding:0;border:0;border-radius:0;background:transparent;\n  gap:8px;flex:0 0 auto;align-items:center\n}\n.saker-wb-v2 .saker-wb-brand>svg{\n  width:29px;height:29px;padding:4px;border-radius:8px;\n  background:var(--sk-navy);color:#fff\n}\n.saker-wb-v2 .saker-wb-brand-name{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.286);font-weight:680;letter-spacing:-.045em;line-height:20px\n}\n.saker-wb-brandcopy{display:grid}\n.saker-wb-brand-sub{\n  color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size,14px) * .571);font-weight:600;letter-spacing:.08em;\n  text-transform:uppercase;margin-top:4px\n}\n.saker-wb-v2 .saker-wb-navgroup{\n  flex:0 0 auto;flex-direction:row;gap:4px;align-items:center\n}\n.saker-wb-v2 .saker-wb-group,.saker-wb-v2 .saker-wb-navfoot{display:none}\n.saker-wb-v2 .saker-wb-navbtn{\n  width:auto;height:35px;padding:6px 10px;gap:8px;border-radius:6px;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size,14px);font-weight:560;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-navbtn svg{color:currentColor;flex:0 0 16px;width:16px;height:16px}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:650;\n  box-shadow:none\n}\n.saker-wb-navtools{display:flex;align-items:center;gap:16px;margin-left:auto;flex:0 0 auto}\n.saker-wb-navstatus{display:inline-flex;align-items:center;gap:8px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-navstatus::before{content:\"\";width:6px;height:6px;border-radius:50%;background:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-nav-refresh{height:34px;padding:0 8px;border:0;background:transparent;color:var(--sk-accent);font-weight:600}\n.saker-wb-v2 .saker-wb-nav-refresh:hover{background:var(--sk-hover)}\n\n/* Shell ------------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-main{background:var(--sk-paper)}\n.saker-wb-v2 .saker-wb-scroll{background:var(--sk-paper)}\n.saker-wb-v2 .saker-wb-page{\n  width:100%;max-width:1440px;margin:0 auto;padding:24px\n}\n.saker-wb-v2 .saker-wb-context{\n  height:44px;min-height:44px;background:var(--sk-surface);\n  border-bottom:1px solid var(--sk-line)\n}\n.saker-wb-v2 .saker-wb-intro{\n  display:flex;align-items:flex-end;justify-content:space-between;gap:12px;\n  margin-bottom:16px;padding:0\n}\n.saker-wb-v2 .saker-wb-intro>div:first-child{min-width:0}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow{\n  display:flex;align-items:center;gap:8px;color:var(--sk-muted);\n  font-size:calc(var(--dsh-content-font-size,14px) * .786);font-weight:650;letter-spacing:.16em;text-transform:uppercase\n}\n.saker-wb-v2 .saker-wb-intro .saker-wb-eyebrow::before{\n  content:\"\";width:7px;height:7px;border-radius:50%;background:var(--sk-accent)\n}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.714);line-height:1.5;font-weight:660;letter-spacing:-.024em;\n  margin:8px 0 0;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-wb-page-sub{\n  max-width:80ch;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-intro-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:0 0 auto}\n\n/* Sections ---------------------------------------------------------------- */\n.saker-wb-v2 .saker-wb-band{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  padding:0;margin:0;box-shadow:none\n}\n.saker-wb-v2 .saker-wb-bandhead{\n  min-height:48px;padding:8px 16px;display:flex;align-items:center;\n  justify-content:space-between;gap:8px;flex-wrap:wrap;\n  border-bottom:1px solid var(--sk-line)\n}\n.saker-wb-v2 .saker-wb-bandhead h2{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.143);font-weight:660;letter-spacing:-.012em;line-height:22px\n}\n.saker-wb-v2 .saker-wb-bandhead small{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:400}\n.saker-wb-v2 .saker-wb-cardbody{padding:16px}\n.saker-wb-v2 .saker-wb-bandfoot{\n  padding:8px 16px;border-top:1px solid var(--sk-line);color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-v2 .saker-wb-with-gap{gap:16px}\n.saker-wb-v2 .saker-wb-cards{gap:16px}\n\n/* Filter bar, tables, pagers --------------------------------------------- */\n.saker-wb-v2 .saker-wb-band>.saker-wb-toolbar{\n  padding:12px 16px;margin:0;border-bottom:1px solid var(--sk-line);gap:8px\n}\n.saker-wb-v2 .saker-wb-toolbar .saker-wb-search{\n  height:34px;min-width:0;max-width:420px;flex:1 1 340px;border-radius:6px;\n  border-color:var(--sk-line-strong);background:var(--sk-surface);padding:0 12px\n}\n.saker-wb-v2 .saker-wb-toolbar select{\n  height:34px;border-radius:6px;border-color:var(--sk-line-strong);\n  background:var(--sk-surface);padding:0 10px;max-width:132px\n}\n.saker-wb-v2 .saker-wb-table-wrap{width:100%;overflow:auto}\n.saker-wb-v2 .saker-wb-table{\n  width:100%;border-collapse:collapse;table-layout:fixed\n}\n.saker-wb-v2 .saker-wb-table th{\n  padding:8px 14px;background:var(--sk-subtle);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560;border:0;text-align:left;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-table td{\n  padding:8px 16px;border-top:1px solid var(--sk-line);border-bottom:0;\n  vertical-align:middle;white-space:normal;overflow-wrap:anywhere;\n  font-size:var(--dsh-content-font-size,14px);line-height:21px;height:auto\n}\n.saker-wb-v2 .saker-wb-table tbody tr{height:auto}\n.saker-wb-v2 .saker-wb-table tbody tr:hover td{background:var(--sk-hover)}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:var(--sk-accent-soft)}\n.saker-wb-v2 .saker-wb-cell-main{\n  max-width:none;font-weight:620;font-size:var(--dsh-content-font-size,14px);line-height:20px;\n  white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-wb-v2 .saker-wb-cell-sub{\n  max-width:none;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:20px;\n  white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-wb-v2 .saker-wb-cell-sub.saker-wb-clamp-2,\n.saker-wb-v2 .saker-wb-cell-main.saker-wb-clamp-2{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal\n}\n.saker-wb-v2 .saker-wb-pager{\n  padding:8px 12px;border-top:1px solid var(--sk-line);\n  justify-content:space-between;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-muted)\n}\n.saker-wb-v2 .saker-wb-table+.saker-wb-pager{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-empty{\n  border:0;background:transparent;color:var(--sk-muted);\n  padding:24px 16px;font-size:var(--dsh-content-font-size,14px);line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-error{\n  margin:12px 16px;border-radius:6px;padding:12px\n}\n\n/* Buttons, tabs, fields, badges ------------------------------------------ */\n.saker-wb-v2 .saker-wb-btn{\n  height:34px;padding:0 10px;border:1px solid var(--sk-line-strong);\n  border-radius:6px;background:var(--sk-surface);color:var(--sk-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:560;gap:4px\n}\n.saker-wb-v2 .saker-wb-btn:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-wb-btn.primary{\n  background:var(--sk-accent);border-color:var(--sk-accent);color:var(--sk-accent-ink)\n}\n.saker-wb-v2 .saker-wb-btn.primary:hover{\n  background:color-mix(in srgb,var(--sk-accent),var(--sk-paper) 13%)\n}\n.saker-wb-v2 .saker-wb-btn.subtle{border-color:transparent;background:transparent;color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-btn.danger{color:var(--sk-red);border-color:var(--sk-line-strong);background:var(--sk-surface)}\n.saker-wb-v2 .saker-wb-tabbar{\n  display:flex;gap:12px;border-bottom:1px solid var(--sk-line);\n  margin-bottom:16px;overflow-x:auto\n}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab{\n  height:auto;padding:7px 3px 9px;border:0;border-bottom:2px solid transparent;\n  border-radius:6px;background:transparent;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size,14px);font-weight:500;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab:hover{background:transparent;color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-tabbar .saker-wb-tab.active{\n  background:transparent;color:var(--sk-ink);font-weight:640;\n  border-bottom-color:var(--sk-accent);box-shadow:none\n}\n.saker-wb-v2 .saker-wb-chip{\n  display:inline-flex;align-items:center;height:auto;min-height:0;\n  padding:2px 7px;border:1px solid var(--sk-line);border-radius:6px;\n  background:var(--sk-subtle);color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:560\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip{\n  padding:0;border:0;background:transparent;gap:4px;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip::before{\n  content:\"\";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none\n}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.ok{color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn{color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn::before{background:var(--sk-orange)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.bad{color:var(--sk-red)}\n.saker-sev{display:inline-flex;align-items:center;gap:8px;font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap;color:var(--sk-ink)}\n.saker-sev::before{content:\"\";width:8px;height:8px;border-radius:2px;background:#a0b2cc;flex:none}\n.saker-sev.sev-critical::before{background:#c96045}\n.saker-sev.sev-high::before{background:var(--sk-orange)}\n.saker-sev.sev-medium::before{background:var(--sk-blue)}\n.saker-sev.sev-low::before{background:#93addf}\n.saker-wb-v2 .saker-wb-scope{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-scope select{height:34px;border-radius:6px;border-color:var(--sk-line-strong);background:var(--sk-surface)}\n.saker-wb-v2 .saker-wb-scope{display:inline-flex;align-items:center;gap:8px;flex-wrap:nowrap}\n.saker-wb-v2 .saker-wb-scope select{max-width:178px}\n.saker-wb-v2 .saker-wb-scope>span{display:none}\n.saker-wb-v2 .saker-wb-toolbar>.saker-wb-row{flex-wrap:nowrap;gap:8px;min-width:0}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-toolbar>.saker-wb-row{flex-wrap:wrap}\n}\n.saker-wb-linkbtn{\n  border:0;background:transparent;padding:0;color:var(--sk-accent);\n  font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:600;cursor:pointer;text-align:left;white-space:nowrap\n}\n.saker-wb-linkbtn:hover{text-decoration:underline;text-underline-offset:3px}\n.saker-wb-v2 .saker-wb-mocknote{\n  padding:8px 16px;border-top:1px solid var(--sk-line);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px);grid-column:auto\n}\n.saker-wb-v2 .saker-wb-band>.saker-wb-notice{margin:12px 16px}\n.saker-diag-metrics{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  overflow:hidden\n}\n.saker-diag-metric{display:grid;gap:4px;padding:12px 16px;border-left:1px solid var(--sk-line)}\n.saker-diag-metric:first-child{border-left:0}\n.saker-diag-metric span{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-diag-metric strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.429);font-weight:630;line-height:28px;overflow-wrap:anywhere}\n.saker-wb-logtable{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-logrow{\n  display:grid;grid-template-columns:96px 120px minmax(0,1fr);gap:16px;\n  border:0;border-bottom:1px solid var(--sk-line);border-radius:0;\n  padding:8px 16px;background:transparent;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-ink)\n}\n.saker-wb-v2 .saker-wb-logrow:last-child{border-bottom:0}\n.saker-wb-logtime{color:var(--sk-muted);font-variant-numeric:tabular-nums;white-space:nowrap}\n.saker-wb-logkind{color:var(--sk-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n.saker-wb-logtext{min-width:0;overflow-wrap:anywhere;line-height:1.5;}\n.saker-wb-v2 .saker-asset-band{overflow:hidden}\n.saker-wb-v2 .saker-asset-band .saker-asset-browser{\n  display:grid;grid-template-columns:minmax(198px,228px) minmax(0,1fr);\n  gap:0;align-items:stretch;min-height:478px\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory{\n  border:0;border-right:1px solid var(--sk-line);border-radius:0;padding:12px;\n  max-height:none;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-toolbar{\n  padding:0 0 8px;margin:0;border:0;display:block\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-search{\n  width:100%;max-width:none;height:34px\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-spacer,\n.saker-wb-v2 .saker-asset-band .saker-asset-directory .saker-wb-toolbar>.saker-wb-sub{display:none}\n.saker-wb-v2 .saker-asset-band .saker-asset-directory-head{padding:8px;color:var(--sk-ink)}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry{border:1px solid transparent;border-radius:6px;padding:8px}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-asset-band .saker-asset-entry[aria-pressed=true]{\n  background:var(--sk-hover);border-color:transparent;box-shadow:inset 2px 0 var(--sk-accent)\n}\n.saker-wb-v2 .saker-asset-band .saker-asset-canvas{padding:16px;min-width:0}\n.saker-wb-v2 .saker-asset-canvas .saker-asset-heading h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.357)}\n.saker-wb-v2 .saker-asset-canvas .saker-graph-frame,\n.saker-wb-v2 .saker-asset-canvas .saker-wb-graph{\n  border-color:var(--sk-line);border-radius:9px;background:var(--sk-subtle)\n}\n@container (max-width:820px){\n  .saker-wb-v2 .saker-asset-band .saker-asset-browser{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory{border-right:0;border-bottom:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory{display:block;max-height:260px;overflow:auto}\n  .saker-wb-v2 .saker-asset-band .saker-asset-directory-head{display:flex}\n  .saker-wb-v2 .saker-asset-band .saker-asset-entry{display:grid}\n  .saker-wb-v2 .saker-asset-band .saker-asset-select{display:none}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-logrow{grid-template-columns:1fr;gap:4px}\n  .saker-diag-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-diag-metric{border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-diag-metric:first-child{border-top:0}\n}\n\n/* Details and inspector --------------------------------------------------- */\n.saker-wb-v2 .saker-wb-inspector{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-inspector-head{padding:12px 16px;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-inspector-body{padding:16px}\n.saker-wb-v2 .saker-wb-inspect-tabs{padding:8px 16px 0;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-inspector-foot{padding:8px 16px;border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-wb-metadl{\n  display:grid;grid-template-columns:minmax(96px,max-content) minmax(0,1fr);\n  gap:8px 16px;margin:0;padding:0;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-wb-v2 .saker-wb-metadl dt{color:var(--sk-muted);font-weight:400}\n.saker-wb-v2 .saker-wb-metadl dd{margin:0;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-longvalue{overflow-wrap:anywhere;word-break:break-word;user-select:text}\n\n/* Overview metric band: one card, four columns (sample 01-OVERVIEW). */\n.saker-wb-v2 .saker-ov{gap:16px}\n.saker-wb-v2 .saker-ov-metrics{\n  grid-template-columns:repeat(4,minmax(0,1fr));gap:0;\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  overflow:hidden\n}\n.saker-wb-v2 .saker-ov-metric{\n  border:0;border-left:1px solid var(--sk-line);border-radius:0;\n  padding:12px;gap:8px;background:transparent;box-shadow:none;\n  align-items:flex-start\n}\n.saker-wb-v2 .saker-ov-metric:first-child{border-left:0}\n.saker-wb-v2 .saker-ov-metric:hover{background:var(--sk-hover)}\n.saker-wb-v2 .saker-ov-iconwell{\n  width:28px;height:28px;border-radius:8px;\n  background:color-mix(in srgb,var(--metric-color,var(--sk-accent)) 12%,var(--sk-surface));\n  color:var(--metric-color,var(--sk-accent))\n}\n.saker-wb-v2 .saker-ov-metrictext strong{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.929);font-weight:630;line-height:32px\n}\n.saker-wb-v2 .saker-ov-meta{white-space:nowrap}\n.saker-wb-v2 .saker-ov-card,\n.saker-wb-v2 .saker-ov-findingscard,\n.saker-wb-v2 .saker-ov-priority{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  box-shadow:none\n}\n.saker-wb-v2 .saker-ov-cardhead{padding:12px 16px 0}\n.saker-wb-v2 .saker-ov-cardhead h2,.saker-wb-v2 .saker-ov-findingscard h2,.saker-wb-v2 .saker-ov-priority h2{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.143);font-weight:660\n}\n.saker-wb-v2 .saker-ov-findingscard>.saker-wb-table-wrap{border-top:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-ov-prioritylist{padding:0 16px}\n.saker-wb-v2 .saker-ov-priorityrow{\n  border:0;border-top:1px solid var(--sk-line);border-radius:0;\n  margin:0;padding:8px 0;background:transparent\n}\n.saker-wb-v2 .saker-ov-priorityrow:first-child{border-top:0}\n.saker-wb-v2 .saker-ov-table th{\n  padding:8px 16px;background:var(--sk-subtle);color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560\n}\n.saker-wb-v2 .saker-ov-table td{\n  padding:8px 16px;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size,14px);line-height:20px\n}\n.saker-wb-v2 .saker-ov-table tr:hover td{background:var(--sk-hover)}\n.saker-wb-v2 .saker-ov-record{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%}\n.saker-wb-v2 .saker-ov-record strong{font-weight:620}\n.saker-wb-v2 .saker-ov-status{font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580}\n.saker-wb-v2 .saker-ov-status.verified{color:var(--sk-accent)}\n.saker-wb-v2 .saker-ov-status.pending{color:var(--sk-ink)}\n.saker-wb-v2 .saker-ov-status.pending::before{background:var(--sk-yellow)}\n.saker-wb-v2 .saker-ov-severity{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-ov-priorityitem{\n  border:0;border-top:1px solid var(--sk-line);border-radius:6px;\n  padding:8px 16px 8px 0;background:transparent\n}\n.saker-wb-v2 .saker-ov-priorityitem:first-child{border-top:0}\n.saker-wb-v2 .saker-ov-priorityitem:hover{background:transparent}\n.saker-wb-v2 .saker-ov-priorityitem:hover strong{color:var(--sk-accent)}\n.saker-wb-v2 .saker-ov-priorityitem::after{right:0;color:var(--sk-muted)}\n\n/* Methods library: category rail + list + reading pane (sample 07-METHODS). */\n.saker-wb-v2 .saker-wb-scroll>.saker-methods-page,\n.saker-methods-page{\n  width:100%;max-width:1440px;margin:0 auto;padding:24px;gap:0\n}\n.saker-methods-page .saker-wb-tabbar{margin-bottom:16px}\n.saker-methods-modebar{\n  background:transparent;border:0;border-radius:6px;padding:0 0 8px;margin:0;\n  color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);min-height:0\n}\n.saker-methods-workspace{\n  display:grid;grid-template-columns:200px minmax(250px,320px) minmax(0,1fr);\n  gap:16px;align-items:start\n}\n.saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:200px minmax(0,1fr)}\n.saker-methods-content{min-width:0;display:flex;flex-direction:column;gap:12px}\n.saker-methods-content>div,.saker-methods-content>section{min-width:0}\n.saker-methods-nav{\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  padding:8px;display:grid;gap:4px\n}\n.saker-methods-navtitle{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  padding:8px;color:var(--sk-ink);font-weight:620;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-methods-navtitle b,.saker-methods-navrow b{font-weight:560;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-methods-navrow{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  width:100%;border:0;background:transparent;border-radius:6px;\n  padding:8px;color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);\n  text-align:left;cursor:pointer\n}\n.saker-methods-navrow:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-methods-navrow.active{background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:610}\n.saker-methods-list{\n  display:flex;flex-direction:column;min-width:0;padding:0;\n  border:1px solid var(--sk-line);border-radius:12px;background:var(--sk-surface);\n  max-height:none\n}\n.saker-methods-listtools .saker-wb-toolbar{\n  display:grid;gap:8px;padding:12px;margin:0;border-bottom:1px solid var(--sk-line)\n}\n.saker-methods-listtools .saker-wb-search{width:100%;max-width:none;flex:1 1 auto;height:34px}\n.saker-methods-listtools .saker-wb-toolbar select{width:100%;max-width:none}\n.saker-methods-listtools .saker-wb-spacer,\n.saker-methods-listtools .saker-wb-toolbar>.saker-wb-sub{display:none}\n.saker-methods-listhead{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  padding:12px;border-bottom:1px solid var(--sk-line);\n  color:var(--sk-ink);font-weight:620;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-methods-listhead small{color:var(--sk-muted);font-weight:400;font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-methods-listbody{padding:8px;display:grid;gap:4px;overflow:auto;max-height:calc(100vh - 310px)}\n.saker-methods-list .saker-method-card{\n  display:block;width:100%;text-align:left;border:1px solid transparent;\n  border-radius:6px;background:transparent;padding:8px;color:var(--sk-ink);\n  font:inherit;cursor:pointer\n}\n.saker-methods-list .saker-method-card:hover{background:var(--sk-hover)}\n.saker-methods-list .saker-method-card.selected{\n  background:var(--sk-hover);box-shadow:inset 2px 0 var(--sk-accent);font-weight:600\n}\n.saker-methods-list .saker-method-card strong{\n  display:block;font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\n}\n.saker-methods-list .saker-method-card small{display:block;margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-method-detail{\n  padding:0;border:1px solid var(--sk-line);border-radius:12px;\n  background:var(--sk-surface);max-height:none\n}\n.saker-method-readhead{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;\n  padding:16px 16px 12px\n}\n.saker-method-readhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.5);font-weight:660;letter-spacing:-.012em;margin:0;overflow-wrap:anywhere}\n.saker-methods-meta{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);margin-top:4px}\n.saker-methods-applicability{margin:6px 0 0;color:var(--sk-ink);line-height:1.5;max-width:72ch;overflow-wrap:anywhere}\n.saker-method-readbody{padding:0 16px 16px}\n.saker-method-versions{border-top:1px solid var(--sk-line);padding-top:8px;font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-muted)}\n.saker-method-versions>summary{cursor:pointer;color:var(--sk-ink);font-weight:560}\n.saker-method-body{margin-top:12px;white-space:normal;line-height:1.5;max-width:76ch;color:var(--sk-ink)}\n.saker-method-preview{margin-top:10px;border:1px solid var(--saker-border-subtle);border-radius:8px;\n  background:var(--saker-surface-muted);overflow:hidden}\n.saker-method-preview summary{padding:8px 10px;cursor:pointer;color:var(--saker-muted);font-size:var(--saker-label-size);\n  font-weight:600}\n.saker-method-previewbody{max-height:280px;overflow:auto;padding:4px 12px 12px;background:var(--saker-surface-raised);\n  color:var(--sk-ink);font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-method-previewbody h2,.saker-method-previewbody h3,.saker-method-previewbody h4,\n.saker-method-previewbody h5,\n.saker-method-readmd h2,.saker-method-readmd h3,.saker-method-readmd h4,.saker-method-readmd h5{margin:10px 0 4px;line-height:1.5}\n.saker-method-readmd h2:first-child,.saker-method-readmd h3:first-child,.saker-method-readmd p:first-child{margin-top:0}\n.saker-method-previewbody p,.saker-method-readmd p{margin:6px 0}\n.saker-method-previewbody ul,.saker-method-previewbody ol,\n.saker-method-readmd ul,.saker-method-readmd ol{margin:6px 0;padding-left:24px}\n.saker-method-previewbody pre{margin:8px 0;padding:8px 10px;border-radius:6px;background:var(--saker-surface-muted);\n  white-space:pre-wrap;overflow-wrap:anywhere}\n.saker-method-readmd pre{margin:8px 0;padding:8px 10px;border-radius:6px;background:var(--saker-surface-muted);\n  white-space:pre-wrap;overflow-wrap:anywhere;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-md-tablewrap{max-width:100%;overflow-x:auto;margin:10px 0;border:1px solid var(--saker-border-subtle);border-radius:8px}\n.saker-md-tablewrap table{border-collapse:collapse;width:100%;font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-md-tablewrap th,.saker-md-tablewrap td{padding:6px 8px;border-bottom:1px solid var(--saker-border-subtle);\n  text-align:left;vertical-align:top;overflow-wrap:anywhere;white-space:normal}\n.saker-md-tablewrap th{background:var(--saker-surface-muted);font-weight:600}\n.saker-md-tablewrap tr:last-child td{border-bottom:0}\n.saker-method-preview-empty{margin:0;color:var(--saker-muted)}\n.saker-method-properties{margin-top:14px;padding-top:10px;border-top:1px solid var(--sk-line)}\n.saker-method-properties>summary{cursor:pointer;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-properties .saker-field{margin-top:10px}\n.saker-field-error{display:block;margin-top:4px;color:var(--sk-danger,#c62828);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92);line-height:1.5}\n.saker-method-detail .saker-method-editor .saker-method-readbody{display:grid;gap:12px}\n.saker-method-detail .saker-method-editor textarea{min-height:260px;line-height:1.5}\n.saker-method-versionhead{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--sk-ink);font-weight:560}\n.saker-method-versionlist{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}\n.saker-method-version{height:28px;padding:0 8px;border:1px solid var(--sk-line);border-radius:6px;\n  background:var(--sk-surface);color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,12px);cursor:pointer}\n.saker-method-version:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-method-version.active{border-color:var(--sk-accent);background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:610}\n.saker-method-more summary{cursor:pointer;color:var(--sk-ink);font-weight:560}\n.saker-method-summary{margin:12px 0 0;max-width:68ch;line-height:22px}\n.saker-method-facts{\n  display:grid;grid-template-columns:92px minmax(0,1fr);gap:8px 16px;\n  margin:12px 0 0;padding:12px 0;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size,14px)\n}\n.saker-method-facts dt{color:var(--sk-muted)}\n.saker-method-facts dd{margin:0;overflow-wrap:anywhere}\n.saker-method-more{margin-top:4px;padding-top:8px;border-top:1px solid var(--sk-line);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-more p{color:var(--sk-muted);line-height:20px;margin:8px 0 0}\n.saker-method-apply{\n  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;\n  margin-top:16px;padding-top:12px;border-top:1px solid var(--sk-line)\n}\n.saker-methods-error{color:var(--sk-red);margin:0 0 8px}\n.saker-methods-notice{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);margin:12px 0 0}\n\n/* Overview detail opens as a right drawer so the dashboard keeps its width. */\n.saker-wb-v2 .saker-wb-dashboard-drawer{position:relative;min-width:0}\n.saker-wb-v2 .saker-wb-dashboard-drawer .saker-wb-inspector{\n  position:fixed;top:112px;right:20px;bottom:20px;width:min(430px,calc(100vw - 32px));\n  z-index:40;overflow:auto;box-shadow:0 8px 32px rgba(0,0,0,.18)\n}\n.saker-wb-v2 .saker-wb-inspector-head{flex-wrap:wrap;gap:8px}\n.saker-wb-v2 .saker-wb-inspector-title{min-width:0}\n.saker-wb-v2 .saker-wb-inspector-title h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.143);line-height:1.5;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-inspector-title h2:focus:not(:focus-visible){outline:none}\n.saker-wb-v2 .saker-wb-inspector-foot .saker-wb-row,\n.saker-wb-v2 .saker-wb-inspector-foot .saker-wb-actions{flex-wrap:wrap}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-dashboard-drawer .saker-wb-inspector{\n    top:104px;left:12px;right:12px;width:auto\n  }\n}\n\n.saker-compare-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}\n.saker-compare-pickers label{display:grid;gap:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-compare-pickers select{height:34px;border:1px solid var(--sk-line-strong);border-radius:6px;\n  background:var(--sk-surface);color:var(--sk-ink);padding:0 8px;font:inherit}\n.saker-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}\n.saker-compare-card{min-width:0;border:1px solid var(--sk-line);border-radius:12px;padding:16px;background:var(--sk-surface)}\n.saker-compare-card h3{margin:0 0 8px;font-size:calc(var(--dsh-content-font-size,14px) * 1.143);overflow-wrap:anywhere}\n.saker-compare-card h4{margin:12px 0 4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-compare-same{grid-column:1/-1;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-image-preview{margin:0;display:grid;gap:8px}\n.saker-image-preview img{max-width:100%;height:auto;border:1px solid var(--sk-line);border-radius:6px;background:var(--sk-subtle)}\n.saker-image-preview figcaption{color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,12px);overflow-wrap:anywhere}\n@container (max-width:760px){\n  .saker-compare-pickers,.saker-compare-grid{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:1100px){\n  .saker-methods-workspace{grid-template-columns:180px minmax(230px,290px) minmax(0,1fr)}\n}\n@container (max-width:900px){\n  .saker-methods-workspace{grid-template-columns:minmax(0,1fr)}\n  .saker-methods-nav{display:flex;flex-wrap:wrap;gap:4px}\n  .saker-methods-navtitle{width:100%;padding-bottom:4px}\n  .saker-methods-navrow{width:auto}\n  .saker-methods-listbody{max-height:none}\n}\n\n@container (max-width:1100px){\n  .saker-wb-v2 .saker-wb-nav{gap:12px;padding:0 16px}\n  .saker-wb-v2 .saker-wb-navbtn{padding:6px 8px}\n  .saker-wb-navstatus{display:none}\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-nav{\n    display:flex;height:60px;flex:0 0 60px;flex-wrap:nowrap;\n    padding:0 12px;gap:12px;overflow-x:auto;overflow-y:hidden\n  }\n  .saker-wb-v2 .saker-wb-brand{width:auto;flex:0 0 auto;justify-content:flex-start}\n  .saker-wb-v2 .saker-wb-navgroup{flex-wrap:nowrap}\n  .saker-wb-v2 .saker-wb-navtools{display:flex;position:sticky;right:0;background:var(--sk-surface);padding-left:8px}\n  .saker-wb-v2 .saker-wb-navtoggle{display:none}\n  .saker-wb-v2 .saker-wb-context.is-top-level,\n  .saker-wb-v2 .saker-wb-mobile-nav{display:none}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-wb-v2 .saker-ov-metric:nth-child(3){border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-ov-metric:nth-child(4){border-top:1px solid var(--sk-line)}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-page{padding:16px}\n  .saker-wb-v2 .saker-wb-intro{flex-direction:column;align-items:flex-start}\n  .saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{font-size:calc(var(--dsh-content-font-size,14px) * 1.571)}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-metric{border-left:0;border-top:1px solid var(--sk-line)}\n  .saker-wb-v2 .saker-ov-metric:first-child{border-top:0}\n  .saker-wb-v2 .saker-wb-table th,.saker-wb-v2 .saker-wb-table td{padding-inline:8px}\n}\n\n/* Task detail header: keep the whole title readable but bounded, and put the\n   actions in one row instead of a tall narrow column. */\n.saker-wb-v2 .saker-wb-task-head{flex-wrap:wrap;gap:12px 16px;padding:12px 0}\n.saker-wb-v2 .saker-wb-task-title{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n  margin-top:8px;font-size:calc(var(--dsh-content-font-size,14px) * 1.571);line-height:1.5;\n  font-weight:660;letter-spacing:-.024em;\n}\n.saker-wb-v2 .saker-wb-task-actions{\n  width:100%;max-width:none;justify-content:flex-start;flex-wrap:wrap\n}\n.saker-wb-v2 .saker-review-linkrow{grid-template-columns:minmax(0,1fr) auto}\n.saker-wb-v2 .saker-review-linkrow .saker-wb-btn{justify-self:end}\n.saker-wb-v2 .saker-wb-task-tabs{\n  background:var(--sk-surface);border:1px solid var(--sk-line);border-radius:6px;\n  padding:4px;gap:4px;margin-bottom:16px\n}\n.saker-wb-v2 .saker-wb-task-tabs .saker-wb-tab{border:0;border-radius:6px;padding:6px 10px;margin:0}\n.saker-wb-v2 .saker-wb-task-tabs .saker-wb-tab.active{\n  background:var(--sk-accent-soft);color:var(--sk-accent)\n}\n\n/* 2026-12-04 final sample: premium tokens, masthead, page rhythm, and the\n   compact overview. This block intentionally follows the older 12-02 rules. */\n.saker-wb{\n  --sk-paper:#f4f6fb;--sk-surface:#fff;--sk-subtle:#f7f8fc;--sk-hover:#f0f2fa;\n  --sk-ink:#171b2c;--sk-muted:#69738a;--sk-line:#e5e8f1;--sk-line-strong:#d4daea;\n  --sk-accent:#5b5bd6;--sk-accent-strong:#4747bd;--sk-accent-ink:#fff;--sk-accent-soft:#eeefff;\n  --sk-navy:#171d38;--sk-orange:#ed9a4b;--sk-blue:#657ff0;--sk-yellow:#f2bd4f;\n  --sk-red:#dc5a5e;--sk-success:#159a8c;--sk-warning:#d98a2b;--sk-info:#5b7cfa;\n  --sk-attention:#fff6e9;--sk-token-read:#43aa9d;--sk-token-write:#9bd3c8;--sk-token-out:#9272d2;\n  --sk-shadow-sm:0 1px 2px #18213f05,0 10px 28px -24px #18213f38;\n  --sk-shadow-md:0 2px 6px #18213f08,0 18px 42px -28px #18213f45;\n  --sk-shadow-lg:0 24px 70px -32px #18213f55;\n  --saker-accent:var(--sk-accent);--saker-accent-soft:var(--sk-accent-soft);\n  --saker-accent-faint:color-mix(in srgb,var(--sk-accent) 7%,transparent);\n  --saker-accent-text:var(--sk-accent-ink);\n  --saker-surface-raised:var(--sk-surface);--saker-surface-muted:var(--sk-subtle);\n  --saker-border-subtle:var(--sk-line);--saker-muted:var(--sk-muted);\n  --saker-label-size:12px;--saker-ui-size:14px;\n  color:var(--sk-ink);background:var(--sk-paper)\n}\nhtml[data-ds-theme-source=\"dark\"] .saker-wb{\n  --sk-paper:#11141d;--sk-surface:#1a1f2c;--sk-subtle:#202636;--sk-hover:#262d40;\n  --sk-ink:#eef1fa;--sk-muted:#98a3bd;--sk-line:#2b3346;--sk-line-strong:#3b4660;\n  --sk-accent:#a5a8ff;--sk-accent-strong:#c0c2ff;--sk-accent-ink:#171936;--sk-accent-soft:#2a2d4d;\n  --sk-navy:#182447;--sk-orange:#ff9c53;--sk-blue:#85a8f8;--sk-yellow:#efc658;\n  --sk-red:#ff7b80;--sk-success:#4bd1bd;--sk-warning:#f3b35b;--sk-info:#8aa7ff;\n  --sk-attention:#382d25;--sk-token-read:#6cc0b5;--sk-token-write:#bfded6;--sk-token-out:#ae94e8;\n  --sk-shadow-sm:0 1px 2px #00000024,0 12px 30px -24px #000000a6;\n  --sk-shadow-md:0 2px 8px #00000030,0 20px 46px -30px #000000b3;\n  --sk-shadow-lg:0 28px 80px -34px #000000cc\n}\n.saker-wb-v2 .saker-wb-main,\n.saker-wb-v2 .saker-wb-scroll{\n  background:\n    radial-gradient(circle at 8% -12%,color-mix(in srgb,var(--sk-accent) 10%,transparent),transparent 34rem),\n    radial-gradient(circle at 98% -8%,color-mix(in srgb,var(--sk-success) 7%,transparent),transparent 30rem),\n    var(--sk-paper)\n}\n.saker-wb-v2 .saker-wb-nav{\n  height:72px;flex-basis:72px;gap:24px;padding:0 32px;\n  border-bottom:1px solid color-mix(in srgb,var(--sk-line) 82%,transparent);\n  background:color-mix(in srgb,var(--sk-surface) 92%,transparent);\n  box-shadow:var(--sk-shadow-sm);\n  backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%)\n}\n.saker-wb-v2 .saker-wb-brand{gap:11px;min-width:176px}\n.saker-wb-v2 .saker-wb-brand>svg{\n  width:38px;height:38px;padding:7px;border-radius:12px;color:#fff;\n  background:linear-gradient(145deg,#7c7ef2 0%,#5555cf 52%,#3838a8 100%);\n  box-shadow:0 9px 20px -10px #4f46e5b3,inset 0 1px 0 #ffffff59\n}\n.saker-wb-v2 .saker-wb-brand-name{font-size:calc(var(--dsh-content-font-size,14px) * 1.4286);font-weight:720;line-height:1}\n.saker-wb-brand-sub{margin-top:6px;font-size:calc(var(--dsh-content-font-size,14px) * .6071);font-weight:700;letter-spacing:.18em;color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-navgroup{gap:5px}\n.saker-wb-v2 .saker-wb-navbtn{\n  height:38px;padding:7px 12px;gap:7px;border:1px solid transparent;border-radius:10px;\n  font-size:var(--dsh-content-font-size,14px);font-weight:550;color:var(--sk-muted)\n}\n.saker-wb-v2 .saker-wb-navbtn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-navbtn.active{\n  background:linear-gradient(180deg,color-mix(in srgb,var(--sk-accent) 13%,var(--sk-surface)),var(--sk-accent-soft));\n  border-color:color-mix(in srgb,var(--sk-accent) 16%,transparent);\n  color:var(--sk-accent);font-weight:650;\n  box-shadow:inset 0 1px 0 #ffffff70,0 4px 12px -10px color-mix(in srgb,var(--sk-accent) 70%,transparent)\n}\n.saker-wb-navtools{gap:10px}\n.saker-wb-navstatus{\n  height:32px;padding:0 11px;border:1px solid var(--sk-line);border-radius:999px;\n  background:color-mix(in srgb,var(--sk-surface) 76%,transparent);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-navstatus::before{width:6px;height:6px;background:var(--sk-success);box-shadow:0 0 0 4px color-mix(in srgb,var(--sk-success) 12%,transparent)}\n.saker-wb-v2 .saker-wb-nav-refresh{\n  height:36px;min-width:36px;padding:0 10px;border:1px solid var(--sk-line);border-radius:10px;\n  background:color-mix(in srgb,var(--sk-surface) 82%,transparent);color:var(--sk-muted);font-weight:600;\n  box-shadow:inset 0 1px 0 #ffffffb3\n}\n.saker-wb-v2 .saker-wb-nav-refresh:hover{color:var(--sk-accent);background:var(--sk-accent-soft);border-color:color-mix(in srgb,var(--sk-accent) 24%,var(--sk-line))}\n.saker-wb-v2 .saker-wb-page,\n.saker-wb-v2 .saker-methods-page{width:100%;max-width:1480px;margin-inline:auto;padding:18px 24px 32px}\n.saker-wb-v2 .saker-wb-intro{\n  position:relative;padding-left:16px;min-height:36px;margin-bottom:14px;align-items:center\n}\n.saker-wb-v2 .saker-wb-intro::before{\n  content:\"\";position:absolute;left:0;top:3px;bottom:2px;width:3px;border-radius:99px;\n  background:linear-gradient(180deg,var(--sk-accent),color-mix(in srgb,var(--sk-success) 72%,var(--sk-accent)));\n  box-shadow:0 0 16px color-mix(in srgb,var(--sk-accent) 26%,transparent)\n}\n.saker-wb-v2 .saker-wb-page .saker-wb-intro .saker-wb-eyebrow,\n.saker-wb-v2 .saker-methods-page .saker-wb-intro .saker-wb-eyebrow{display:none}\n.saker-wb-v2 .saker-wb-intro h1,.saker-wb-v2 .saker-wb-page-title{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.7143);line-height:1.5;font-weight:690;letter-spacing:-.035em\n}\n.saker-wb-v2 .saker-wb-page-sub{margin-top:4px;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-band,\n.saker-wb-v2 .saker-ov-card,\n.saker-wb-v2 .saker-ov-findingscard,\n.saker-wb-v2 .saker-ov-priority{\n  border:1px solid var(--sk-line);border-radius:16px;background:var(--sk-surface);\n  box-shadow:var(--sk-shadow-sm);overflow:hidden\n}\n.saker-wb-v2 .saker-wb-bandhead{min-height:54px;padding:13px 20px;border-bottom-color:var(--sk-line);background:linear-gradient(180deg,color-mix(in srgb,var(--sk-subtle) 58%,var(--sk-surface)),var(--sk-surface))}\n.saker-wb-v2 .saker-wb-bandhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.1071);font-weight:650;letter-spacing:-.015em}\n.saker-wb-v2 .saker-wb-cardbody{padding:18px}\n.saker-wb-v2 .saker-wb-btn,.saker-wb-v2 .saker-wb-toolbar .saker-wb-search,\n.saker-wb-v2 .saker-wb-toolbar select,saker-select{\n  height:38px;border-radius:9px;border-color:var(--sk-line-strong);background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-btn{font-weight:600}\n.saker-wb-v2 .saker-wb-btn.primary{\n  border-color:color-mix(in srgb,var(--sk-accent) 72%,var(--sk-accent-strong));\n  background:linear-gradient(180deg,color-mix(in srgb,var(--sk-accent) 88%,#fff),var(--sk-accent-strong));\n  box-shadow:0 8px 18px -10px color-mix(in srgb,var(--sk-accent) 82%,transparent),inset 0 1px 0 #ffffff38\n}\n.saker-wb-v2 .saker-wb-table th{padding:10px 16px;background:color-mix(in srgb,var(--sk-subtle) 76%,var(--sk-surface));font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8846);font-weight:650;letter-spacing:.025em}\n.saker-wb-v2 .saker-wb-table td{padding:12px 16px;font-size:calc(var(--dsh-content-font-size,14px) * .9643);line-height:1.5;border-top-color:var(--sk-line)}\n.saker-wb-v2 .saker-wb-table tbody tr:hover td{background:color-mix(in srgb,var(--sk-accent) 4%,var(--sk-surface))}\n.saker-wb-v2 .saker-wb-table tbody tr.selected td{background:color-mix(in srgb,var(--sk-accent-soft) 72%,var(--sk-surface))}\n.saker-wb-v2 .saker-wb-pager{background:color-mix(in srgb,var(--sk-subtle) 44%,var(--sk-surface));padding:11px 14px}\n\n.saker-wb-v2 .saker-ov{gap:18px}\n.saker-wb-v2 .saker-ov-metrics{\n  grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:0;\n  border:0;border-radius:0;background:transparent;overflow:visible\n}\n.saker-wb-v2 .saker-ov-metric{\n  --metric-color:var(--sk-accent);\n  position:relative;display:flex;align-items:center;gap:9px;min-height:74px;padding:9px 12px;\n  border:1px solid color-mix(in srgb,var(--sk-line) 84%,transparent);border-radius:14px;\n  background:linear-gradient(165deg,color-mix(in srgb,var(--metric-color) 4%,var(--sk-surface)),var(--sk-surface) 62%);\n  box-shadow:var(--sk-shadow-sm),inset 0 1px 0 #ffffffcc;overflow:hidden;text-align:left\n}\n.saker-wb-v2 .saker-ov-metric::after{\n  content:\"\";position:absolute;left:0;top:12px;bottom:12px;width:3px;border-radius:0 3px 3px 0;\n  background:linear-gradient(180deg,var(--metric-color),color-mix(in srgb,var(--metric-color) 25%,transparent))\n}\n.saker-wb-v2 .saker-ov-metric:hover{transform:none;border-color:color-mix(in srgb,var(--metric-color) 34%,var(--sk-line));background:linear-gradient(165deg,color-mix(in srgb,var(--metric-color) 6%,var(--sk-surface)),var(--sk-surface) 62%)}\n.saker-wb-v2 .saker-ov-iconwell{\n  width:30px;height:30px;border-radius:7px;\n  background:color-mix(in srgb,var(--metric-color,var(--sk-accent)) 10%,var(--sk-surface));\n  color:var(--metric-color,var(--sk-accent));\n  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--metric-color,var(--sk-accent)) 15%,transparent)\n}\n.saker-wb-v2 .saker-ov-metrictext{gap:1px}\n.saker-wb-v2 .saker-ov-meta{font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-ov-metrictext strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.6429);line-height:1.12;font-weight:730;letter-spacing:-.05em}\n.saker-wb-v2 .saker-ov-charts{grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);gap:12px;margin-bottom:14px}\n.saker-wb-v2 .saker-ov-card{display:flex;flex-direction:column;box-shadow:none}\n.saker-wb-v2 .saker-ov-cardhead{min-height:unset;padding:11px 14px 0;border:0}\n.saker-wb-v2 .saker-ov-cardhead h2{font-size:calc(var(--dsh-content-font-size,14px) * 1.1071);font-weight:650}\n.saker-wb-v2 .saker-ov-titleicon{width:24px;height:24px;border-radius:6px;background:color-mix(in srgb,var(--sk-accent) 9%,var(--sk-surface))}\n.saker-wb-v2 .saker-ov-severitybody{padding:7px 14px 9px}\n.saker-wb-v2 .saker-ov-severity-summary{width:100%;table-layout:fixed;border-collapse:collapse;text-align:center}\n.saker-wb-v2 .saker-ov-severity-summary th,\n.saker-wb-v2 .saker-ov-severity-summary td{padding:6px 1px;border-bottom:1px solid var(--sk-line)}\n.saker-wb-v2 .saker-ov-severity-summary th:first-child{width:54px;text-align:left;font-size:var(--dsh-content-font-size-secondary,12px);color:var(--sk-ink);font-weight:600}\n.saker-wb-v2 .saker-ov-severity-summary .saker-ov-severity{justify-content:center;white-space:normal;font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-ov-severity-summary .saker-ov-severity i{display:none}\n.saker-wb-v2 .saker-ov-severity-count{width:100%;min-height:27px;padding:1px;border:0;border-radius:5px;background:transparent;color:var(--sk-accent);font-weight:650;font-variant-numeric:tabular-nums}\n.saker-wb-v2 .saker-ov-severity-count:hover:not(:disabled){background:var(--sk-accent-soft)}\n.saker-wb-v2 .saker-ov-token{padding:0 0 9px}\n.saker-wb-v2 .saker-ov-token-total{font-size:calc(var(--dsh-content-font-size,14px) * 1.6429);font-weight:700;letter-spacing:-.035em}\n.saker-wb-v2 .saker-ov-tokenplot{grid-template-columns:40px repeat(7,minmax(0,1fr));column-gap:6px;margin:4px 14px 0}\n.saker-wb-v2 .saker-ov-tokenaxis{height:88px;font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8077)}\n.saker-wb-v2 .saker-ov-tokenday{grid-template-rows:88px 20px;border:1px solid transparent;border-radius:8px}\n.saker-wb-v2 .saker-ov-tokenstack{width:min(35px,66%);border-radius:5px 5px 2px 2px;box-shadow:var(--sk-shadow-sm)}\n.saker-wb-v2 .saker-ov-tokenlegend{margin:8px 14px 0;gap:8px;border-top-color:var(--sk-line)}\n.saker-wb-v2 .saker-ov-tokenlegend strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.0357);font-weight:700}\n.saker-wb-v2 .saker-ov-tokennote{margin:4px 14px 0}\n.saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1.85fr) minmax(0,1fr);gap:12px;margin-top:0}\n.saker-wb-v2 .saker-ov-findingscard>.saker-ov-cardhead,\n.saker-wb-v2 .saker-ov-priority>.saker-ov-cardhead{padding:8px 12px;min-height:37px}\n.saker-wb-v2 .saker-ov-table th{padding:7px 10px}\n.saker-wb-v2 .saker-ov-table td{padding:7px 10px;font-size:calc(var(--dsh-content-font-size,14px) * .9643)}\n.saker-wb-v2 .saker-ov-priority{background:linear-gradient(155deg,color-mix(in srgb,var(--sk-warning) 6%,var(--sk-surface)),var(--sk-surface) 72%);border-left-color:color-mix(in srgb,var(--sk-warning) 18%,var(--sk-line))}\n.saker-ov-tokenempty{display:grid;place-items:center;gap:4px;min-height:138px;padding:16px;border:1px dashed var(--saker-border-subtle,rgba(127,127,127,.2));border-radius:8px;color:var(--saker-muted);text-align:center}\n.saker-ov-tokenempty strong{color:var(--saker-ink,inherit);font-size:var(--dsh-content-font-size,14px)}\n.saker-ov-tokenempty span{font-size:var(--dsh-content-font-size-secondary,12px);line-height:1.5}\n.saker-ov-table .saker-ov-textbtn{white-space:nowrap}\n.saker-wb-v2 .saker-ov-prioritylist{gap:6px;padding:0 8px 8px}\n.saker-wb-v2 .saker-ov-priorityitem{padding:6px 8px;border:1px solid color-mix(in srgb,var(--sk-warning) 13%,var(--sk-line));border-radius:8px;background:color-mix(in srgb,var(--sk-surface) 90%,transparent)}\n.saker-wb-v2 .saker-ov-priorityitem:hover{border-color:color-mix(in srgb,var(--sk-warning) 38%,var(--sk-line));background:color-mix(in srgb,var(--sk-warning) 5%,var(--sk-surface))}\n.saker-wb-v2 .saker-ov-priorityitem strong{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-ov-priorityitem small{font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8846)}\n.saker-wb-v2 .saker-wb-task-sections{\n  display:flex;width:max-content;max-width:100%;align-items:center;gap:2px;\n  margin:0 0 14px;padding:3px;border:1px solid var(--sk-line);border-radius:10px;\n  background:var(--sk-surface);box-shadow:var(--sk-shadow-sm);overflow-x:auto\n}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab{\n  height:32px;min-width:0;padding:0 12px;border:0;border-radius:7px;\n  color:var(--sk-muted);background:transparent;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:560;white-space:nowrap\n}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-task-sections .saker-wb-tab.active{background:var(--sk-accent-soft);color:var(--sk-accent);font-weight:650}\n@container (min-width:901px){\n  .saker-wb-navstatus{display:inline-flex}\n}\n.saker-wb-v2 .saker-sev,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip,\n.saker-wb-v2 .saker-ov-status{\n  padding:3px 8px;border-radius:999px;font-size:calc(var(--dsh-content-font-size-secondary,13px) * .8462);font-weight:650;letter-spacing:.01em\n}\n.saker-wb-v2 .saker-sev::before,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip::before,\n.saker-wb-v2 .saker-ov-status::before{\n  width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 2px color-mix(in srgb,currentColor 15%,transparent)\n}\n.saker-wb-v2 .saker-sev,\n.saker-wb-v2 .saker-wb-table .saker-wb-chip,\n.saker-wb-v2 .saker-ov-status{background:color-mix(in srgb,currentColor 10%,transparent)}\n.saker-wb-v2 .saker-sev.sev-critical{color:var(--sk-red)}\n.saker-wb-v2 .saker-sev.sev-high{color:var(--sk-warning)}\n.saker-wb-v2 .saker-sev.sev-medium{color:var(--sk-info)}\n.saker-wb-v2 .saker-sev.sev-low{color:#6d8fd8}\n.saker-wb-v2 .saker-sev.sev-info,\n.saker-wb-v2 .saker-sev.sev-unrated{color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.ok,\n.saker-wb-v2 .saker-ov-status.verified{color:var(--sk-success)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn,\n.saker-wb-v2 .saker-ov-status.pending{color:var(--sk-warning)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.bad{color:var(--sk-red)}\n.saker-wb-v2 .saker-wb-table .saker-wb-chip.warn::before,\n.saker-wb-v2 .saker-ov-status.pending::before{background:currentColor}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-wb-v2 .saker-ov-charts,.saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-table .saker-ov-scope{display:none}\n  .saker-wb-v2 .saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-methods-workspace{grid-template-columns:minmax(230px,280px) minmax(0,1fr)}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-nav{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-navtitle{display:none}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-navrow{width:auto;padding:7px 10px}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-list{grid-column:1;max-height:min(58vh,620px)}\n  .saker-wb-v2 .saker-methods-workspace .saker-method-detail{grid-column:2;order:0;max-height:min(58vh,620px)}\n  .saker-wb-v2 .saker-methods-workspace.saker-methods-sectionworkspace{grid-template-columns:minmax(0,1fr)}\n}\n@container (max-width:620px){\n  .saker-wb-v2 .saker-methods-workspace{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-methods-workspace .saker-methods-list,\n  .saker-wb-v2 .saker-methods-workspace .saker-method-detail{grid-column:1;order:0;max-height:none}\n}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-metric{min-height:68px}\n}\n@container (min-width:960px){\n  .saker-wb-v2 .saker-ov{gap:10px}\n  .saker-wb-v2 .saker-ov-metric{min-height:64px;padding:6px 12px}\n  .saker-wb-v2 .saker-ov-charts{margin-bottom:8px}\n  .saker-wb-v2 .saker-ov-findingscard>.saker-ov-cardhead{min-height:32px;padding:6px 12px}\n  .saker-wb-v2 .saker-ov-cardhead{padding:8px 14px 0}\n  .saker-wb-v2 .saker-ov-table th,.saker-wb-v2 .saker-ov-table td{padding:3px 10px}\n}\n\n/* Host window fallback: the desktop shell can keep a wider content surface\n   than the container reports while the native window is being resized. */\n@media (max-width:900px){\n  .saker-wb.saker-wb-v2{\n    width:100%;max-width:100vw;min-width:0;flex-direction:column;overflow-x:hidden\n  }\n  .saker-wb-v2 .saker-wb-nav{\n    width:100%;max-width:100vw;height:auto;flex:0 0 auto;flex-direction:column;\n    align-items:stretch;gap:8px;padding:8px 12px;overflow:visible\n  }\n  .saker-wb-v2 .saker-wb-brand{\n    width:100%;min-width:0;padding:0;border-right:0;justify-content:flex-start\n  }\n  .saker-wb-v2 .saker-wb-navgroup{\n    display:none\n  }\n  .saker-wb-v2 .saker-wb-navbtn{width:100%;justify-content:center;padding-inline:6px}\n  .saker-wb-v2 .saker-wb-context.is-top-level{\n    display:flex;height:auto;min-height:44px;padding:8px 12px;gap:8px\n  }\n  .saker-wb-v2 .saker-wb-mobile-nav{\n    display:block;width:auto;max-width:none;min-width:0;flex:1 1 auto\n  }\n  .saker-wb-v2 .saker-wb-navtools{width:100%;margin-left:0;justify-content:flex-end}\n  .saker-wb-v2 .saker-wb-main{width:100%;max-width:100vw;min-width:0}\n  .saker-wb-v2 .saker-wb-page,\n  .saker-wb-v2 .saker-methods-page{max-width:100%;padding-inline:16px}\n}\n@media (max-width:640px){\n  .saker-wb-v2 .saker-wb-page,\n  .saker-wb-v2 .saker-methods-page{padding-inline:12px}\n  .saker-wb-v2 .saker-wb-intro{flex-direction:column;align-items:flex-start}\n  .saker-wb-v2 .saker-ov-metrics{grid-template-columns:minmax(0,1fr)}\n  .saker-wb-v2 .saker-ov-charts,\n  .saker-wb-v2 .saker-ov-findings{grid-template-columns:minmax(0,1fr)}\n}\n.saker-wb-v2 .saker-wb-scopeswitch{\n  display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--sk-line);\n  border-radius:8px;background:var(--sk-surface);box-shadow:inset 0 1px 0 #ffffff80\n}\n.saker-wb-v2 .saker-wb-scopeswitch-btn{\n  height:28px;padding:0 9px;border:1px solid transparent;border-radius:6px;background:transparent;\n  color:var(--sk-muted);font:inherit;font-size:var(--dsh-content-font-size-secondary,12px);font-weight:600;cursor:pointer\n}\n.saker-wb-v2 .saker-wb-scopeswitch-btn:hover{background:var(--sk-hover);color:var(--sk-ink)}\n.saker-wb-v2 .saker-wb-scopeswitch-btn.active{background:var(--sk-accent-soft);color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-management-filters{\n  display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px\n}\n.saker-wb-v2 .saker-wb-management-filters label{display:grid;gap:4px;min-width:0;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-wb-v2 .saker-wb-management-filters input,.saker-wb-v2 .saker-wb-management-filters select{\n  height:32px;min-width:0;border:1px solid var(--sk-line-strong);border-radius:7px;background:var(--sk-surface);\n  color:var(--sk-ink);padding:0 8px;font:inherit;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-wb-v2 .saker-wb-management-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}\n.saker-wb-v2 .saker-wb-management-rebind{\n  display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;\n  border:1px solid var(--sk-line);border-radius:9px;background:var(--sk-surface)\n}\n.saker-wb-v2 .saker-wb-management-rebind select{\n  height:32px;min-width:220px;border:1px solid var(--sk-line-strong);border-radius:7px;\n  background:var(--sk-surface);color:var(--sk-ink);padding:0 8px;font:inherit\n}\n.saker-wb-v2 .saker-wb-management-pending{\n  display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 12px;\n  border:1px solid color-mix(in srgb,var(--sk-warning) 28%,var(--sk-line));\n  border-radius:10px;background:color-mix(in srgb,var(--sk-warning) 7%,var(--sk-surface));\n  color:var(--sk-ink);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-v2 .saker-wb-management-pending details{flex-basis:100%;min-width:0;color:var(--sk-muted)}\n.saker-wb-v2 .saker-wb-management-pending summary{cursor:pointer}\n.saker-wb-v2 .saker-wb-management-pending ul{margin:6px 0 0;padding-left:20px;max-height:160px;overflow:auto}\n.saker-wb-v2 .saker-wb-management-pending li{overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-preview{\n  display:grid;gap:8px;margin:0 0 14px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--sk-warning) 28%,var(--sk-line));\n  border-radius:10px;background:color-mix(in srgb,var(--sk-warning) 5%,var(--sk-surface))\n}\n.saker-wb-v2 .saker-wb-management-impact{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--sk-ink);\n  font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-wb-v2 .saker-wb-management-skipped{margin:0;padding-left:20px;color:var(--sk-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px);line-height:1.5}\n.saker-wb-v2 .saker-wb-management-table td strong{display:block;font-weight:620;white-space:normal;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-table td small{display:block;color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92);\n  line-height:1.5;overflow-wrap:anywhere}\n.saker-wb-v2 .saker-wb-management-table input[type=checkbox]{width:16px;height:16px;accent-color:var(--sk-accent)}\n.saker-wb-v2 .saker-wb-error{color:var(--sk-red);font-size:var(--dsh-content-font-size-secondary,13px);margin:0 0 10px}\n.saker-wb-v2 .saker-wb-success{color:var(--sk-success);font-size:var(--dsh-content-font-size-secondary,13px);margin:0 0 10px}\n@container (max-width:680px){\n  .saker-wb-v2 .saker-wb-management-filters{grid-template-columns:minmax(0,1fr)}\n}\n\n/* Pagination remains reachable before a long list; the bottom pager stays as\n   a second affordance for readers who scan to the end. */\n.saker-wb-toolbar-pager{display:flex;align-items:center;min-width:0}\n.saker-wb-pager.is-inline{\n  margin:0;padding:0;border:0;background:transparent;gap:6px;justify-content:flex-end;\n  font-size:var(--dsh-content-font-size-secondary,12px);color:var(--sk-muted,#667085)\n}\n.saker-wb-pager.is-inline .saker-wb-btn{height:32px;padding:0 9px}\n.saker-wb-pager.is-inline>span{white-space:nowrap;font-variant-numeric:tabular-nums}\n.saker-wb-listnav{\n  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;\n  margin:0 0 10px;color:var(--sk-muted,#667085);font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-wb-listnav .saker-wb-pager.is-inline{margin-left:auto}\n.saker-wb-management-skipped li{display:grid;gap:4px;padding:7px 0;border-top:1px solid var(--sk-line,rgba(127,127,127,.18))}\n.saker-wb-management-skipped li:first-child{border-top:0}\n.saker-wb-management-skipped strong{color:var(--sk-ink,inherit);font-size:var(--dsh-content-font-size,14px)}\n.saker-wb-management-skipped small{color:var(--sk-muted,#667085);line-height:1.5}\n.saker-wb-management-skipped details{min-width:0;color:var(--sk-muted,#667085)}\n.saker-wb-management-skipped summary{cursor:pointer}\n.saker-wb-management-skipped code{overflow-wrap:anywhere;white-space:normal;user-select:text;-webkit-user-select:text}\n.saker-wb-project-empty>strong{display:block;color:var(--sk-ink,inherit);font-size:calc(var(--dsh-content-font-size,14px) * 1.08)}\n.saker-wb-project-empty>p{max-width:760px;margin:6px 0 14px;color:var(--sk-muted,#667085);line-height:1.5}\n.saker-wb-v2 .saker-wb-management-preview{\n  position:sticky;top:8px;z-index:8;background:color-mix(in srgb,var(--sk-warning) 6%,var(--sk-surface));\n  border-color:color-mix(in srgb,var(--sk-warning) 42%,var(--sk-line))\n}\n.saker-wb-v2 .saker-wb-management-previewhead{display:grid;gap:8px;min-width:0}\n.saker-wb-v2 .saker-wb-management-previewhead>strong{font-size:calc(var(--dsh-content-font-size,14px) * 1.05);outline:none}\n.saker-wb-v2 .saker-wb-management-previewactions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.saker-wb-v2 .saker-wb-management-skipped>summary{\n  width:fit-content;max-width:100%;cursor:pointer;color:var(--sk-ink);font-weight:600\n}\n.saker-wb-v2 .saker-wb-management-skipped>ul{margin:8px 0 0;padding-left:20px;max-height:220px;overflow:auto}\n@container (max-width:760px){\n  .saker-wb-toolbar-pager{order:20;flex:1 1 100%;min-width:0}\n  .saker-wb-pager.is-inline{width:100%;justify-content:space-between}\n}\n@media(max-width:680px){\n  .saker-wb-pager.is-inline{flex-wrap:wrap}\n  .saker-wb-pager.is-inline>span{order:-1;flex-basis:100%;text-align:left}\n}\n\n/* The dsh settings pane owns scrolling and horizontal gutters. */\n.saker-native-settings{\n  min-width:0;max-width:100%;padding-block:20px 8px;container-type:inline-size;\n}\n.saker-settings-library{\n  --library-ink:var(--dsw-alias-label-primary,CanvasText);\n  --library-muted:var(--dsw-alias-label-secondary,#61666b);\n  --library-border:var(--dsw-alias-border-l1,rgba(127,127,127,.25));\n  --library-hover:var(--dsw-alias-bg-hover,rgba(127,127,127,.08));\n  --library-accent:var(--dsw-alias-state-business-primary,#356ae0);\n  --library-accent-soft:var(--dsw-alias-state-business-primary-alpha,rgba(53,106,224,.09));\n  --library-background:var(--dsw-alias-bg-base,Canvas);\n  --sk-ink:var(--library-ink);--sk-muted:var(--library-muted);\n  --sk-line:var(--library-border);--sk-surface:var(--library-background);\n  color:var(--library-ink);font-size:var(--dsh-content-font-size,14px);line-height:1.5;\n  display:flex;flex-direction:column;gap:14px;min-width:0;max-width:100%;overflow-wrap:anywhere;\n}\n.saker-settings-library *{box-sizing:border-box}\n.saker-settings-header{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;\n}\n.saker-settings-heading{flex:1 1 220px;min-width:0}\n.saker-settings-heading h2,.saker-settings-library .saker-method-readhead h2{\n  margin:0;font-size:calc(var(--dsh-content-font-size,14px) * 1.15);font-weight:650;line-height:1.5;\n}\n.saker-settings-heading h2:focus{outline:none}\n.saker-settings-heading p,.saker-settings-sub,.saker-settings-feedback{\n  margin:4px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.saker-settings-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}\n.saker-settings-header-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}\n.saker-kb-preference{\n  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;width:100%;max-width:100%;padding:12px 14px;border:1px solid var(--library-border);\n  border-radius:10px;background:color-mix(in srgb,var(--library-background) 94%,CanvasText 6%);min-width:0\n}\n.saker-kb-preference>*{min-width:0;max-width:100%}\n.saker-kb-preference-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0;max-width:100%}\n.saker-kb-preference-head>div:first-child{flex:1 1 180px;min-width:0}\n.saker-kb-preference-head>.saker-wb-row{flex:1 1 100%;min-width:0;max-width:100%;flex-wrap:wrap}\n.saker-kb-preference .saker-wb-chip{white-space:normal;overflow-wrap:anywhere;max-width:100%}\n.saker-kb-preference .saker-check,.saker-kb-preference .saker-settings-actions{min-width:0;max-width:100%;flex-wrap:wrap}\n.saker-kb-preference-head strong{display:block;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-kb-preference-head p{margin:3px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb-preference-strategy{display:grid;gap:4px;max-width:320px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-kb-preference-strategy select{\n  min-height:32px;border:1px solid var(--library-border);border-radius:6px;\n  background:var(--library-background);color:var(--library-ink);padding:4px 8px;font:inherit\n}\n.saker-settings-button,.saker-settings-library .saker-method-editor .saker-wb-btn{\n  display:inline-flex;align-items:center;justify-content:center;min-height:32px;max-width:100%;\n  padding:4px 11px;border:1px solid var(--library-border);border-radius:6px;\n  background:var(--library-background);color:var(--library-ink);\n  font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);font-weight:580;text-align:center;cursor:pointer;\n}\n.saker-settings-button.primary,.saker-settings-library .saker-method-editor .saker-wb-btn.primary{\n  background:var(--library-accent);border-color:var(--library-accent);color:#fff;\n}\n.saker-settings-button.danger{color:var(--saker-danger,#c62828);border-color:color-mix(in srgb,var(--saker-danger,#c62828) 52%,transparent)}\n.saker-settings-button:hover:not(:disabled),.saker-settings-library .saker-method-editor .saker-wb-btn:hover:not(:disabled){filter:brightness(.95)}\n.saker-settings-button:disabled,.saker-settings-library .saker-method-editor button:disabled{opacity:.55;cursor:default}\n.saker-settings-back{\n  align-self:flex-start;padding:4px 0;border:0;background:transparent;color:var(--library-accent);\n  font:inherit;cursor:pointer;\n}\n.saker-settings-library :focus-visible{\n  outline:2px solid var(--library-accent);outline-offset:2px;\n}\n.saker-settings-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}\n.saker-settings-filters input,.saker-settings-filters select,.saker-settings-scope select,\n.saker-settings-library .saker-method-editor input,.saker-settings-library .saker-method-editor textarea{\n  min-height:34px;min-width:0;max-width:100%;padding:5px 9px;\n  border:1px solid var(--library-border);border-radius:6px;background:var(--library-background);\n  color:var(--library-ink);font:inherit;\n}\n.saker-settings-filters input{width:100%;flex:1 1 190px}\n.saker-settings-filters select{flex:0 1 auto}\n.saker-settings-scope{display:grid;gap:4px;min-width:0;color:var(--library-muted)}\n.saker-settings-scope select{width:100%}\n.saker-settings-scope>small{line-height:1.5;overflow-wrap:anywhere;text-wrap:pretty}\n.saker-settings-tabs{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--library-border)}\n.saker-settings-tabs button{\n  min-height:34px;margin-bottom:-1px;padding:4px 4px 6px;border:0;border-bottom:2px solid transparent;\n  background:transparent;color:var(--library-muted);font:inherit;cursor:pointer;\n}\n.saker-settings-tabs button[aria-pressed=true]{border-color:var(--library-accent);color:var(--library-accent);font-weight:600}\n.saker-settings-tabs button:disabled{opacity:.55;cursor:default}\n.saker-settings-subtabs{border-bottom:0}\n.saker-settings-subtabs button{font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-settings-list{\n  list-style:none;margin:0;padding:0;border:1px solid var(--library-border);border-radius:9px;min-width:0;\n}\n.saker-settings-list li{min-width:0;margin:0;padding:0}\n.saker-settings-list li+li{border-top:1px solid var(--library-border)}\n.saker-settings-row{\n  display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:10px;\n  width:100%;min-width:0;text-align:left;padding:10px 12px;border:0;border-radius:8px;\n  background:transparent;color:var(--library-ink);font:inherit;cursor:pointer;\n}\n.saker-settings-row:hover{background:var(--library-hover)}\n.saker-settings-row-text{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}\n.saker-settings-row-text strong{font-weight:600}\n.saker-settings-row-text>span,.saker-settings-row-label{\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)\n}\n.saker-settings-row-label{white-space:nowrap}\n.saker-settings-chevron{\n  grid-column:3;width:6px;height:6px;border:solid var(--library-muted);border-width:1.5px 1.5px 0 0;\n  transform:rotate(45deg);margin-inline-end:3px;\n}\n.saker-settings-empty{\n  margin:0;padding:24px 14px;border:1px dashed var(--library-border);border-radius:9px;color:var(--library-muted);\n}\n.saker-settings-empty strong{color:var(--library-ink);font-weight:600}\n.saker-settings-empty p,.saker-settings-disclosure p{margin:4px 0 0}\n.saker-settings-disclosure{\n  min-width:0;padding-block:9px;border-top:1px solid var(--library-border);\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n}\n.saker-settings-disclosure summary{width:fit-content;max-width:100%;cursor:pointer}\n.saker-settings-disclosure code{display:block;overflow-wrap:anywhere;margin-top:5px}\n.saker-settings-reading .saker-settings-header{padding-bottom:12px;border-bottom:1px solid var(--library-border)}\n.saker-settings-reading .saker-method-readmd{margin:0;min-width:0;max-width:72ch;font-size:inherit;line-height:1.5}\n.saker-settings-reading .saker-method-readmd :is(h2,h3,h4){margin:16px 0 4px;font-size:inherit}\n.saker-settings-reading .saker-method-readmd :is(h2,h3,h4):first-child{margin-top:0}\n.saker-settings-reading pre,.saker-settings-library .saker-method-previewbody{\n  max-width:100%;max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;\n}\n.saker-settings-library .saker-wb-error{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}\n.saker-settings-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;color:var(--library-muted)}\n.saker-settings-library .saker-method-readhead,.saker-settings-library .saker-method-readbody{padding:0}\n.saker-settings-library .saker-method-readhead{flex-wrap:wrap;margin-bottom:14px}\n.saker-settings-library .saker-method-readhead>.saker-wb-row{margin:0;flex-wrap:wrap;gap:8px}\n.saker-settings-library .saker-methods-meta{margin:4px 0 0}\n.saker-settings-library .saker-method-editor textarea{width:100%;min-height:10rem;resize:vertical}\n.saker-settings-library .saker-kb-preview{margin:0}\n.saker-kb-history-status{\n  display:grid;gap:6px;min-width:0;padding:12px 14px;border:1px solid var(--library-border);\n  border-radius:9px;background:var(--library-background)\n}\n.saker-kb-history-status strong{display:block;font-size:var(--dsh-content-font-size,14px)}\n.saker-kb-history-status p{margin:4px 0 0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-kb-history-status code{display:block;overflow-wrap:anywhere;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px)}\n.saker-settings-preferences .saker-kb-preference{max-width:760px}\n@container (max-width:340px){\n  .saker-settings-filters select{flex:1 1 100%}\n  .saker-settings-row{gap:7px;padding-inline:9px}\n  .saker-settings-header{gap:8px}\n  .saker-settings-heading{flex-basis:100%}\n}\n.dsh-chat-setup .dsh-chat-method-chip>span{font-weight:500}\r\n\n/* Method library in dsh settings. The first job is choosing the right\n   decision procedure; editing the body comes after that. */\n.saker-settings-methods{gap:18px}\n.saker-settings-methods>.saker-settings-header .saker-settings-heading h2{\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.35);letter-spacing:-.015em\n}\n.saker-settings-methods>.saker-settings-header .saker-settings-heading p{\n  max-width:72ch;line-height:1.5;\n}\n.saker-method-principlebar{\n  display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,.9fr);gap:16px;align-items:center;\n  padding:12px 15px;border:1px solid var(--library-border);border-radius:9px;\n  background:color-mix(in srgb,var(--library-background) 95%,CanvasText 5%)\n}\n.saker-method-principlebar>div{min-width:0}\n.saker-method-eyebrow{\n  display:block;color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);\n  font-weight:700;letter-spacing:.08em;line-height:1.5;\n}\n.saker-method-principlebar strong{\n  display:block;margin-top:3px;color:var(--library-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:650;line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-principlebar p{\n  margin:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-filters{margin-top:-2px}\n.saker-method-filters input{\n  min-height:38px;padding-inline:11px;font-size:var(--dsh-content-font-size,14px)\n}\n.saker-method-purpose-tabs{margin-top:-6px}\n.saker-method-purpose-tabs button[aria-pressed=true]{\n  border-color:var(--library-ink);color:var(--library-ink);font-weight:650\n}\n.saker-method-gridhead{\n  display:flex;align-items:flex-end;justify-content:space-between;gap:12px;\n  margin-top:0;padding-top:13px;border-top:1px solid var(--library-border)\n}\n.saker-method-gridhead>div{min-width:0}\n.saker-method-gridhead h3{\n  margin:0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.1);\n  font-weight:650;line-height:1.5;\n}\n.saker-method-gridhead p{\n  max-width:70ch;margin:4px 0 0;color:var(--library-muted);\n  font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;\n}\n.saker-method-gridhead>span{\n  flex:none;padding:2px 8px;border:1px solid var(--library-border);border-radius:999px;\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);\n  font-variant-numeric:tabular-nums;white-space:nowrap\n}\n.saker-method-grid{\n  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));\n  gap:12px;align-items:stretch;min-width:0\n}\n.saker-method-library-card{\n  --method-accent:var(--library-accent);\n  display:flex;flex-direction:column;align-items:stretch;min-width:0;min-height:188px;\n  padding:16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background);color:var(--library-ink);\n  font:inherit;text-align:left;cursor:pointer;appearance:none;\n  transition:border-color .15s ease,background-color .15s ease\n}\n.saker-method-library-card:hover{\n  border-color:color-mix(in srgb,var(--method-accent) 55%,var(--library-border));\n  background:color-mix(in srgb,var(--library-background) 97%,var(--method-accent) 3%)\n}\n.saker-method-library-card:focus-visible{\n  outline:2px solid var(--method-accent);outline-offset:2px\n}\n.saker-method-library-card.wish-review{--method-accent:#7357c8}\n.saker-method-library-card.triage-evidence{--method-accent:#0f766e}\n.saker-method-library-card.nday-applicability{--method-accent:#a16207}\n.saker-method-library-card.upstream-commit-review{--method-accent:#2563a8}\n.saker-method-library-head{\n  display:flex;align-items:center;gap:8px;width:100%;min-width:0\n}\n.saker-method-card-index{\n  display:inline-flex;align-items:center;justify-content:center;flex:none;\n  min-width:28px;height:28px;padding:0 7px;border:1px solid color-mix(in srgb,var(--method-accent) 28%,var(--library-border));\n  border-radius:7px;background:color-mix(in srgb,var(--method-accent) 7%,var(--library-background));\n  color:var(--method-accent);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;line-height:1.5;\n  font-variant-numeric:tabular-nums\n}\n.saker-method-source{\n  min-width:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);font-weight:560\n}\n.saker-method-card-arrow{\n  margin-left:auto;color:var(--library-muted);font-size:calc(var(--dsh-content-font-size,14px) * 1.5);\n  line-height:1.5;font-weight:400\n}\n.saker-method-card-situation{\n  display:grid;grid-template-columns:36px minmax(0,1fr);gap:6px;align-items:start;\n  margin-top:14px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,12px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-card-situation b{\n  color:var(--method-accent);font-weight:650\n}\n.saker-method-card-title{\n  display:block;margin-top:5px;color:var(--library-ink);\n  font-size:calc(var(--dsh-content-font-size,14px) * 1.18);font-weight:660;\n  line-height:1.5;letter-spacing:-.01em;overflow-wrap:anywhere\n}\n.saker-method-question{\n  display:block;margin-top:9px;padding-left:10px;border-left:2px solid\n    color-mix(in srgb,var(--method-accent) 45%,var(--library-border));\n  color:var(--library-ink);font-size:var(--dsh-content-font-size,14px);font-weight:560;\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-method-question b{\n  display:block;margin-bottom:1px;color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .77);\n  font-weight:700;letter-spacing:.06em;line-height:1.5;\n}\n.saker-method-card-foot{\n  display:flex;align-items:center;justify-content:space-between;gap:8px;\n  margin-top:auto;padding-top:13px;color:var(--library-muted);\n  font-size:var(--dsh-content-font-size-secondary,12px)\n}\n.saker-method-card-foot>span:last-child{\n  color:var(--method-accent);font-weight:620\n}\n.saker-method-blueprint{\n  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0\n}\n.saker-method-blueprint>div{\n  min-width:0;padding:9px 11px;border:1px solid var(--library-border);border-radius:7px;\n  background:color-mix(in srgb,var(--library-background) 96%,CanvasText 4%)\n}\n.saker-method-blueprint>div:first-child{\n  border-left:3px solid var(--library-accent)\n}\n.saker-method-blueprint span{\n  display:block;color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:650;line-height:1.5;\n}\n.saker-method-blueprint strong{\n  display:block;margin-top:4px;color:var(--library-ink);\n  font-size:var(--dsh-content-font-size,14px);font-weight:560;line-height:1.5;overflow-wrap:anywhere\n}\n.saker-settings-reading .saker-method-blueprint+.saker-method-body{margin-top:14px}\n.saker-method-fullbody{\n  padding:0;border:1px solid var(--library-border);border-radius:8px;background:var(--library-background)\n}\n.saker-method-fullbody>summary{\n  padding:9px 11px;color:var(--library-ink);font-weight:600;list-style:none;cursor:pointer\n}\n.saker-method-fullbody>summary::-webkit-details-marker{display:none}\n.saker-method-fullbody>summary::after{\n  content:\"\";float:right;width:7px;height:7px;margin-top:5px;border:solid var(--library-muted);\n  border-width:0 1.5px 1.5px 0;transform:rotate(45deg)\n}\n.saker-method-fullbody[open]>summary::after{transform:rotate(225deg)}\n.saker-method-fullbody .saker-method-body{margin:0;padding:0 11px 12px;max-width:none}\n.saker-settings-reading .saker-method-body h1,\n.saker-settings-reading .saker-method-body h2,\n.saker-settings-reading .saker-method-body h3{\n  scroll-margin-top:16px\n}\n@container (max-width:480px){\n  .saker-method-principlebar{grid-template-columns:minmax(0,1fr);gap:7px}\n  .saker-method-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-method-library-card{min-height:0}\n  .saker-method-blueprint{grid-template-columns:minmax(0,1fr)}\n  .saker-method-gridhead{align-items:flex-start}\n}\n@container (max-width:560px){\n  .saker-settings-reading .saker-method-blueprint{grid-template-columns:minmax(0,1fr)}\n}\n@media (max-height:680px){\n  .saker-settings-methods{gap:12px}\n  .saker-settings-methods>.saker-settings-header .saker-settings-heading p,\n  .saker-method-principlebar{display:none}\n}\n\n/* Integrated method > module > workflow surface. Keep the hierarchy dense:\n   one primary method, four workflows, and a filterable module catalogue. */\n.saker-settings-library,.saker-work-mode-grid{\n  --saker-text-xs:calc(var(--dsh-content-font-size,14px) * .786);\n  --saker-text-sm:calc(var(--dsh-content-font-size,14px) * .857);\n  --saker-text-md:var(--dsh-content-font-size-secondary,13px);\n  --saker-text-base:var(--dsh-content-font-size,14px);\n  --saker-text-lg:calc(var(--dsh-content-font-size,14px) * 1.143);\n}\n.saker-method-v2-tabs{\n  display:flex;align-items:center;gap:6px;padding:4px;border:1px solid var(--library-border);\n  border-radius:10px;background:color-mix(in srgb,var(--library-background) 95%,CanvasText 5%);\n  width:fit-content;max-width:100%\n}\n.saker-method-v2-tabs button{\n  min-height:32px;padding:5px 14px;border:0;border-radius:7px;background:transparent;\n  color:var(--library-muted);font:inherit;font-weight:600;cursor:pointer\n}\n.saker-method-v2-tabs button.active{\n  color:var(--library-ink);background:var(--library-background);\n  outline:1px solid color-mix(in srgb,var(--library-border) 78%,transparent)\n}\n.saker-method-scope{max-width:460px}\n.saker-method-home,.saker-module-catalog,.saker-module-reader,.saker-workflow-catalog{\n  display:flex;flex-direction:column;gap:16px;min-width:0\n}\n.saker-method-hero{\n  display:grid;gap:16px;min-width:0;padding:20px;border:1px solid var(--library-border);\n  border-radius:14px;background:\n    linear-gradient(135deg,color-mix(in srgb,var(--library-accent) 7%,var(--library-background)) 0,var(--library-background) 44%),\n    var(--library-background)\n}\n.saker-method-hero-copy{display:block;min-width:0}\n.saker-method-kicker{\n  display:block;color:var(--library-accent);font-size:var(--saker-text-xs);font-weight:750;letter-spacing:.09em;\n  line-height:1.5;text-transform:uppercase\n}\n.saker-method-hero h3,.saker-method-runtime h3,.saker-workflow-catalog h3,.saker-module-catalog h3,.saker-module-reader h3{\n  margin:5px 0 0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.45);\n  line-height:1.5;letter-spacing:-.018em\n}\n.saker-method-hero-copy p{\n  max-width:76ch;margin:7px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5;\n}\n.saker-method-hero-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}\n.saker-method-flowline{\n  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;margin:0;padding:1px;\n  list-style:none;border:1px solid var(--library-border);border-radius:10px;overflow:hidden;\n  background:var(--library-border)\n}\n.saker-method-flowline li{\n  min-width:0;padding:12px 14px;background:var(--library-background)\n}\n.saker-method-flowline span{display:block;color:var(--library-accent);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:var(--saker-text-xs);font-weight:600;line-height:1.5}\n.saker-method-flowline strong{display:block;margin-top:3px;font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-method-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-method-facts>div{\n  min-width:0;padding:14px 16px;border:1px solid var(--library-border);border-radius:9px;\n  background:color-mix(in srgb,var(--library-background) 97%,CanvasText 3%)\n}\n.saker-method-facts span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-method-facts strong{display:block;margin-top:4px;font-size:var(--saker-text-md);line-height:1.5;font-weight:560;overflow-wrap:anywhere}\n.saker-method-coverage{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-method-coverage>span{margin-right:4px;color:var(--library-muted);font-size:var(--saker-text-sm)}\n.saker-method-coverage b{\n  padding:3px 8px;border:1px solid color-mix(in srgb,var(--library-accent) 24%,var(--library-border));\n  border-radius:999px;background:color-mix(in srgb,var(--library-accent) 5%,var(--library-background));\n  color:var(--library-ink);font-size:var(--saker-text-xs);font-weight:600;line-height:1.5;\n}\n.saker-method-runtime,.saker-module-highlight{\n  min-width:0;padding:18px;border:1px solid var(--library-border);border-radius:12px;background:var(--library-background)\n}\n.saker-method-sectionhead,.saker-module-reader-head{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap\n}\n.saker-method-sectionhead>div{flex:1 1 360px;min-width:0}\n.saker-method-sectionhead>.saker-settings-sub{flex:1 1 320px;margin:0;max-width:62ch}\n.saker-method-runtime-steps{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0 0;\n  padding:0;list-style:none\n}\n.saker-method-runtime-steps li{\n  display:grid;grid-template-columns:28px minmax(0,1fr);gap:9px;min-width:0;\n  padding:12px;border:1px solid var(--library-border);border-radius:9px\n}\n.saker-method-runtime-steps li>span{\n  display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:7px;\n  background:var(--library-accent-soft);color:var(--library-accent);\n  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:var(--saker-text-xs);font-weight:700;line-height:1.5;\n}\n.saker-method-runtime-steps strong{display:block;font-size:var(--saker-text-md)}\n.saker-method-runtime-steps p{margin:3px 0 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-runtime-note{\n  display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:12px;padding:10px 12px;\n  border-left:3px solid var(--library-accent);border-radius:0 7px 7px 0;\n  background:color-mix(in srgb,var(--library-accent) 5%,var(--library-background))\n}\n.saker-method-runtime-note strong{font-size:var(--saker-text-sm)}\n.saker-method-runtime-note p{margin:0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-personal{padding-top:4px;border-top:1px solid var(--library-border)}\n.saker-method-personal summary{cursor:pointer;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-method-personal-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:8px;margin-top:10px}\n.saker-method-personal-list button{\n  display:grid;gap:4px;min-width:0;padding:11px 12px;border:1px solid var(--library-border);\n  border-radius:8px;background:var(--library-background);color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-method-personal-list button:hover{background:var(--library-hover)}\n.saker-method-personal-list button span{color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-workflow-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}\n.saker-workflow-card{\n  --flow-accent:var(--library-accent);\n  display:flex;flex-direction:column;min-width:0;padding:16px;border:1px solid var(--library-border);\n  border-top:3px solid var(--flow-accent);border-radius:10px;background:var(--library-background)\n}\n.saker-workflow-head{display:flex;align-items:center;justify-content:space-between;gap:8px}\n.saker-workflow-head span{color:var(--flow-accent);font-size:var(--saker-text-xs);font-weight:700;letter-spacing:.05em}\n.saker-workflow-head b{\n  padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--flow-accent) 9%,var(--library-background));\n  color:var(--flow-accent);font-size:var(--saker-text-xs);font-weight:700\n}\n.saker-workflow-card h4{margin:7px 0 0;font-size:var(--saker-text-lg);line-height:1.5}\n.saker-workflow-card>p{margin:5px 0 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n.saker-workflow-stages{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0 0;padding:0;list-style:none}\n.saker-workflow-stages li{\n  padding:3px 7px;border:1px solid var(--library-border);border-radius:5px;\n  color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;\n}\n.saker-workflow-card dl{display:grid;gap:7px;margin:12px 0 0}\n.saker-workflow-card dl>div{display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px}\n.saker-workflow-card dt{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-workflow-card dd{margin:0;font-size:var(--saker-text-xs);line-height:1.5;overflow-wrap:anywhere}\n.saker-workflow-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto;padding-top:14px}\n.saker-workflow-actions>span{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-search input{\n  width:100%;min-height:38px;padding:6px 11px;border:1px solid var(--library-border);\n  border-radius:8px;background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-module-cats{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-cats button{\n  display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:4px 9px;\n  border:1px solid var(--library-border);border-radius:7px;background:var(--library-background);\n  color:var(--library-muted);font:inherit;font-size:var(--saker-text-sm);cursor:pointer;white-space:nowrap\n}\n.saker-module-cats button.active{color:var(--library-accent);border-color:color-mix(in srgb,var(--library-accent) 40%,var(--library-border));background:var(--library-accent-soft)}\n.saker-module-cats button span{font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-module-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}\n.saker-module-pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}\n.saker-module-pager>span{color:var(--library-muted);font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-module-card{\n  display:flex;flex-direction:column;align-items:stretch;min-width:0;min-height:132px;padding:13px;\n  border:1px solid var(--library-border);border-radius:9px;background:var(--library-background);\n  color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-module-card:hover,.saker-module-card:focus-visible{border-color:color-mix(in srgb,var(--library-accent) 45%,var(--library-border))}\n.saker-module-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}\n.saker-module-card-top>b{color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-card-top>span,.saker-module-reader-badges>span{\n  padding:2px 7px;border-radius:999px;font-size:var(--saker-text-xs);font-weight:650;line-height:1.5;\n}\n.saker-module-card-top>.ok,.saker-module-reader-badges>.ok,.saker-module-capabilities>.ok{color:var(--saker-ok,#18794e);background:color-mix(in srgb,var(--saker-ok,#18794e) 9%,var(--library-background))}\n.saker-module-card-top>.warn,.saker-module-reader-badges>.warn,.saker-module-capabilities>.warn{color:var(--saker-warn,#a16207);background:color-mix(in srgb,var(--saker-warn,#a16207) 10%,var(--library-background))}\n.saker-module-card-top>.bad,.saker-module-reader-badges>.bad,.saker-module-capabilities>.bad{color:var(--saker-danger,#c62828);background:color-mix(in srgb,var(--saker-danger,#c62828) 8%,var(--library-background))}\n.saker-module-card>strong{margin-top:8px;font-size:var(--saker-text-base);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-card-question{display:block;margin-top:5px;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-card>small{margin-top:auto;padding-top:10px;color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-reader-head h3{font-size:calc(var(--dsh-content-font-size,14px) * 1.4)}\n.saker-module-reader-head p{max-width:74ch;margin:6px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5}\n.saker-module-reader-head>div:first-child{flex:1 1 500px;min-width:0}\n.saker-module-reader-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-reader-badges>.maturity{color:var(--library-muted);background:color-mix(in srgb,var(--library-background) 94%,CanvasText 6%)}\n.saker-module-reader-body{display:flex;flex-direction:column;gap:14px;min-width:0}\n.saker-module-summary-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-summary-grid>div{padding:12px 13px;border:1px solid var(--library-border);border-radius:9px;min-width:0}\n.saker-module-summary-grid span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-summary-grid strong{display:block;margin-top:4px;font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-highlight{border-left:3px solid var(--saker-warn,#a16207)}\n.saker-module-highlight ul{margin:8px 0 0;padding-left:16px;columns:2;column-gap:24px}\n.saker-module-highlight li{break-inside:avoid;margin:3px 0;font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-reader-body h4{margin:0 0 8px;font-size:var(--saker-text-md)}\n.saker-module-matrix{display:grid;gap:8px}\n.saker-module-matrix>div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:5px 10px;padding:11px 12px;border:1px solid var(--library-border);border-radius:8px}\n.saker-module-matrix b{grid-row:1/4;color:var(--library-accent);font-size:var(--saker-text-xs);font-weight:700}\n.saker-module-matrix strong{font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-matrix p,.saker-module-matrix small{margin:0;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-module-matrix small{color:var(--saker-warn,#a16207)}\n.saker-module-capabilities{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-capabilities>span{padding:3px 8px;border-radius:6px;font-size:var(--saker-text-xs);font-weight:600}\n.saker-module-sources{display:grid;gap:5px;margin:0;padding-left:16px}\n.saker-module-sources li{min-width:0;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-sources a{color:var(--library-accent);text-underline-offset:2px}\n.saker-module-reader-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}\n.saker-module-reader-topbar>.saker-settings-sub{margin:0}\n.saker-module-hero{\n  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:20px;align-items:start;\n  padding:20px;border:1px solid var(--library-border);border-radius:14px;\n  background:linear-gradient(135deg,color-mix(in srgb,var(--library-accent) 7%,var(--library-background)),var(--library-background) 52%)\n}\n.saker-module-hero-copy{min-width:0}\n.saker-module-hero h3{\n  margin:5px 0 0;color:var(--library-ink);font-size:calc(var(--dsh-content-font-size,14px) * 1.45);\n  line-height:1.5;letter-spacing:-.018em;overflow-wrap:anywhere\n}\n.saker-module-hero-copy>p{\n  max-width:76ch;margin:7px 0 0;color:var(--library-muted);font-size:var(--saker-text-md);line-height:1.5;\n}\n.saker-module-hero-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}\n.saker-module-hero-meta>span{\n  padding:3px 8px;border:1px solid var(--library-border);border-radius:999px;\n  color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5;\n}\n.saker-module-hero-side{display:grid;gap:12px;justify-items:end;min-width:150px}\n.saker-module-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-facts>div{\n  min-width:0;padding:14px 16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background)\n}\n.saker-module-facts span{display:block;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-facts strong{display:block;margin-top:4px;font-size:var(--saker-text-md);line-height:1.5;font-weight:560;overflow-wrap:anywhere}\n.saker-module-section-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:stretch}\n.saker-module-panel{\n  min-width:0;padding:16px;border:1px solid var(--library-border);border-radius:12px;\n  background:var(--library-background)\n}\n.saker-module-panel h4{margin:0 0 10px;color:var(--library-ink);font-size:var(--saker-text-md);line-height:1.5}\n.saker-module-panel-warn{\n  border-left:3px solid color-mix(in srgb,var(--saker-warn,#a16207) 62%,var(--library-border));\n  background:color-mix(in srgb,var(--saker-warn,#a16207) 3%,var(--library-background))\n}\n.saker-module-prose{margin:0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5;overflow-wrap:anywhere}\n.saker-module-inputlist,.saker-module-checklist{display:grid;gap:8px;margin:0;padding:0;list-style:none}\n.saker-module-inputlist li{\n  display:flex;align-items:baseline;justify-content:space-between;gap:10px;\n  padding:8px 10px;border:1px solid var(--library-border);border-radius:8px\n}\n.saker-module-inputlist strong{min-width:0;font-size:var(--saker-text-sm);font-weight:600;overflow-wrap:anywhere}\n.saker-module-inputlist small{flex:none;color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-checklist li{\n  position:relative;padding-left:16px;color:var(--library-muted);font-size:var(--saker-text-sm);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-module-checklist li::before{\n  content:\"\";position:absolute;left:0;top:.62em;width:6px;height:6px;border-radius:50%;\n  background:var(--library-accent)\n}\n.saker-module-reqgroups{display:grid;gap:6px;margin:0 0 10px}\n.saker-module-reqgroups>div{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.saker-module-reqgroups span{color:var(--library-muted);font-size:var(--saker-text-xs)}\n.saker-module-reqgroups b{\n  padding:2px 7px;border:1px solid var(--library-border);border-radius:999px;\n  font-size:var(--saker-text-xs);font-weight:600\n}\n.saker-module-knowledge{display:grid;gap:10px}\n.saker-module-knowledge>div{padding:9px 10px;border:1px solid var(--library-border);border-radius:8px}\n.saker-module-knowledge strong{display:block;font-size:var(--saker-text-sm);line-height:1.5}\n.saker-module-knowledge code{\n  display:block;margin-top:4px;padding:5px 7px;border-radius:5px;background:var(--saker-surface-muted);\n  color:var(--library-ink);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;\n  font-size:var(--saker-text-xs);overflow-wrap:anywhere\n}\n.saker-module-knowledge small{display:block;margin-top:4px;color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-module-matrix-label{display:block;margin-bottom:2px;color:var(--library-muted);font-size:var(--saker-text-xs);font-weight:650}\n.saker-module-matrix>div{grid-template-columns:42px repeat(3,minmax(0,1fr));gap:10px}\n.saker-module-matrix b{grid-row:auto}\n.saker-module-matrix p,.saker-module-matrix small{margin:0}\n@container (max-width:760px){\n  .saker-module-hero{grid-template-columns:minmax(0,1fr);gap:14px}\n  .saker-module-hero-side{justify-items:start}\n  .saker-module-facts,.saker-module-section-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix>div{grid-template-columns:32px minmax(0,1fr)}\n  .saker-module-matrix>div>div{grid-column:2}\n}\n.saker-work-mode-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}\n.saker-work-mode{\n  display:grid;grid-template-columns:30px minmax(0,1fr);gap:9px;min-width:0;padding:12px;\n  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));border-radius:9px;\n  background:var(--dsw-alias-bg-base,transparent);color:var(--dsw-alias-label-primary,inherit);\n  font:inherit;text-align:left;cursor:pointer\n}\n.saker-work-mode:hover{background:var(--dsw-alias-bg-hover,rgba(128,128,128,.08))}\n.saker-work-mode.active{border-color:var(--dsw-alias-state-business-primary,#4b74d9);background:var(--dsw-alias-state-business-primary-alpha,rgba(75,116,217,.08))}\n.saker-work-mode-icon{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:7px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.08));font-size:var(--saker-text-lg)}\n.saker-work-mode strong{display:block;font-size:var(--saker-text-md);line-height:1.5}\n.saker-work-mode small{display:block;margin-top:3px;color:var(--dsw-alias-label-secondary,inherit);font-size:var(--saker-text-xs);line-height:1.5;white-space:normal}\n@container (max-width:760px){\n  .saker-method-flowline{grid-template-columns:repeat(3,minmax(0,1fr))}\n  .saker-method-facts,.saker-module-summary-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-method-runtime-steps{grid-template-columns:repeat(2,minmax(0,1fr))}\n  .saker-workflow-grid,.saker-module-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-highlight ul{columns:1}\n}\n@container (max-width:480px){\n  .saker-method-flowline,.saker-method-runtime-steps{grid-template-columns:minmax(0,1fr)}\n  .saker-method-hero,.saker-method-runtime{padding:14px}\n  .saker-work-mode-grid{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix>div{grid-template-columns:minmax(0,1fr)}\n  .saker-module-matrix b{grid-row:auto}\n}\n\n.saker-settings-knowledge{max-width:1180px}\n.saker-kb-browsebar{\n  display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;min-width:0;\n  padding-bottom:2px;border-bottom:1px solid var(--library-border)\n}\n.saker-kb-browsebar>.saker-settings-tabs{flex:1 1 360px;margin:0}\n.saker-kb-search{flex:1 1 260px;min-width:0;max-width:430px}\n.saker-kb-search input{\n  width:100%;min-height:34px;padding:5px 9px;border:1px solid var(--library-border);border-radius:7px;\n  background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-kb-loaded{flex:none;padding-bottom:7px;color:var(--library-muted);font-size:var(--saker-text-xs);font-variant-numeric:tabular-nums}\n.saker-kb-scopeline{\n  display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;padding:9px 11px;\n  border:1px solid var(--library-border);border-radius:8px;\n  background:color-mix(in srgb,var(--library-background) 96%,CanvasText 4%)\n}\n.saker-kb-scopeline strong{font-size:var(--saker-text-sm)}\n.saker-kb-scopeline span{color:var(--library-muted);font-size:var(--saker-text-xs);line-height:1.5}\n.saker-kb-scopeline span+span::before{content:\"·\";margin-right:8px;color:var(--library-border)}\n.saker-settings-knowledge .saker-settings-list{border-radius:10px;overflow:hidden}\n.saker-settings-knowledge .saker-settings-row{min-height:56px}\n.saker-kb-emptyactions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}\n.saker-settings-knowledge .saker-kb-detailbody{\n  min-width:0;max-width:100%;padding:16px;border:1px solid var(--library-border);border-radius:10px;\n  background:var(--library-background)\n}\n.saker-settings-knowledge .saker-wb-original{\n  max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;user-select:text;\n  -webkit-user-select:text;padding:12px;border:1px solid var(--library-border);border-radius:8px;\n  background:color-mix(in srgb,var(--library-background) 97%,CanvasText 3%)\n}\n.saker-kb-remove{\n  padding:12px 14px;border:1px solid color-mix(in srgb,var(--saker-danger,#c62828) 30%,var(--library-border));\n  border-radius:9px;background:color-mix(in srgb,var(--saker-danger,#c62828) 4%,var(--library-background))\n}\n.saker-kb-remove p{margin:5px 0;color:var(--library-muted);font-size:var(--saker-text-sm);line-height:1.5}\n@container (max-width:700px){\n  .saker-kb-browsebar{align-items:stretch}\n  .saker-kb-search{max-width:none;flex-basis:100%}\n  .saker-kb-loaded{padding-bottom:4px}\n}\n\n/* Responsive tabular views. The narrow layout keeps all operational facts,\n   but moves context below the primary record instead of shrinking cells until\n   status chips and actions touch or cross their borders. */\n.saker-wb-v2 .saker-wb-table .saker-wb-mobile-context,\n.saker-wb-v2 .saker-wb-table .saker-wb-mobile-result,\n.saker-wb-v2 .saker-wb-table .saker-findings-mobile-scope,\n.saker-wb-v2 .saker-ov-table .saker-ov-mobile-scope{display:none}\n.saker-wb-v2 .saker-wb-table .saker-wb-linkbtn,\n.saker-wb-v2 .saker-ov-table .saker-ov-textbtn{\n  white-space:normal;overflow-wrap:anywhere;line-height:1.5;\n}\n.saker-wb-v2 .saker-wb-task-table .saker-wb-chip{\n  max-width:100%;white-space:normal;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-record{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;\n  white-space:normal;overflow:hidden;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-mobile-scope{\n  margin-top:3px;min-width:0;color:var(--sk-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-wb-v2 .saker-ov-mobile-scope small{\n  display:block;color:var(--sk-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .92)\n}\n@container (max-width:900px){\n  .saker-wb-v2 .saker-wb-nav{height:60px;flex-basis:60px;padding:0 16px}\n  .saker-wb-v2 .saker-wb-context.is-top-level{height:48px;min-height:48px;padding:4px 12px}\n  .saker-wb-v2 .saker-wb-context.is-top-level>.saker-wb-btn.subtle{display:none}\n  .saker-wb-v2 .saker-wb-task-table .saker-col-project,\n  .saker-wb-v2 .saker-wb-task-table .saker-col-updated,\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) .saker-col-target,\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-scope{display:none}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-task{width:43%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-state{width:18%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-result{width:27%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-view{width:12%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-finding{width:32%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-severity{width:11%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-original{width:14%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-evidence{width:15%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-review{width:13%!important}\n  .saker-wb-v2 .saker-findings-table:not(.is-compact) col.saker-col-delivery{width:15%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-record{width:52%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-severity{width:12%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-check{width:18%!important}\n  .saker-wb-v2 .saker-ov-table .saker-ov-col-action{width:18%!important}\n  .saker-wb-v2 .saker-wb-table .saker-wb-mobile-context,\n  .saker-wb-v2 .saker-wb-table .saker-findings-mobile-scope,\n  .saker-wb-v2 .saker-ov-mobile-scope{display:block}\n  .saker-wb-v2 .saker-wb-task-table td.saker-col-state,\n  .saker-wb-v2 .saker-wb-task-table td.saker-col-view,\n  .saker-wb-v2 .saker-findings-table td.saker-col-action,\n  .saker-wb-v2 .saker-ov-table td.saker-ov-col-action{\n    padding-inline:12px\n  }\n}\n@container (max-width:620px){\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro{display:block;text-align:left}\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro>div:first-child{text-align:left}\n  .saker-wb-v2 .saker-wb-page .saker-wb-intro-actions{margin-top:10px}\n  .saker-wb-v2 .saker-wb-task-table .saker-col-result{display:none}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-task{width:52%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-state{width:24%!important}\n  .saker-wb-v2 .saker-wb-task-table col.saker-col-view{width:24%!important}\n  .saker-wb-v2 .saker-wb-task-table .saker-wb-mobile-result{margin-top:2px}\n}\n@media (max-height:700px){\n  .saker-native-settings{padding-block:10px 6px}\n  .saker-settings-library,\n  .saker-settings-methods{gap:10px}\n  .saker-settings-methods>.saker-settings-header .saker-settings-heading p,\n  .saker-settings-knowledge>.saker-settings-header .saker-settings-heading p,\n  .saker-method-sectionhead .saker-method-kicker{display:none}\n  .saker-method-v2-tabs{width:100%}\n  .saker-method-v2-tabs button{flex:1 1 0;min-width:0}\n  .saker-method-sectionhead{gap:6px}\n  .saker-method-sectionhead h3{font-size:calc(var(--dsh-content-font-size,14px) * 1.25)}\n  .saker-module-search{margin-top:0}\n  .saker-module-cats{\n    flex-wrap:wrap;overflow:visible;padding-bottom:0\n  }\n  .saker-module-cats button{flex:0 0 auto}\n  .saker-module-grid{gap:8px}\n  .saker-kb-browsebar{gap:8px}\n  .saker-knowledge-editor{gap:8px}\n  .saker-knowledge-editor textarea{height:120px;min-height:120px;max-height:120px}\n}\n\n.dsh-chat-method-select{\n  display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 9px;\n  border:1px solid var(--dsw-alias-border-l2);border-radius:7px;\n  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit\n}\n.dsh-chat-method-select>span{\n  color:var(--dsw-alias-label-secondary);font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap\n}\n.dsh-chat-method-select select{\n  max-width:138px;border:0;outline:0;background:transparent;color:inherit;font:inherit;cursor:pointer\n}\n.dsh-chat-method-select select:disabled{cursor:wait;opacity:.55}\n\n.saker-method-compact{display:flex;flex-direction:column;gap:12px}\n.saker-method-compact-head{\n  display:flex;align-items:flex-start;justify-content:space-between;gap:16px;\n  padding:12px 14px;border:1px solid var(--library-border);border-radius:9px;background:var(--library-background)\n}\n.saker-method-compact-head>.saker-settings-button{flex:0 0 auto;white-space:nowrap}\n.saker-method-compact-head h3{margin:0 0 3px;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-method-compact-head p{margin:0;max-width:68ch;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5}\n.saker-method-compact-facts{\n  display:grid;grid-template-columns:minmax(0,1fr);margin:0;border:1px solid var(--library-border);\n  border-radius:7px;overflow:hidden;background:var(--library-background)\n}\n.saker-method-compact-facts>div{\n  display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px;min-width:0;padding:7px 10px;\n  border-top:1px solid var(--library-border)\n}\n.saker-method-compact-facts>div:first-child{border-top:0}\n.saker-method-compact-facts dt{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n.saker-method-compact-facts dd{margin:0;line-height:1.5;overflow-wrap:anywhere}\n.saker-method-compact-more{\n  border:1px solid var(--library-border);border-radius:8px;background:var(--library-background)\n}\n.saker-method-compact-more>summary{\n  padding:10px 12px;color:var(--library-muted);font-weight:600;cursor:pointer\n}\n.saker-method-compact-steps{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0;padding:0 12px 8px;list-style:none\n}\n.saker-method-compact-steps li{display:flex;align-items:center;gap:7px;min-width:0;padding:7px 9px;border-radius:6px;background:color-mix(in srgb,var(--library-background) 92%,var(--library-border))}\n.saker-method-compact-steps span{color:var(--library-accent);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700}\n.saker-method-compact-steps strong{font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere}\n.saker-method-compact-more>.saker-settings-sub{margin:4px 12px}\n\n.saker-settings-methods{gap:12px}\n.saker-settings-methods>.saker-settings-header{padding-bottom:2px}\n.saker-flow-list{\n  display:flex;flex-direction:column;border:1px solid var(--library-border);border-radius:9px;overflow:hidden\n}\n.saker-flow-row{border-top:1px solid var(--library-border);background:var(--library-background)}\n.saker-flow-row:first-child{border-top:0}\n.saker-flow-row>summary{\n  display:grid;grid-template-columns:minmax(0,1fr) auto 14px;gap:12px;align-items:center;\n  padding:11px 12px;cursor:pointer;list-style:none\n}\n.saker-flow-row>summary::-webkit-details-marker{display:none}\n.saker-flow-row>summary::after{\n  content:\"\";width:7px;height:7px;border:solid var(--library-muted);border-width:0 1.5px 1.5px 0;\n  transform:rotate(45deg);transition:transform .15s ease;margin-left:2px\n}\n.saker-flow-row[open]>summary::after{transform:rotate(225deg)}\n.saker-flow-row>summary:hover{background:color-mix(in srgb,var(--library-background) 94%,var(--library-border))}\n.saker-flow-row-main{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 9px;min-width:0}\n.saker-flow-row-kicker{\n  color:var(--flow-accent,var(--library-accent));font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;letter-spacing:.05em;white-space:nowrap\n}\n.saker-flow-row-main strong{min-width:0;font-size:var(--dsh-content-font-size,14px);line-height:1.5}\n.saker-flow-row-main small{\n  grid-column:1/-1;min-width:0;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);\n  line-height:1.5;overflow-wrap:anywhere\n}\n.saker-flow-row-meta{display:flex;align-items:center;gap:7px;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);white-space:nowrap}\n.saker-flow-row-meta b{\n  padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--flow-accent,var(--library-accent)) 9%,var(--library-background));\n  color:var(--flow-accent,var(--library-accent));font-weight:650\n}\n.saker-flow-row-meta em{font-style:normal}\n.saker-flow-row-body{display:grid;gap:10px;padding:0 12px 12px 12px}\n.saker-flow-row-stages{display:flex;flex-wrap:wrap;gap:5px;margin:0;padding:0;list-style:none}\n.saker-flow-row-stages li{\n  padding:3px 7px;border:1px solid var(--library-border);border-radius:5px;\n  color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere\n}\n.saker-flow-row-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}\n.saker-flow-row-facts>div{\n  min-width:0;padding:7px 9px;border-radius:6px;\n  background:color-mix(in srgb,var(--library-background) 94%,var(--library-border))\n}\n.saker-flow-row-facts dt{color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:650}\n.saker-flow-row-facts dd{margin:3px 0 0;font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere}\n.saker-flow-row-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.saker-flow-row-actions>span{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)}\n\n.saker-knowledge-page,.saker-knowledge-detail-page,.saker-knowledge-editor-page{min-width:0}\n.saker-knowledge-searchrow{\n  display:flex;align-items:center;gap:10px\n}\n.saker-knowledge-searchrow input{\n  flex:1;min-width:0;height:36px;padding:6px 11px;border:1px solid var(--library-border);border-radius:8px;\n  background:var(--library-background);color:var(--library-ink);font:inherit\n}\n.saker-knowledge-searchrow>span{\n  flex:none;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);font-variant-numeric:tabular-nums\n}\n.saker-knowledge-list{\n  display:flex;flex-direction:column;max-height:min(42vh,360px);overflow:auto;overscroll-behavior:contain;\n  border:1px solid var(--library-border);border-radius:9px\n}\n.saker-knowledge-listhead,.saker-knowledge-row{\n  display:grid;grid-template-columns:minmax(0,1fr) 64px 130px 92px;gap:10px;align-items:center\n}\n.saker-knowledge-listhead{\n  position:sticky;top:0;z-index:1;\n  padding:8px 12px;background:color-mix(in srgb,var(--library-background) 92%,var(--library-border));color:var(--library-muted);\n  font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);font-weight:700;letter-spacing:.04em\n}\n.saker-knowledge-row{\n  width:100%;min-width:0;padding:10px 12px;border:0;border-top:1px solid var(--library-border);\n  background:var(--library-background);color:var(--library-ink);font:inherit;text-align:left;cursor:pointer\n}\n.saker-knowledge-row:hover,.saker-knowledge-row:focus-visible{background:color-mix(in srgb,var(--library-background) 92%,var(--library-border))}\n.saker-knowledge-title{display:flex;min-width:0;flex-direction:column;gap:2px}\n.saker-knowledge-title strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-knowledge-title small{\n  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;\n  color:var(--library-muted);font-size:calc(var(--dsh-content-font-size-secondary,13px) * .85);line-height:1.5;overflow-wrap:anywhere\n}\n.saker-knowledge-type,.saker-knowledge-source{\n  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px)\n}\n.saker-knowledge-row time{color:var(--library-muted);font-size:var(--dsh-content-font-size-secondary,13px);text-align:right;white-space:nowrap}\n.saker-knowledge-editor{display:flex;flex-direction:column;gap:12px}\n.saker-knowledge-editor textarea{\n  height:clamp(180px,30vh,260px);min-height:180px;max-height:260px;resize:vertical\n}\n.saker-knowledge-empty{padding-block:24px}\n@container (max-width:640px){\n  .saker-method-compact-steps{grid-template-columns:1fr 1fr}\n  .saker-flow-row>summary{grid-template-columns:minmax(0,1fr) 14px}\n  .saker-flow-row-meta{justify-content:flex-start}\n  .saker-flow-row-meta{grid-column:1}\n  .saker-flow-row>summary::after{grid-column:2;grid-row:1}\n  .saker-flow-row-facts{grid-template-columns:minmax(0,1fr)}\n  .saker-knowledge-listhead,.saker-knowledge-row{grid-template-columns:minmax(0,1fr) 58px 74px}\n  .saker-knowledge-source,.saker-knowledge-head-source{display:none}\n}\n@container (max-width:420px){\n  .saker-method-compact-head{flex-direction:column}\n  .saker-method-compact-facts>div{grid-template-columns:1fr;gap:2px}\n}\n@media (max-height:700px){\n  .saker-knowledge-editor textarea{height:120px;min-height:120px;max-height:120px}\n}\n\n/* Source IDs, request paths, and receipt IDs in row lists must wrap instead of\n   inheriting the compact single-line cell rule from large tables. */\n.saker-wb-v2 .saker-wb-linkrow .saker-wb-cell-main,\n.saker-wb-v2 .saker-wb-linkrow .saker-wb-cell-sub{\n  min-width:0;max-width:100%;white-space:normal;overflow:visible;text-overflow:clip;\n  overflow-wrap:anywhere;word-break:break-word;user-select:text;-webkit-user-select:text\n}\n.saker-wb-v2 .saker-wb-inspector-head h2:focus{outline:none}\n\n/* 离线与运行能力分区：每格只陈述可观察状态，不把未验证服务写成可用。 */\n.saker-ov-runtime{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;min-width:0}\n.saker-ov-runtime-item{display:grid;gap:2px;min-width:0;padding:10px 12px;border:1px solid var(--sk-line,var(--dsh-border,rgba(127,127,127,.24)));border-radius:10px;background:var(--sk-surface,Canvas)}\n.saker-ov-runtime-item strong{min-width:0;font-size:var(--dsh-content-font-size,14px);line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.saker-ov-runtime-item small{min-width:0;color:var(--sk-muted,var(--saker-muted));font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n@container (max-width:860px){.saker-ov-runtime{grid-template-columns:repeat(2,minmax(0,1fr))}}\n@container (max-width:520px){.saker-ov-runtime{grid-template-columns:minmax(0,1fr)}}\n\n/* 任务概览只回答三件事：发现了什么、依据是什么、如何利用。 */\n.saker-wb-v2 .saker-task-keyfindings-body{padding:14px}\n.saker-task-finding-list{display:grid;gap:10px;min-width:0}\n.saker-task-finding-card{display:grid;gap:8px;min-width:0;padding:14px;border:1px solid var(--sk-line,var(--dsh-border,rgba(127,127,127,.24)));border-radius:12px;background:color-mix(in srgb,var(--sk-subtle,transparent) 34%,var(--sk-surface,Canvas))}\n.saker-task-finding-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-width:0}\n.saker-task-finding-titlewrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}\n.saker-task-finding-title{min-width:0;max-width:100%;padding:0;border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;font-weight:680;line-height:1.5;text-align:left;overflow-wrap:anywhere}\n.saker-task-finding-title:hover{color:var(--sk-accent,var(--saker-accent))}\n.saker-task-finding-target{min-width:0;color:var(--sk-muted,var(--saker-muted));font-size:var(--dsh-content-font-size-secondary,13px);overflow-wrap:anywhere;line-height:1.5}\n.saker-task-finding-answers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;margin:0;min-width:0}\n.saker-task-finding-answers>div{min-width:0;padding:9px 10px;border-radius:8px;background:color-mix(in srgb,var(--sk-surface,Canvas) 90%,var(--sk-line,var(--dsh-border)))}\n.saker-task-finding-answers dt{margin:0 0 3px;color:var(--sk-muted,var(--saker-muted));font-size:calc(var(--dsh-content-font-size-secondary,13px) * .88);font-weight:650;line-height:1.5}\n.saker-task-finding-answers dd{margin:0;color:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;overflow-wrap:anywhere}\n@media (max-width:760px){\n  .saker-task-finding-top{flex-direction:column;align-items:stretch}\n  .saker-task-finding-top>.saker-wb-btn{width:max-content;max-width:100%}\n  .saker-task-finding-answers{grid-template-columns:minmax(0,1fr)}\n}\n";
 var SAKER_DESIGN_CSS = "/* Saker design system 1.0\n   One type scale, one spacing scale, one control rhythm. Host typography and\n   color variables stay the source of truth; this layer only replaces Saker's\n   own cards, controls and panels. */\n.saker-wb,\n.dsh-chat-setup,\n.dsh-task-workspace {\n  --saker-accent: var(--dsw-alias-state-business-primary, #4b74d9);\n  --saker-accent-soft: color-mix(in srgb, var(--saker-accent) 12%, transparent);\n  --saker-accent-faint: color-mix(in srgb, var(--saker-accent) 6%, transparent);\n  --saker-ok: color-mix(in srgb, #2f8a58 66%, CanvasText 34%);\n  --saker-ok-bg: color-mix(in srgb, #2f8a58 12%, Canvas);\n  --saker-warn: color-mix(in srgb, #b45309 62%, CanvasText 38%);\n  --saker-warn-bg: color-mix(in srgb, #b45309 12%, Canvas);\n  --saker-bad: color-mix(in srgb, #c62828 66%, CanvasText 34%);\n  --saker-bad-bg: color-mix(in srgb, #c62828 12%, Canvas);\n  --saker-danger: var(--dsh-danger, #c62828);\n  --saker-line: color-mix(in srgb, CanvasText 10%, transparent);\n  --saker-line-strong: color-mix(in srgb, CanvasText 16%, transparent);\n  --saker-surface: color-mix(in srgb, Canvas 98%, CanvasText 2%);\n  --saker-surface-strong: color-mix(in srgb, Canvas 95%, CanvasText 5%);\n  --saker-text-2: var(--dsh-text-secondary, color-mix(in srgb, CanvasText 68%, Canvas 32%));\n  --saker-text-3: var(--dsh-text-tertiary, color-mix(in srgb, CanvasText 52%, Canvas 48%));\n  --saker-shadow: 0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.05);\n  --saker-shadow-pop: 0 12px 40px rgba(0,0,0,.16);\n  --saker-radius-card: 12px;\n  --saker-radius-control: 6px;\n}\n\n/* ---------------------------------------------------------------- chat */\n.dsh-chat-setup .dsh-chat-compact-bar {\n  min-height: 36px;\n  height: auto;\n  max-height: none;\n  padding: 4px 0;\n  gap: 4px;\n  border: 0;\n  background: transparent;\n}\n.dsh-chat-setup .dsh-chat-method-chip,\n.dsh-chat-setup .dsh-chat-toolbar-button,\n.dsh-chat-setup .dsh-chat-status-chip {\n  height: 32px;\n  padding: 0 8px;\n  border: 1px solid transparent;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 500;\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n}\n.dsh-chat-setup .dsh-chat-method-chip:hover,\n.dsh-chat-setup .dsh-chat-toolbar-button:hover {\n  border-color: var(--saker-line);\n  background: var(--saker-surface-strong);\n  color: var(--saker-text-2);\n}\n.dsh-chat-setup .dsh-chat-method-chip { color: inherit; font-weight: 600; max-width: 360px; }\n.dsh-chat-setup .dsh-chat-method-chip > span {\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.dsh-chat-setup .dsh-chat-status-chip {\n  cursor: pointer;\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  color: var(--saker-text-3);\n}\n.dsh-chat-setup .dsh-chat-status-chip:hover {\n  border-color: var(--saker-line);\n  background: var(--saker-surface-strong);\n  color: var(--saker-text-2);\n}\n.dsh-chat-setup .dsh-chat-status-dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 999px;\n  background: var(--saker-ok);\n  box-shadow: 0 0 0 2px var(--saker-ok-bg);\n}\n.dsh-chat-setup .dsh-chat-more-button { margin-left: auto; }\n.dsh-chat-setup .dsh-chat-toolbar-button svg,\n.dsh-chat-setup .dsh-chat-method-chip svg { opacity: .82; }\n\n.dsh-chat-setup .dsh-chat-more,\n.dsh-chat-setup .dsh-chat-prompt {\n  max-height: min(64vh, 560px);\n  padding: 16px;\n  margin: 0;\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--dsh-bg-primary, Canvas);\n  box-shadow: var(--saker-shadow-pop);\n  display: flex;\n  flex-direction: column;\n  overflow: hidden;\n}\n.dsh-chat-setup .dsh-chat-more > .dsh-chat-panel-head,\n.dsh-chat-setup .dsh-chat-prompt > .dsh-chat-panel-head {\n  margin: 0 -16px 12px;\n  padding: 12px 16px;\n  border-bottom: 1px solid var(--saker-line);\n  background: var(--dsh-bg-primary, Canvas);\n}\n.dsh-chat-setup .dsh-chat-panel-head strong { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.dsh-chat-setup .dsh-chat-panel-head button {\n  height: 28px;\n  padding: 0 8px;\n  border: 1px solid transparent;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n}\n.dsh-chat-setup .dsh-chat-panel-head button:hover {\n  border-color: var(--saker-line);\n  background: var(--saker-surface-strong);\n}\n.dsh-chat-setup .dsh-chat-settings-actions {\n  gap: 8px;\n  margin: 12px -16px 0;\n  padding: 12px 16px;\n  border-top: 1px solid var(--saker-line);\n  background: var(--dsh-bg-primary, Canvas);\n}\n.dsh-chat-setup .dsh-chat-settings-body { flex: 1 1 auto; min-height: 0; overflow: auto; }\n.dsh-chat-setup .dsh-chat-compact-menu-body {\n  display: grid;\n  grid-template-columns: 1fr 1fr;\n  gap: 4px;\n}\n.dsh-chat-setup .dsh-chat-compact-menu-body button {\n  height: 36px;\n  padding: 0 12px;\n  border: 1px solid transparent;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n  text-align: left;\n}\n.dsh-chat-setup .dsh-chat-compact-menu-body button:hover {\n  border-color: var(--saker-line);\n  background: var(--saker-surface-strong);\n  color: inherit;\n}\n.dsh-chat-setup .dsh-chat-fields,\n.dsh-chat-setup .dsh-limit-row { gap: 8px; margin: 8px 0; }\n.dsh-chat-setup .dsh-chat-field { gap: 4px; margin: 8px 0; }\n.dsh-chat-setup .dsh-chat-field > span,\n.dsh-chat-setup .dsh-chat-target span,\n.dsh-chat-setup .dsh-chat-exclude span,\n.dsh-chat-setup .dsh-limit-row label {\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  color: var(--saker-text-2);\n}\n.dsh-chat-setup .dsh-chat-field > input,\n.dsh-chat-setup .dsh-chat-field > textarea,\n.dsh-chat-setup .dsh-chat-field > select,\n.dsh-chat-setup .dsh-chat-target input,\n.dsh-chat-setup .dsh-chat-target textarea,\n.dsh-chat-setup .dsh-chat-exclude textarea,\n.dsh-chat-setup .dsh-limit-row input {\n  min-height: 32px;\n  border: 1px solid var(--saker-line-strong);\n  border-radius: 6px;\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  padding: 4px 8px;\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.dsh-chat-setup .dsh-chat-field > textarea,\n.dsh-chat-setup .dsh-chat-target textarea,\n.dsh-chat-setup .dsh-chat-exclude textarea { min-height: 76px; }\n.dsh-chat-setup .dsh-chat-field > input:focus,\n.dsh-chat-setup .dsh-chat-field > textarea:focus,\n.dsh-chat-setup .dsh-chat-field > select:focus,\n.dsh-chat-setup .dsh-chat-target input:focus,\n.dsh-chat-setup .dsh-chat-target textarea:focus,\n.dsh-chat-setup .dsh-chat-exclude textarea:focus {\n  outline: none;\n  border-color: var(--saker-accent);\n  box-shadow: 0 0 0 3px var(--saker-accent-soft);\n}\n.dsh-chat-setup .dsh-settings-nav {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding: 4px;\n  border: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: var(--saker-surface);\n}\n.dsh-chat-setup .dsh-settings-nav button {\n  min-height: 48px;\n  height: auto;\n  padding: 4px 8px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  line-height: 1.5;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  justify-content: center;\n  gap: 0;\n  text-align: left;\n  width: 100%;\n}\n.dsh-chat-setup .dsh-settings-nav button strong { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.dsh-chat-setup .dsh-settings-nav button small { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.dsh-chat-setup .dsh-settings-nav button[aria-selected=\"true\"],\n.dsh-chat-setup .dsh-settings-nav button.is-active {\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-weight: 600;\n}\n.dsh-chat-setup .saker-panel-headtext strong { font-size: var(--dsh-content-font-size, 1em); }\n.dsh-chat-setup .saker-panel-subtitle,\n.dsh-chat-setup .saker-panel-section-desc { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-2); }\n\n/* ------------------------------------------------------- task / results */\n.dsh-task-workspace {\n  max-width: 1180px;\n  padding: 24px;\n  font-size: var(--dsh-content-font-size, inherit);\n  color: var(--dsh-text-primary, CanvasText);\n}\n.dsh-task-nav {\n  display: inline-flex;\n  gap: 4px;\n  width: auto;\n  padding: 4px;\n  margin-bottom: 16px;\n  border: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: var(--saker-surface);\n}\n.dsh-task-nav button {\n  height: 30px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.dsh-task-nav button[aria-current=\"page\"] {\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-weight: 600;\n}\n.dsh-task-workspace .dsh-task-heading { margin-bottom: 16px; gap: 12px; }\n.dsh-task-workspace .dsh-task-heading h2,\n.dsh-task-workspace .dsh-task-heading h3 {\n  margin: 0;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n  letter-spacing: -.01em;\n}\n.dsh-task-workspace .dsh-task-panel,\n.dsh-task-workspace .dsh-rtr-card,\n.dsh-task-workspace .dsh-rtr-detail,\n.dsh-task-workspace .dsh-rtr-cp-card,\n.dsh-task-workspace .dsh-rtr-dist,\n.dsh-task-workspace .dsh-rtr-notice,\n.dsh-task-workspace .dsh-rtr-preview {\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--saker-surface);\n  box-shadow: none;\n}\n.dsh-task-workspace .dsh-task-panel { padding: 16px; }\n.dsh-task-workspace .dsh-task-panel h3 { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.dsh-task-workspace .dsh-task-panel p { margin: 8px 0; line-height: 1.5; }\n.dsh-task-workspace button {\n  min-height: 32px;\n  border-radius: 6px;\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.dsh-task-workspace select,\n.dsh-task-workspace input:not([type=\"checkbox\"]):not([type=\"radio\"]),\n.dsh-task-workspace textarea {\n  min-height: 32px;\n  border: 1px solid var(--saker-line-strong);\n  border-radius: 6px;\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.dsh-task-workspace :focus-visible,\n.dsh-chat-setup :focus-visible,\n.saker-wb :focus-visible {\n  outline: 2px solid var(--saker-accent);\n  outline-offset: 2px;\n}\n\n/* ------------------------------------------------------------ workbench */\n.saker-wb { font-size: var(--dsh-content-font-size, inherit); }\n.saker-wb-nav {\n  width: 200px;\n  flex: 0 0 200px;\n  padding: 12px 8px;\n  gap: 12px;\n  background: var(--saker-surface);\n  border-right: 1px solid var(--saker-line);\n}\n.saker-wb-brand {\n  height: 36px;\n  padding: 0 8px;\n  gap: 8px;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n}\n.saker-wb-brand svg { width: 20px; height: 20px; }\n.saker-wb-group {\n  padding: 8px 8px 4px;\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  font-weight: 600;\n  letter-spacing: .02em;\n  color: var(--saker-text-3);\n}\n.saker-wb-navbtn {\n  height: 34px;\n  padding: 0 8px;\n  gap: 8px;\n  border-radius: 6px;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n}\n.saker-wb-navbtn:hover { background: var(--saker-surface-strong); }\n.saker-wb-navbtn.active {\n  background: var(--saker-accent-soft);\n  color: var(--saker-accent);\n  font-weight: 600;\n}\n.saker-wb-main { background: var(--dsh-bg-primary, Canvas); }\n.saker-wb-head {\n  min-height: 60px;\n  padding: 16px 24px;\n  gap: 8px;\n  border-bottom: 1px solid var(--saker-line);\n}\n.saker-wb-title {\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n  letter-spacing: -.01em;\n}\n.saker-wb-headtext { min-width: 0; }\n.saker-wb-headtext .saker-wb-sub { margin-top: 4px; }\n.saker-wb-sub { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-wb-content {\n  padding: 24px;\n  max-width: 1320px;\n  width: 100%;\n  margin: 0 auto;\n}\n.saker-wb-card {\n  padding: 16px;\n  margin-bottom: 12px;\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--saker-surface);\n}\n.saker-wb-card h3 { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; margin: 0 0 8px; }\n.saker-wb-kpis { gap: 12px; margin-bottom: 16px; }\n.saker-wb-kpi {\n  padding: 16px;\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--saker-surface);\n}\n.saker-wb-kpi b {\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n  letter-spacing: -.01em;\n  font-variant-numeric: tabular-nums;\n}\n.saker-wb-kpi span { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-dash-grid {\n  display: grid;\n  grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr);\n  gap: 16px;\n  align-items: start;\n}\n.saker-dash-grid .saker-wb-table th:nth-child(n+4),\n.saker-dash-grid .saker-wb-table td:nth-child(n+4) { display: none; }\n.saker-dash-grid .saker-wb-table { table-layout: fixed; }\n.saker-dash-grid .saker-wb-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.saker-dash-grid .saker-wb-table th:nth-child(1) { width: 58%; }\n.saker-dash-grid .saker-wb-table th:nth-child(2) { width: 16%; }\n.saker-dash-grid .saker-wb-table th:nth-child(3) { width: 26%; }\n.saker-dash-grid .saker-wb-table td:nth-child(3) { font-size: var(--dsh-content-font-size-secondary, 0.93em); }\n.saker-dash-side { display: flex; flex-direction: column; gap: 16px; }\n.saker-card-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 8px;\n}\n.saker-card-head h3 { margin: 0; }\n.saker-card-head .saker-wb-btn { height: 28px; padding: 0 8px; font-size: var(--dsh-content-font-size-secondary, 0.93em); }\n.saker-dash-list { display: flex; flex-direction: column; }\n.saker-dash-row {\n  display: grid;\n  grid-template-columns: auto minmax(0, 1fr);\n  align-items: center;\n  gap: 4px 8px;\n  width: 100%;\n  padding: 8px;\n  border: 0;\n  border-top: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: transparent;\n  color: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n.saker-dash-row:hover { background: var(--saker-surface-strong); }\n.saker-dash-kicker { font-size: var(--dsh-content-font-size-secondary, 0.93em); font-weight: 600; color: var(--saker-warn); white-space: nowrap; }\n.saker-dash-row-main {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n}\n.saker-dash-row .saker-wb-sub { grid-column: 2; }\n.saker-dash-all {\n  width: 100%;\n  height: 30px;\n  margin-top: 4px;\n  border: 0;\n  border-top: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: transparent;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  cursor: pointer;\n}\n.saker-dash-all:hover { background: var(--saker-surface-strong); }\n.saker-dash-empty {\n  padding: 16px 8px;\n  color: var(--saker-text-3);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n}\n.saker-dash-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }\n.saker-dash-stats b {\n  display: block;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n}\n.saker-dash-stats span { display: block; margin-top: 4px; font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-wb-btn {\n  height: 32px;\n  padding: 0 12px;\n  gap: 4px;\n  border: 1px solid var(--saker-line-strong);\n  border-radius: 6px;\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-size: var(--dsh-content-font-size, 1em);\n  font-weight: 500;\n  transition: background 120ms ease, border-color 120ms ease;\n}\n.saker-wb-btn:hover {\n  background: var(--saker-surface-strong);\n  border-color: var(--saker-line-strong);\n}\n.saker-wb-btn.primary {\n  border-color: var(--saker-accent);\n  background: var(--saker-accent);\n  color: #fff;\n}\n.saker-wb-btn.primary:hover { background: color-mix(in srgb, var(--saker-accent) 88%, #000); }\n.saker-wb-btn.danger { border-color: color-mix(in srgb, var(--saker-danger) 55%, transparent); color: var(--saker-danger); }\n.saker-wb-btn:disabled { opacity: .45; }\n.saker-wb-table { font-size: var(--dsh-content-font-size, 1em); border-collapse: separate; border-spacing: 0; }\n.saker-wb-table th {\n  padding: 0 12px 8px;\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  font-weight: 600;\n  color: var(--saker-text-3);\n  border-bottom: 1px solid var(--saker-line);\n}\n.saker-wb-table td {\n  height: 40px;\n  padding: 8px 12px;\n  border-top: 1px solid var(--saker-line);\n}\n.saker-wb-table tbody tr:hover { background: var(--saker-surface-strong); }\n.saker-wb-cell-main { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; max-width: 560px; }\n.saker-wb-cell-sub { font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); max-width: 560px; }\n.saker-wb-chip {\n  min-height: 22px;\n  height: 22px;\n  padding: 0 8px;\n  border-radius: 6px;\n  border: 1px solid var(--saker-line);\n  background: var(--saker-surface-strong);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n  font-weight: 500;\n}\n.saker-wb-chip.ok { background: var(--saker-ok-bg); border-color: color-mix(in srgb, var(--saker-ok) 35%, transparent); color: var(--saker-ok); }\n.saker-wb-chip.warn { background: var(--saker-warn-bg); border-color: color-mix(in srgb, var(--saker-warn) 35%, transparent); color: var(--saker-warn); }\n.saker-wb-chip.bad { background: var(--saker-bad-bg); border-color: color-mix(in srgb, var(--saker-bad) 35%, transparent); color: var(--saker-bad); }\n.saker-wb-tabs {\n  display: inline-flex;\n  gap: 4px;\n  padding: 4px;\n  margin-bottom: 16px;\n  border: 1px solid var(--saker-line);\n  border-radius: 6px;\n  background: var(--saker-surface);\n}\n.saker-wb-tab {\n  height: 30px;\n  padding: 0 12px;\n  border: 0;\n  border-radius: 6px;\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n}\n.saker-wb-tab.active {\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-weight: 600;\n}\n.saker-wb-empty,\n.saker-wb-error {\n  padding: 24px;\n  border: 1px solid var(--saker-line);\n  border-radius: var(--saker-radius-card);\n  background: var(--saker-surface);\n  color: var(--saker-text-2);\n  font-size: var(--dsh-content-font-size, 1em);\n  text-align: center;\n}\n.saker-wb-error { text-align: left; border-color: color-mix(in srgb, var(--saker-bad) 28%, var(--saker-line)); background: var(--saker-bad-bg); color: var(--saker-bad); }\n.saker-wb-notice {\n  padding: 8px 12px;\n  margin-bottom: 12px;\n  border: 1px solid color-mix(in srgb, var(--saker-accent) 22%, var(--saker-line));\n  border-radius: 6px;\n  background: var(--saker-accent-faint);\n  font-size: var(--dsh-content-font-size-secondary, 0.93em);\n}\n.saker-wb-notice.warn { border-color: color-mix(in srgb, var(--saker-warn) 30%, transparent); background: var(--saker-warn-bg); }\n.saker-wb-toolbar { gap: 8px; margin-bottom: 12px; }\n.saker-wb-search,\n.saker-wb-toolbar select,\n.saker-wb-scope select {\n  height: 32px;\n  border: 1px solid var(--saker-line-strong);\n  border-radius: 6px;\n  background: var(--dsh-bg-primary, Canvas);\n  color: inherit;\n  font-size: var(--dsh-content-font-size, 1em);\n  padding: 0 8px;\n}\n.saker-wb-search { flex: 1 1 240px; max-width: 360px; }\n.saker-wb-scope { gap: 8px; font-size: var(--dsh-content-font-size-secondary, 0.93em); }\n.saker-wb-pager { padding: 12px 0; font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-wb-pager .saker-wb-btn { height: 30px; }\n.saker-mod { grid-template-columns: 200px minmax(0, 1fr); gap: 16px; }\n.saker-mod-cats { padding: 8px; border: 1px solid var(--saker-line); border-radius: var(--saker-radius-card); background: var(--saker-surface); }\n.saker-mod-cat { height: 32px; padding: 0 8px; gap: 8px; font-size: var(--dsh-content-font-size, 1em); border-radius: 6px; }\n.saker-mod-cat.active { background: var(--saker-accent-soft); color: var(--saker-accent); }\n.saker-mod-subcat { min-height: 30px; padding: 0 8px; font-size: var(--dsh-content-font-size-secondary, 0.93em); border-radius: 6px; }\n.saker-mod-search { gap: 8px; flex-wrap: wrap; }\n.saker-mod-search input,\n.saker-mod-search select { height: 32px; font-size: var(--dsh-content-font-size, 1em); }\n.saker-mod-grid { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }\n.saker-mod-item { padding: 16px; gap: 12px; border: 1px solid var(--saker-line); border-radius: 6px; background: var(--saker-surface); transition: border-color 120ms ease, box-shadow 120ms ease; }\n.saker-mod-item.active { border-color: var(--saker-accent); background: var(--saker-accent-faint); }\n.saker-mod-item-title { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.saker-mod-item-sub { margin-top: 4px; font-size: var(--dsh-content-font-size-secondary, 0.93em); line-height: 1.5; color: var(--saker-text-2); }\n.saker-mod-fav { width: 28px; height: 28px; padding: 0; border-radius: 6px; font-size: var(--dsh-content-font-size, 1em); }\n.saker-mod-detail { width: min(480px, 94vw); padding: 24px; border-left: 1px solid var(--saker-line); box-shadow: -16px 0 40px rgba(0,0,0,.12); }\n.saker-mod-detail h3 { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.saker-mod-detail h4 { margin: 16px 0 8px; font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-mod-detail pre { padding: 12px; border: 1px solid var(--saker-line); border-radius: 6px; background: var(--saker-surface-strong); font-size: var(--dsh-content-font-size, 1em); line-height: 1.5; }\n.saker-roles { gap: 12px; }\n.saker-roles .saker-wb-card { padding: 16px; }\n.saker-roles select { height: 32px; font-size: var(--dsh-content-font-size, 1em); }\n.saker-wb-field { margin: 8px 0; font-size: var(--dsh-content-font-size-secondary, 0.93em); }\n.saker-wb-field input { height: 32px; font-size: var(--dsh-content-font-size, 1em); }\n.saker-graph { border: 1px solid var(--saker-line); border-radius: var(--saker-radius-card); background: var(--saker-surface); }\n.saker-graph-toolbar { gap: 8px; padding: 12px; border-bottom: 1px solid var(--saker-line); }\n.saker-graph-legend { gap: 8px; padding: 8px 12px; font-size: var(--dsh-content-font-size-secondary, 0.93em); color: var(--saker-text-3); }\n.saker-graph-canvas { background: radial-gradient(circle at 1px 1px, var(--saker-line) 1px, transparent 0) 0 0 / 16px 16px, var(--dsh-bg-primary, Canvas); padding: 12px; }\n.saker-graph-node-title { font-size: var(--dsh-content-font-size, 1em); font-weight: 600; }\n.saker-graph-node .saker-graph-node-sub { font-size: var(--dsh-content-font-size-secondary, 0.93em); fill: var(--saker-text-3); }\n.saker-graph-detail { padding: 12px; border-top: 1px solid var(--saker-line); }\n.saker-knowledge { gap: 16px; }\n.saker-knowledge .saker-wb-detail { flex-basis: min(440px, 40%); padding-left: 16px; }\n.saker-knowledge .saker-wb-card { padding: 12px 16px; }\n\n@media (max-width: 1100px) {\n  .saker-dash-grid { grid-template-columns: 1fr; }\n  .saker-wb-content { padding: 16px; }\n  .saker-mod { grid-template-columns: 1fr; }\n  .saker-mod-cats { display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: thin; }\n  .saker-mod-cat { width: auto; white-space: nowrap; }\n}\n@media (max-width: 760px) {\n  .saker-wb-head { padding: 12px 16px; }\n  .saker-wb-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .saker-mod-grid { grid-template-columns: 1fr; }\n}\n";
 function installDesignSystemStyles() {
 	if (typeof document === "undefined") return function () {};
@@ -6260,9 +7963,15 @@ function wbIdentityLabel(value) {
 function wbTime(value) {
 	if (!value) return "—";
 	var n = typeof value === "number" ? value : Date.parse(value);
-	if (!Number.isFinite(n)) return String(value).slice(0, 19);
-	try { return new Date(n).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }); }
-	catch (_) { return String(value).slice(0, 19); }
+	if (!Number.isFinite(n)) return "时间未知";
+	try {
+		var date = new Date(n);
+		if (!Number.isFinite(date.getTime())) return "时间未知";
+		function pad(part) { return String(part).padStart(2, "0"); }
+		return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+			+ " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
+	}
+	catch (_) { return "时间未知"; }
 }
 function wbByteSize(value) {
 	var n = Number(value) || 0;
@@ -6351,6 +8060,33 @@ function wbErrorText(error) {
 	if (/HOST_RESULT_UNKNOWN|结果未知/i.test(message))
 		return "上一次操作结果未知；请先确认原命令，确认未受理后再重试。";
 	return message;
+}
+function knowledgeApiFailure(value, fallback) {
+	var failure = Error(value && value.error || fallback || "操作未完成");
+	if (value && value.code) failure.code = value.code;
+	return failure;
+}
+function knowledgePackageErrorMessage(error) {
+	var code = String(error && error.code || "");
+	var message = wbErrorText(error);
+	if (code === "package_restore_confirmation_required" || /单独确认恢复/.test(message))
+		return "资料包包含已删除资料；请单独勾选确认恢复后再导入。";
+	if (/^(package_|index_|preview_)/i.test(code) || /重新预览|摘要已变化|索引已更新|其他范围/.test(message)) {
+		return "资料或目标已变化，请重新预览。";
+	}
+	return message;
+}
+function knowledgeRollbackOutcomeText(value) {
+	var outcome = String(value && value.outcome || "");
+	var restored = Number(value && value.restored || 0), removed = Number(value && value.removed || 0);
+	var conflicts = value && Array.isArray(value.conflicts) ? value.conflicts.length : 0;
+	if (outcome === "complete") return "已回退 · 恢复 " + restored + " 条，移除 " + removed + " 条。";
+	if (outcome === "partial") return "部分回退 · " + restored + " 条已恢复，" + removed + " 条已移除，" + conflicts + " 条需核对。";
+	if (outcome === "blocked") return "未回退 · 0 条恢复。" + (conflicts ? conflicts + " 条受阻，请查看差异。" : "");
+	if (outcome === "unchanged") return "这批资料已回退。";
+	if (outcome === "stale_preview") return "资料已变化，请重新核对。";
+	if (outcome === "unknown_commit") return "结果尚未确认。先按操作号查收据，未查明前不可新建第二次请求。";
+	return value && value.code === "already_undone" ? "这批资料已回退。" : "回退结果已读取。";
 }
 // 同一个“用户意图”只允许一个 commandId。传输失败时记录为结果未知；
 // 重试先查询原 ID，服务端没有记录才用同一个 ID 重发，避免重复外部执行。
@@ -6635,12 +8371,6 @@ function wbEvidenceRefKindLabel(kind) {
 	return ({ request: "请求", execution: "执行回执", receipt: "执行回执", http: "执行回执",
 		file: "文件", material: "文件", asset: "资产", source: "来源", command: "命令" })[kind] || kind || "引用";
 }
-function wbFindingRequestRef(row) {
-	var refs = row && Array.isArray(row.evidenceRefs) ? row.evidenceRefs : [];
-	return refs.find(function (ref) {
-		return ref && String(ref.kind) === "request" && ref.id;
-	}) || null;
-}
 function wbTargetLabel(value, fallback) {
 	var text = String(value || "").trim();
 	if (!text) return fallback || "范围未记录";
@@ -6864,6 +8594,13 @@ var SAKER_CORE_WORKFLOWS = [
 function SakerMethodHome(props) {
 	var method = props.method;
 	var guide = analysisMethodGuide(method || {});
+	var facts = [
+		["要回答", guide.decisionQuestion],
+		["至少需要", guide.minimumInput],
+		["输出样例", guide.outputSample],
+		["交付", guide.deliverable],
+		["完成判据", guide.completionCriterion],
+	].filter(function (item) { return String(item[1] || "").trim(); });
 	return h("div", { className: "saker-method-home saker-method-compact" },
 		h("section", { className: "saker-method-compact-head" },
 			h("div", null,
@@ -6871,12 +8608,9 @@ function SakerMethodHome(props) {
 				h("p", null, guide.useWhen || "从授权范围、材料或一条疑点出发，按证据选择模块，执行最小验证并交付可复核结论。")),
 			h("button", { type: "button", className: "saker-settings-button primary",
 				onClick: function () { if (method) props.onOpen(method); } }, "查看正文")),
-		h("dl", { className: "saker-method-compact-facts" },
-			h("div", null, h("dt", null, "要回答"), h("dd", null, guide.decisionQuestion)),
-			h("div", null, h("dt", null, "至少需要"), h("dd", null, guide.minimumInput)),
-			h("div", null, h("dt", null, "输出样例"), h("dd", null, guide.outputSample)),
-			h("div", null, h("dt", null, "交付"), h("dd", null, guide.deliverable)),
-			h("div", null, h("dt", null, "完成判据"), h("dd", null, guide.completionCriterion))),
+		facts.length ? h("dl", { className: "saker-method-compact-facts" }, facts.map(function (item) {
+			return h("div", { key: item[0] }, h("dt", null, item[0]), h("dd", null, item[1]));
+		})) : h("p", { className: "saker-settings-sub" }, "当前方法未登记结构化摘要；完整执行说明仍在正文中。"),
 		h("details", { className: "saker-method-compact-more" },
 			h("summary", null, "查看 6 个执行步骤与模块入口"),
 			h("ol", { className: "saker-method-compact-steps" },
@@ -6962,13 +8696,13 @@ function sakerModuleMinimumInput(detail, inputs) {
 	var required = rows.filter(function (input) { return input && input.required; });
 	var selected = required.length ? required : rows;
 	var labels = selected.map(sakerModuleInputLabel).filter(Boolean);
-	return labels.length ? labels.join(" / ") : "当前授权上下文；执行前读取完整说明，材料不足时保留 blocked";
+	return labels.length ? labels.join(" / ") : "当前授权上下文";
 }
 function sakerModuleDeliverable(detail, evidence) {
 	var explicit = String(detail && (detail.deliverable || detail.outputSummary) || "").trim();
 	if (explicit) return explicit;
 	var rows = Array.isArray(evidence) ? evidence.filter(Boolean) : [];
-	return rows.length ? "至少保存：" + rows.slice(0, 2).join("；") : "结果、原始材料、对象与身份、未确认条件";
+	return rows.length ? "至少保存：" + rows.slice(0, 2).join("；") : "";
 }
 function SakerModuleCatalogV2(props) {
 	var textState = useState(""), text = textState[0], setText = textState[1];
@@ -7026,6 +8760,22 @@ function SakerModuleCatalogV2(props) {
 		var requirementGroups = (detail && detail.requiredCapabilities) || [];
 		var knowledgeRows = (detail && detail.knowledgeNeeds) || [];
 		var parameterSchema = (detail && detail.parameterSchema) || [];
+		var questionText = String(detail && (detail.decisionQuestion || detail.userSummary) || "").trim();
+		var minimumInputText = (inputRows.length || String(detail && detail.minimumInput || "").trim())
+			? sakerModuleMinimumInput(detail, inputRows) : "";
+		var deliverableText = sakerModuleDeliverable(detail, evidenceRows);
+		var completionText = String(detail && (detail.evidence && detail.evidence.completion || detail.completion) || "").trim();
+		var moduleFacts = [
+			["要回答", questionText],
+			["最少输入", minimumInputText],
+			["完成后交付", deliverableText],
+			["完成判据", completionText],
+		].filter(function (item) { return String(item[1] || "").trim(); });
+		var optionalMissing = !inputRows.length || !(detail && detail.normalControl)
+			|| !(detail && (detail.testMatrix || []).length) || !evidenceRows.length
+			|| !(detail && (detail.falsePositives || []).length) || !(detail && detail.safetyBoundary)
+			|| !knowledgeRows.length || !(detail && (detail.handoff || (detail.workflowRefs || []).length))
+			|| !(detail && (detail.sourceRefs || []).length);
 		var statusTone = detail && detail.runtimeStatus === "available" ? "ok" : detail && detail.runtimeStatus === "blocked" ? "bad" : "warn";
 		function moduleSnapshot(detailValue) {
 			return detailValue && (detailValue.moduleRef || { id: detailValue.id, version: detailValue.version, digest: detailValue.digest, ownerKey: detailValue.ownerKey }) || {};
@@ -7207,68 +8957,61 @@ function SakerModuleCatalogV2(props) {
 						h("div", { className: "saker-wb-row" },
 							h("button", { type: "button", className: "saker-settings-button primary", disabled: trialBusy || !reviseDraft.title || !reviseDraft.userSummary, onClick: saveRevise }, "保存下一版"),
 							h("button", { type: "button", className: "saker-settings-button", onClick: function () { setReviseDraft(null); } }, "取消"))) : null,
-					h("section", { className: "saker-module-facts" },
-						h("div", null, h("span", null, "要回答"), h("strong", null, detail.decisionQuestion || detail.userSummary || "—")),
-						h("div", null, h("span", null, "最少输入"), h("strong", null, sakerModuleMinimumInput(detail, inputRows))),
-						h("div", null, h("span", null, "完成后交付"), h("strong", null, sakerModuleDeliverable(detail, evidenceRows))),
-						h("div", null, h("span", null, "完成判据"), h("strong", null, String(detail.evidence && detail.evidence.completion || "未记录")))),
-					h("div", { className: "saker-module-section-grid" },
-						h("section", { className: "saker-module-panel" },
+					optionalMissing ? h("p", { className: "saker-settings-sub" }, "当前定义未登记全部可选字段；以下只展示已记录内容，未登记项不作推断。") : null,
+					moduleFacts.length ? h("section", { className: "saker-module-facts" }, moduleFacts.map(function (item) {
+						return h("div", { key: item[0] }, h("span", null, item[0]), h("strong", null, item[1]));
+					})) : null,
+					(inputRows.length || requirementGroups.length || capabilityRows.length) ? h("div", { className: "saker-module-section-grid" },
+						inputRows.length ? h("section", { className: "saker-module-panel" },
 							h("h4", null, "输入"),
-							inputRows.length ? h("ul", { className: "saker-module-inputlist" }, inputRows.map(function (input, index) {
+							h("ul", { className: "saker-module-inputlist" }, inputRows.map(function (input, index) {
 								return h("li", { key: index },
 									h("strong", null, sakerModuleInputLabel(input) || "输入 " + (index + 1)),
 									h("small", null, input.required ? "必需" : input.optional ? "可选" : "按模块需要"));
-							})) : h("p", { className: "saker-settings-sub" }, "未登记结构化输入；按完整说明准备上下文和材料。")),
-						h("section", { className: "saker-module-panel" },
+							}))) : null,
+						(requirementGroups.length || capabilityRows.length) ? h("section", { className: "saker-module-panel" },
 							h("h4", null, "前置与能力"),
 							requirementGroups.length ? h("div", { className: "saker-module-reqgroups" }, requirementGroups.map(function (group, index) {
 								return h("div", { key: index }, h("span", null, "组 " + (index + 1)),
 									(group || []).map(function (key) { return h("b", { key: key }, key); }));
-							})) : h("p", { className: "saker-settings-sub" }, "无额外能力组；仍需当前会话的上下文和真实材料。"),
+							})) : null,
 							capabilityRows.length ? h("div", { className: "saker-module-capabilities" }, capabilityRows.map(function (cap) {
 								return h("span", { key: cap.key, className: cap.status === "verified" ? "ok" : cap.status === "missing" ? "bad" : "warn" },
 									(cap.label || cap.key) + " · " + (cap.status === "verified" ? "可用" : cap.status === "present" ? "仅二进制" : "缺失"));
-							})) : null)),
-					h("section", { className: "saker-module-panel" },
-						h("h4", null, "正常对照"),
-						h("p", { className: detail.normalControl ? "saker-module-prose" : "saker-settings-sub" },
-							detail.normalControl || "未登记固定对照方案。执行时至少保存合法身份、合法对象和原参数基线。")),
-					h("section", { className: "saker-module-panel" },
+							})) : null) : null) : null,
+					detail.normalControl ? h("section", { className: "saker-module-panel" },
+						h("h4", null, "正常对照"), h("p", { className: "saker-module-prose" }, detail.normalControl)) : null,
+					(detail.testMatrix || []).length ? h("section", { className: "saker-module-panel" },
 						h("h4", null, "测试矩阵"),
-						(detail.testMatrix || []).length ? h("div", { className: "saker-module-matrix" }, detail.testMatrix.map(function (row, index) {
+						h("div", { className: "saker-module-matrix" }, detail.testMatrix.map(function (row, index) {
 							return h("div", { key: index },
 								h("b", null, "0" + (index + 1)),
 								h("div", null, h("span", { className: "saker-module-matrix-label" }, "变体"), h("strong", null, row.vary)),
 								h("div", null, h("span", { className: "saker-module-matrix-label" }, "预期"), h("p", null, row.expect)),
 								h("div", null, h("span", { className: "saker-module-matrix-label" }, "排除"), h("small", null, row.rejectWhen)));
-						})) : h("p", { className: "saker-settings-sub" }, "当前版本未登记结构化变体。完整说明仍是原定义，执行前不要自行扩展为全量 payload。")),
-					h("div", { className: "saker-module-section-grid" },
-						h("section", { className: "saker-module-panel" },
-							h("h4", null, "证据与完成"),
-							evidenceRows.length ? h("ul", { className: "saker-module-checklist" }, evidenceRows.map(function (item) { return h("li", { key: item }, item); }))
-								: h("p", { className: "saker-settings-sub" }, "未登记固定证据字段。至少保存原始请求或命令、正常对照、对象与身份、时间和错误码。"),
-							h("p", { className: "saker-module-prose" }, detail.evidence && detail.evidence.completion || detail.deliverable || "—")),
-						h("section", { className: "saker-module-panel saker-module-panel-warn" },
-							h("h4", null, "误报与安全边界"),
-							(detail.falsePositives || []).length ? h("ul", { className: "saker-module-checklist" }, detail.falsePositives.map(function (item) { return h("li", { key: item }, item); }))
-								: h("p", { className: "saker-settings-sub" }, "未登记固定误报项。至少核对缓存、软 404、认证跳转、共享对象、旧数据与测试夹具。"),
-							h("p", { className: "saker-module-prose" }, detail.safetyBoundary || "只做授权范围内最小验证；不扩大目标、不执行破坏性动作。"))),
-					h("div", { className: "saker-module-section-grid" },
-						h("section", { className: "saker-module-panel" },
-							h("h4", null, "知识需求"),
-							knowledgeRows.length ? h("div", { className: "saker-module-knowledge" }, knowledgeRows.map(function (need, index) {
-								return h("div", { key: index },
-									h("strong", null, need.when || "按需查询"),
-									h("code", null, need.query || "—"),
-									h("small", null, (need.scope || []).join(" / ") + " · 最多 " + (need.maxHits || 5) + " 条 · " + (need.readPolicy || "excerpt-first")));
-							})) : h("p", { className: "saker-settings-sub" }, "无额外知识查询。若执行时识别到产品或版本，再按需检索并保留来源。")),
-						h("section", { className: "saker-module-panel" },
-							h("h4", null, "交接"),
-							h("p", { className: "saker-module-prose" }, detail.handoff || "完成后把结果、证据和缺口交给证据复核或下一条流程。"),
-							(detail.workflowRefs || []).length ? h("div", { className: "saker-module-capabilities" }, detail.workflowRefs.map(function (id) {
-								return h("span", { key: id, className: "warn" }, id);
-							})) : null)),
+						}))) : null,
+					(evidenceRows.length || completionText || detail.deliverable || detail.outputSummary) ? h("section", { className: "saker-module-panel" },
+						h("h4", null, "证据与完成"),
+						evidenceRows.length ? h("ul", { className: "saker-module-checklist" }, evidenceRows.map(function (item) { return h("li", { key: item }, item); })) : null,
+						(completionText || detail.deliverable || detail.outputSummary) ? h("p", { className: "saker-module-prose" }, completionText || detail.deliverable || detail.outputSummary) : null) : null,
+					((detail.falsePositives || []).length || detail.safetyBoundary) ? h("section", { className: "saker-module-panel saker-module-panel-warn" },
+						h("h4", null, "误报与安全边界"),
+						(detail.falsePositives || []).length ? h("ul", { className: "saker-module-checklist" }, detail.falsePositives.map(function (item) { return h("li", { key: item }, item); })) : null,
+						detail.safetyBoundary ? h("p", { className: "saker-module-prose" }, detail.safetyBoundary) : null) : null,
+					knowledgeRows.length ? h("section", { className: "saker-module-panel" },
+						h("h4", null, "知识需求"),
+						h("div", { className: "saker-module-knowledge" }, knowledgeRows.map(function (need, index) {
+							return h("div", { key: index },
+								h("strong", null, need.when || "按需查询"),
+								h("code", null, need.query || "—"),
+								h("small", null, (need.scope || []).join(" / ") + " · 最多 " + (need.maxHits || 5) + " 条 · " + (need.readPolicy || "excerpt-first")));
+						}))) : null,
+					(detail.handoff || (detail.workflowRefs || []).length) ? h("section", { className: "saker-module-panel" },
+						h("h4", null, "交接"),
+						detail.handoff ? h("p", { className: "saker-module-prose" }, detail.handoff) : null,
+						(detail.workflowRefs || []).length ? h("div", { className: "saker-module-capabilities" }, detail.workflowRefs.map(function (id) {
+							return h("span", { key: id, className: "warn" }, id);
+						})) : null) : null,
 					(detail.sourceRefs || []).length ? h("section", { className: "saker-module-panel" }, h("h4", null, "来源"),
 						h("ul", { className: "saker-module-sources" }, detail.sourceRefs.map(function (source, index) {
 							return h("li", { key: index },
@@ -7357,7 +9100,7 @@ function SakerModuleCatalogV2(props) {
 						h("span", { className: item.runtimeStatus === "available" ? "ok" : item.runtimeStatus === "blocked" ? "bad" : "warn" },
 							item.statusLabel || "未探测")),
 					h("strong", null, item.title),
-					h("span", { className: "saker-module-card-question" }, item.decisionQuestion || item.userSummary || "打开模块查看输入、矩阵与证据。"),
+					(item.decisionQuestion || item.userSummary) ? h("span", { className: "saker-module-card-question" }, item.decisionQuestion || item.userSummary) : null,
 					h("small", null, (item.maturityLabel || "初稿") + " · " +
 						(Number(item.matrixCount || 0) ? Number(item.matrixCount || 0) + " 个变体" : "未登记变体") + " · " +
 						((item.workflowRefs || []).length ? (item.workflowRefs || []).length + " 个流程引用" : "可按需调用")));
@@ -7419,17 +9162,17 @@ function SakerMethodsPage(props) {
 		browse(method);setNotice('');
 		requestAnimationFrame(function(){pageTitleRef.current?.focus();});
 	}
-	function applyChoice(method){
-		setSelected(method);setError('');
-		if(!props.rootId){
-			setNotice('方法已可浏览和编辑；请在会话输入框上方选择要使用的方法。');
-			if(props.onChooseSession)props.onChooseSession();
-			return;
+	function focusModeSelector(){
+		setError('');
+		var fire=function(){ try{ window.dispatchEvent(new CustomEvent('saker-focus-mode-selector')); }catch(_error){} };
+		if(props.settingsMode){
+			var closeBtn=[].slice.call(document.querySelectorAll('button')).filter(function(button){
+				return (button.innerText||'').trim()==='关闭' && button.getBoundingClientRect().width>0;
+			})[0];
+			if(closeBtn){ closeBtn.click(); setTimeout(fire,260); return; }
 		}
-		setBusy(true);wbCommand(props.ctx,"analysisMethod.select",Object.assign({sessionId:props.rootId},scopeValue),{
-			mode:"reference",methodRef:method.ref,expectedRevision:Number(query.meta&&query.meta.selectionRevision)||0,
-		}).then(function(){setNotice('已选择 '+analysisMethodDisplayTitle(method)+'；下一次发送使用该方法。');props.onRefresh&&props.onRefresh();})
-			.catch(function(failure){setError(failure.message||String(failure));}).finally(function(){setBusy(false);});
+		setNotice('已定位到会话模式；请在那里选择要使用的方法。本次未修改当前会话的选择。');
+		fire();
 	}
 	function beginEdit(method,copy){
 		editorTriggerRef.current=document.activeElement;
@@ -7578,7 +9321,8 @@ function SakerMethodsPage(props) {
 				h("div",{className:"saker-wb-row"},
 					props.settingsMode?h("button",{type:"button",className:"saker-wb-btn",onClick:leaveDetail},"返回方法列表"):null,
 					h("button",{type:"button",className:"saker-wb-btn",onClick:function(){beginEdit(displayed,false);}},"编辑"),
-					h("button",{type:"button",className:"saker-wb-btn",onClick:function(){beginEdit(displayed,true);}},"复制"))),
+					h("button",{type:"button",className:"saker-wb-btn",onClick:function(){beginEdit(displayed,true);}},"复制"),
+					props.settingsMode?h("button",{type:"button",className:"saker-wb-btn",onClick:focusModeSelector},"定位到会话模式"):null)),
 			h("div",{className:"saker-method-readbody"},
 				h("div",{className:"saker-method-body saker-method-readmd saker-wb-longvalue"},sakerMarkdownPreview(sakerMethodBodyText(displayed.bodyMarkdown||displayed.guidance||"正文未记录",displayed.title))),
 				(displayed.applicability||displayed.completion)?h("details",{className:"saker-method-more"},
@@ -7587,12 +9331,12 @@ function SakerMethodsPage(props) {
 					displayed.completion?h("p",null,"完成条件："+displayed.completion):null):null,
 				h("div",{className:"saker-method-apply"},
 					props.settingsMode
-						?h("span",{className:"saker-wb-sub"},"在会话输入框上方点「方法」即可选择；选择后面板自动关闭。这里只管理正文、适用说明和分类。")
+						?h("span",{className:"saker-wb-sub"},"在会话输入框上方的「会话模式」里选择；这里只管理正文、适用说明和分类。")
 						:h("span",{className:"saker-wb-sub"},props.rootId
 							?"目标会话 "+String(props.rootId).slice(-8)+" · 只影响下一次发送"
-							:"打开一个会话后可在输入框上方选择这个方法"),
-					!props.settingsMode&&props.rootId?h("button",{type:"button",className:"saker-wb-btn primary",disabled:busy,onClick:function(){applyChoice(displayed);}},
-						"用于下一回合"):null)))
+							:"打开一个会话后可在上方的「会话模式」里选择这个方法"),
+					!props.settingsMode?h("button",{type:"button",className:"saker-wb-btn",onClick:focusModeSelector},
+						"定位到会话模式"):null)))
 		:h("div",{className:"saker-wb-empty"},"选择左侧方法查看适用条件、判断要点和完成依据。");
 	var libraryNav=h("aside",{className:"saker-methods-nav","aria-label":"方法库分区"},
 		h("div",{className:"saker-methods-navtitle"},h("span",null,"方法"),h("b",null,methods.length)),
@@ -7647,26 +9391,35 @@ function SakerMethodsPage(props) {
 		var errorRow=error?h("p",{role:"alert",className:"saker-wb-error"},error):null;
 		if(editor)return h("div",{className:"saker-settings-library saker-settings-methods"},
 			errorRow,methodEditor,noticeRow);
-		if(settingsShowingDetail)return h("section",{className:"saker-settings-library saker-settings-methods saker-settings-reading"},
+		if(settingsShowingDetail){
+			var displayedGuide=analysisMethodGuide(displayed);
+			var displayedGuideRows=[
+				["要回答",displayedGuide.decisionQuestion],
+				["至少需要",displayedGuide.minimumInput],
+				["完成后交付",displayedGuide.deliverable],
+				["输出样例",displayedGuide.outputSample],
+				["完成判据",displayedGuide.completionCriterion],
+				["不要用于",displayedGuide.avoidWhen],
+			].filter(function(item){return String(item[1]||'').trim();});
+			return h("section",{className:"saker-settings-library saker-settings-methods saker-settings-reading"},
 			h("button",{type:"button",className:"saker-settings-back",onClick:leaveDetail},"‹ 方法库"),
-			h(SakerSettingsHeader,{title:analysisMethodDisplayTitle(displayed),titleRef:pageTitleRef,description:analysisMethodGuide(displayed).useWhen,
-				actions:displayed.ref?.ownerKey==="builtin"
-					?h("button",{type:"button",className:"saker-settings-button",onClick:function(){beginEdit(displayed,true);}},"另存副本")
-					:[h("button",{key:"edit",type:"button",className:"saker-settings-button primary",onClick:function(){beginEdit(displayed,false);}},"编辑"),
-						h("button",{key:"copy",type:"button",className:"saker-settings-button",onClick:function(){beginEdit(displayed,true);}},"复制")]}),
+			h(SakerSettingsHeader,{title:analysisMethodDisplayTitle(displayed),titleRef:pageTitleRef,description:displayedGuide.useWhen,
+				actions:[
+					displayed.ref?.ownerKey==="builtin"
+						?h("button",{key:"copy",type:"button",className:"saker-settings-button",onClick:function(){beginEdit(displayed,true);}},"另存副本")
+						:[h("button",{key:"edit",type:"button",className:"saker-settings-button primary",onClick:function(){beginEdit(displayed,false);}},"编辑"),
+							h("button",{key:"copy",type:"button",className:"saker-settings-button",onClick:function(){beginEdit(displayed,true);}},"复制")],
+					h("button",{key:"locate",type:"button",className:"saker-settings-button",onClick:focusModeSelector},"定位到会话模式")]}),
 			errorRow,noticeRow,
 			h("section",{className:"saker-method-blueprint","aria-label":"方法摘要"},
-				h("div",null,h("span",null,"要回答"),h("strong",null,analysisMethodGuide(displayed).decisionQuestion)),
-				h("div",null,h("span",null,"至少需要"),h("strong",null,analysisMethodGuide(displayed).minimumInput)),
-				h("div",null,h("span",null,"完成后交付"),h("strong",null,analysisMethodGuide(displayed).deliverable)),
-				h("div",null,h("span",null,"输出样例"),h("strong",null,analysisMethodGuide(displayed).outputSample)),
-				h("div",null,h("span",null,"完成判据"),h("strong",null,analysisMethodGuide(displayed).completionCriterion)),
-				analysisMethodGuide(displayed).avoidWhen?h("div",null,h("span",null,"不要用于"),h("strong",null,analysisMethodGuide(displayed).avoidWhen)):null),
+				displayedGuideRows.length?displayedGuideRows.map(function(item){return h("div",{key:item[0]},h("span",null,item[0]),h("strong",null,item[1]));})
+					:h("p",{className:"saker-settings-sub"},"当前方法未登记结构化摘要；完整执行说明见下方正文。")),
 			h("details",{className:"saker-settings-disclosure saker-method-fullbody"},
 				h("summary",null,"展开完整执行正文"),
 				h("article",{className:"saker-method-body saker-method-readmd"},
 					sakerMarkdownPreview(sakerMethodBodyText(displayed.bodyMarkdown||displayed.guidance||"正文未记录",displayed.title))),
 				displayed.completion?h("p",{className:"saker-settings-sub"},"完成条件："+displayed.completion):null));
+		}
 		var primaryMethod=methods.find(function(method){return method.id==="wish-review"&&method.ref&&method.ref.ownerKey==="builtin";})||null;
 		var settingsPrimaryMethod=shownMethods.find(function(method){return method.id==="wish-review"&&method.ref&&method.ref.ownerKey==="builtin";})
 			||shownMethods.find(function(method){return method.ref&&method.ref.ownerKey==="builtin";})||null;
@@ -7797,6 +9550,7 @@ function SakerWorkbenchPageLegacy(props) {
 		return Object.assign({ text: "", status: "", severity: "", verification: "", evidence: "", delivery: "", kind: "", limit: 50, cursor: "", stack: [] }, listStates[name] || {});
 	}
 	function patchList(name, patch) {
+		invalidateRouteRestore();
 		setListStates(function (previous) {
 			var next = Object.assign({}, previous);
 			next[name] = Object.assign({}, next[name] || {}, patch);
@@ -8286,7 +10040,11 @@ class SakerRenderBoundary extends React.Component {
 	componentDidCatch(error, info) {
 		try { console.error("Saker page render failed", error, info); } catch (_error) { /* 宿主可能没有 console */ }
 	}
-	componentDidUpdate() {
+	componentDidUpdate(previousProps) {
+		if (this.state.error && previousProps && previousProps.resetKey !== this.props.resetKey) {
+			this.setState({ error: null, retrying: false, sawBusy: false });
+			return;
+		}
 		if (!this.state.error || !this.state.retrying) return;
 		if (this.props.retryBusy) {
 			if (!this.state.sawBusy) this.setState({ sawBusy: true });
@@ -8387,6 +10145,201 @@ function SakerOverviewSeveritySummary(props) {
 			}))),
 		h("tbody", null, row("已验证", "verified", verified), row("待复核", "needs-recheck", pending)));
 }
+function tokenUsageView(tokenInput, selectedDate, loading, error) {
+	var token = tokenInput || { days: [], totals: {}, available: false };
+	if (loading) return { stateCode: "loading", stateLabel: "正在读取用量", token: token, selectedDay: null, total: null, shown: {}, hasData: false };
+	if (error) return { stateCode: "error", stateLabel: "用量读取失败", token: token, selectedDay: null, total: null, shown: {}, hasData: false };
+	var selectedDay = selectedDate
+		? (token.days || []).find(function (day) { return day.date === selectedDate; }) || null
+		: null;
+	var shown = selectedDate ? (selectedDay || {}) : (token.totals || {});
+	var shownAvailable = selectedDate ? selectedDay && selectedDay.available === true : token.available === true;
+	var rawUnknown = selectedDate ? selectedDay && selectedDay.unknownCalls : token.unknownCount;
+	var rawUnsettled = selectedDate ? selectedDay && selectedDay.unsettledCalls : token.unsettledCount;
+	var rawSettled = selectedDate ? selectedDay && selectedDay.settledCalls : token.settledUsageCount;
+	var countValue = function (value) {
+		var number = Number(value === undefined || value === null ? 0 : value);
+		return Number.isFinite(number) && number >= 0 && Math.floor(number) === number ? number : NaN;
+	};
+	var shownUnknown = countValue(rawUnknown);
+	var shownUnsettled = countValue(rawUnsettled);
+	var shownSettled = countValue(rawSettled);
+	var countsValid = [shownUnknown, shownUnsettled, shownSettled].every(Number.isFinite);
+	var shownTotalValid = selectedDate ? shown.settledTotalValid : token.settledTotalValid;
+	var totalNumber = shownAvailable ? Number(shown.totalTokens) : NaN;
+	var invalidTotal = !countsValid || (shownAvailable && (!Number.isFinite(totalNumber) || totalNumber < 0))
+		|| (shownSettled === 0 && totalNumber > 0)
+		|| (shownSettled > 0 && (!shownAvailable || shownTotalValid === false));
+	var stateCode = invalidTotal ? "needs_review"
+		: shownSettled === 0
+			? (shownUnknown > 0 ? "incomplete" : shownUnsettled > 0 ? "unsettled" : "empty")
+			: (shownUnknown > 0 || shownUnsettled > 0 ? "partial" : "settled");
+	var stateLabel = ({ empty: "暂无 Token 记录", incomplete: "用量暂不完整", unsettled: "等待结算",
+		partial: "部分结算", settled: "已结算", needs_review: "用量待核对" })[stateCode];
+	var hasData = (stateCode === "settled" || stateCode === "partial") && shownAvailable && !invalidTotal;
+	return { stateCode: stateCode, stateLabel: stateLabel, token: token, selectedDay: selectedDay,
+		total: hasData ? totalNumber : null, shown: shown, hasData: hasData,
+		shownUnknown: shownUnknown, shownUnsettled: shownUnsettled, shownSettled: shownSettled };
+}
+function contextUsageView(input) {
+	var raw = input && typeof input === "object" ? input : {};
+	var binding = raw.binding && typeof raw.binding === "object" ? raw.binding : null;
+	var status = ["observed", "invalid", "incomplete", "unknown"].indexOf(raw.status) >= 0 ? raw.status : "unknown";
+	var window = Number(raw.window);
+	var reserve = Number(raw.reservedCompletion);
+	var threshold = Number(raw.effectiveThreshold);
+	var retain = Number(raw.retainTarget);
+	var finite = [window, reserve, threshold, retain].every(function (value) {
+		return Number.isSafeInteger(value) && value >= 0;
+	});
+	if (status === "observed") {
+		if (!finite) status = "incomplete";
+		else if (window <= reserve || threshold <= retain || threshold > window - reserve) status = "invalid";
+	}
+	var compaction = raw.compaction && typeof raw.compaction === "object" ? raw.compaction : {};
+	var events = Array.isArray(compaction.events) ? compaction.events : [];
+	var counts = compaction.counts && typeof compaction.counts === "object" ? compaction.counts : {};
+	var outcomeLabel = function (value) {
+		return ({ completed: "完成", failed: "失败", cancelled: "已取消", pending: "进行中",
+			uncertain: "结果未确认", unknown: "状态未知" })[value] || "状态未知";
+	};
+	var readCount = function (value) {
+		if (value === null || value === undefined || value === "") return null;
+		var number = Number(value);
+		return Number.isSafeInteger(number) && number >= 0 ? number : null;
+	};
+	var countOr = function (primary, fallback, derived) {
+		var value = readCount(primary);
+		if (value !== null) return value;
+		value = readCount(fallback);
+		return value !== null ? value : derived;
+	};
+	var derived = { completed: 0, failed: 0, cancelled: 0, pending: 0, uncertain: 0 };
+	events.forEach(function (event) {
+		if (!event || !Object.prototype.hasOwnProperty.call(derived, event.outcome)) return;
+		derived[event.outcome] += 1;
+	});
+	var completedCount = countOr(counts.completed, compaction.count, derived.completed);
+	var failedCount = countOr(counts.failed, undefined, derived.failed);
+	var cancelledCount = countOr(counts.cancelled, undefined, derived.cancelled);
+	var pendingCount = countOr(counts.pending, compaction.pending, derived.pending);
+	var uncertainCount = countOr(counts.uncertain, compaction.uncertain, derived.uncertain);
+	var failedOrCancelledCount = countOr(counts.failedOrCancelled, compaction.failedOrCancelled,
+		failedCount + cancelledCount);
+	var summedCount = completedCount + failedOrCancelledCount + pendingCount + uncertainCount;
+	var totalCount = countOr(counts.total, compaction.total, summedCount);
+	var countsReliable = [completedCount, failedCount, cancelledCount, pendingCount, uncertainCount,
+		failedOrCancelledCount, totalCount].every(function (value) {
+			return Number.isSafeInteger(value) && value >= 0;
+		})
+		&& failedOrCancelledCount === failedCount + cancelledCount
+		&& totalCount === summedCount;
+	var sourceTruncated = compaction.sourceTruncated === true || compaction.sourceComplete === false;
+	var displayTruncated = compaction.displayTruncated === true;
+	var orderKnown = compaction.orderKnown !== false;
+	var scopeConflict = compaction.scopeConflict === true;
+	var ignoredForeign = readCount(compaction.ignoredForeignCount) || 0;
+	var latest = null;
+	if (compaction.latestKnown === true && compaction.latest && typeof compaction.latest === "object") {
+		latest = compaction.latest;
+	} else if (compaction.latestKnown === undefined && !sourceTruncated && events.length === 1
+		&& totalCount === 1) {
+		latest = events[0];
+	}
+	var latestKnown = !!latest;
+	var anomalyParts = [];
+	if (failedOrCancelledCount > 0) anomalyParts.push("失败或取消 " + failedOrCancelledCount + " 次");
+	if (pendingCount > 0) anomalyParts.push("进行中 " + pendingCount + " 次");
+	if (uncertainCount > 0) anomalyParts.push("结果未确认 " + uncertainCount + " 次");
+	var eventLabel = "";
+	if (!countsReliable) {
+		eventLabel = "压缩统计无法确认";
+	} else if (totalCount === 0) {
+		eventLabel = scopeConflict ? "最近状态无法确认 · 事件归属范围不一致"
+			: sourceTruncated ? "最近状态无法确认 · 源记录不完整" : "未观测到压缩事件";
+	} else if (latestKnown) {
+		eventLabel = "最近状态：" + outcomeLabel(latest.outcome);
+		if (anomalyParts.length) eventLabel += " · " + anomalyParts.join(" · ");
+	} else {
+		eventLabel = "最近状态无法确认";
+		if (anomalyParts.length) eventLabel += " · " + anomalyParts.join(" · ");
+		else if (completedCount > 0) eventLabel += " · 已完成 " + completedCount + " 次";
+	}
+	var eventObserved = countsReliable ? totalCount > 0 : events.length > 0;
+	var capacityText = status === "observed"
+		? "窗口 " + window.toLocaleString("zh-CN") + " · 预留 " + reserve.toLocaleString("zh-CN")
+			+ " · 压力阈值 " + threshold.toLocaleString("zh-CN") + " · 保留目标 " + retain.toLocaleString("zh-CN") + " tokens"
+		: status === "invalid" ? "当前上下文配置无法计算有效保留空间"
+			: status === "incomplete" ? "当前上下文配置字段不完整"
+				: binding && binding.selected === false ? "未选择具体会话"
+					: binding && binding.selected === true && binding.bound === false ? "宿主未提供数据"
+						: "当前请求未提供容量信息";
+	var boundParts = [];
+	if (binding) {
+		if (binding.sessionId) boundParts.push("会话 " + binding.sessionId);
+		if (binding.bound) {
+			if (binding.requestId) boundParts.push("请求 " + binding.requestId);
+			if (binding.reportedAt) boundParts.push("计量时间 " + binding.reportedAt);
+			if (binding.source) boundParts.push("计量来源 " + binding.source);
+		} else {
+			var hostReason = binding.reason && binding.reason !== "宿主未提供数据" ? "（" + binding.reason + "）" : "";
+			boundParts.push("宿主未提供数据" + (binding.selected ? hostReason : ""));
+		}
+	}
+	var countParts = [
+		"完成 " + completedCount,
+		"失败 " + failedCount,
+		"取消 " + cancelledCount,
+		"进行中 " + pendingCount,
+		"未确认 " + uncertainCount,
+	].join(" · ");
+	var latestText = "";
+	if (latestKnown) {
+		var latestTime = latest.reportedAt
+			|| (Number.isFinite(Number(latest.occurredAt)) ? new Date(Number(latest.occurredAt)).toISOString() : "");
+		latestText = "最近事件 " + [
+			latestTime || "时间未记录",
+			latest.eventSource ? "来源 " + latest.eventSource : "来源未记录",
+			latest.eventId ? "编号 " + latest.eventId : "",
+			outcomeLabel(latest.outcome),
+		].filter(Boolean).join(" · ");
+	} else if (countsReliable && totalCount > 0) {
+		var unknownReason = ({
+			source_partial: "源明细不完整，无法确认最近状态",
+			same_time: "存在相同发生时间的多条事件，无法确认最近状态",
+			same_sequence: "存在相同宿主席位的多条事件，无法确认最近状态",
+			same_order: "存在相同顺序位置的多条事件，无法确认最近状态",
+			scope_unknown: "事件归属范围不一致，无法确认最近状态",
+			missing_or_invalid_time: "缺少可靠顺序或带时区的有效发生时间，无法确认最近状态",
+			order_unknown: "缺少可靠顺序或带时区的有效发生时间，无法确认最近状态",
+			missing_identity: "事件标识不完整，无法确认最近状态",
+		})[compaction.latestReason] || "缺少可靠顺序，无法确认最近状态";
+		latestText = "最近事件：" + unknownReason;
+	}
+	var truncationParts = [];
+	if (scopeConflict) truncationParts.push("事件归属范围不一致，无法合并不同会话记录");
+	if (sourceTruncated) truncationParts.push("源明细不完整，可能还有未收到的事件");
+	if (displayTruncated) {
+		truncationParts.push("界面明细已截断，仅展示" + (orderKnown ? "最近 " : "已收到的 ")
+			+ events.length + " 条（共 " + totalCount + " 条）");
+	}
+	if (ignoredForeign > 0) truncationParts.push("已忽略其他会话或范围的事件 " + ignoredForeign + " 条");
+	var detail = [
+		boundParts.join(" · "),
+		raw.modelVersion ? "模型 " + raw.modelVersion : "",
+		raw.policySource ? "策略 " + raw.policySource : "",
+		raw.eventSource ? "事件来源 " + raw.eventSource : "",
+		raw.reportedAt ? "报数 " + raw.reportedAt : "",
+		!countsReliable ? "统计字段不一致，结果待核对" : totalCount > 0 ? "计数：" + countParts : "",
+		latestText,
+		truncationParts.join("；"),
+		raw.reason || "",
+	].filter(Boolean).join(" · ");
+	return { status: status, capacityText: capacityText, eventLabel: eventLabel, eventName: latest && latest.eventId || "",
+		detail: detail, eventObserved: eventObserved, sessionBound: !!(binding && binding.bound),
+		countsReliable: countsReliable, latestKnown: latestKnown, sourceTruncated: sourceTruncated,
+		displayTruncated: displayTruncated, orderKnown: orderKnown };
+}
 function SakerOverviewV2(props) {
 	var findingViewState = useState("recent");
 	var findingView = findingViewState[0], setFindingView = findingViewState[1];
@@ -8395,25 +10348,27 @@ function SakerOverviewV2(props) {
 	var priority = summary.priorityFindings || { total: 0, rows: [], groups: [] };
 	var activity = summary.activityCounts || { assets: 0, endpoints: 0, http: {} };
 	var token = summary.tokenUsage || { days: [], totals: {}, available: false };
+	var tokenView = tokenUsageView(token, props.tokenDay, props.tokenLoading === true, props.tokenError || "");
+	var tokenStateCode = tokenView.stateCode;
+	var tokenStateLabel = tokenView.stateLabel;
+	var selectedDay = tokenView.selectedDay;
+	var shown = tokenView.shown;
+	var shownAvailable = tokenView.hasData;
+	var shownUnknown = tokenView.shownUnknown || 0;
+	var shownUnsettled = tokenView.shownUnsettled || 0;
+	var shownSettled = tokenView.shownSettled || 0;
+	var contextView = contextUsageView(summary.contextUsage);
 	var groups = severity.groups || [];
 	var priorityGroups = priority.groups || [];
 	var highVerified = (groups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
 	var criticalVerified = (groups.find(function (group) { return group.severity === "critical"; }) || {}).total || 0;
 	var highPending = (priorityGroups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
-	var selectedDay = (token.days || []).find(function (day) { return day.date === props.tokenDay; }) || null;
-	var shown = selectedDay || token.totals || {};
-	var shownAvailable = selectedDay ? selectedDay.available === true : token.available === true;
-	var shownUnknown = selectedDay ? Number(selectedDay.unknownCalls) || 0 : Number(token.unknownCount) || 0;
-	var shownUnsettled = selectedDay ? Number(selectedDay.unsettledCalls) || 0 : Number(token.unsettledCount) || 0;
-	var shownSettled = selectedDay ? Number(selectedDay.settledCalls) || 0 : Number(token.settledUsageCount) || 0;
 	var tokenFields = [["inputTokens", "输入", "input"], ["cacheReadTokens", "缓存读", "read"],
 		["cacheWriteTokens", "缓存写", "write"], ["outputTokens", "输出", "output"]];
 	var maxDay = Math.max(1, ...(token.days || []).map(function (day) { return Number(day.totalTokens) || 0; }));
 	var scale = maxDay <= 3000 ? Math.max(1, Math.ceil(maxDay / 10) * 10)
 		: Math.ceil(maxDay / 3000) * 3000;
-	var total = shownAvailable ? (Number(shown.totalTokens) || 0) : null;
-	var tokenHasData = token.available === true && (Number(token.settledUsageCount) > 0
-		|| (token.days || []).some(function (day) { return Number(day.settledCalls) > 0; }));
+	var total = tokenView.total;
 	function fmt(value) { return value === null || value === undefined ? "—" : Number(value).toLocaleString("zh-CN"); }
 	function compact(value) {
 		try { return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value); }
@@ -8440,8 +10395,9 @@ function SakerOverviewV2(props) {
 			icon: "attention", color: "#e3a13b", action: props.onOpenFindings.bind(null, { verification: "needs-recheck" }) },
 		{ id: "assets", label: "资产", total: activity.assets || 0, detail: (activity.endpoints || 0) + " 个已记录接口",
 			icon: "assets", color: "#4c7bef", action: props.onOpenAssets },
-		{ id: "http", label: "HTTP 记录", total: activity.http?.total || 0,
-			detail: "2xx " + (activity.http?.success2xx || 0) + " · 4xx " + (activity.http?.client4xx || 0),
+		{ id: "http", label: "HTTP 记录", total: activity.http?.all ?? activity.http?.total ?? 0,
+			detail: "当前 " + (activity.http?.current || 0) + " · 归档 " + (activity.http?.archived || 0)
+				+ " · 未归属 " + (activity.http?.unassigned || 0),
 			icon: "traffic", color: "#6b7a91", action: props.onOpenHttp },
 	];
 	var metricsView = h("div", { className: "saker-ov-metrics" }, metrics.map(function (metric) {
@@ -8472,15 +10428,27 @@ function SakerOverviewV2(props) {
 		h("div", { className: "saker-ov-severitybody" },
 			h(SakerOverviewSeveritySummary, { verifiedGroups: groups, pendingGroups: priorityGroups,
 				onOpenFindings: props.onOpenFindings })));
-	var tokenCard = h("section", { className: "saker-ov-card saker-ov-token", "data-saker-overview": "tokens" },
-		h("div", { className: "saker-ov-cardhead" }, h("h2", null, h("span", { className: "saker-ov-titleicon" },
-			h(SakerNavIcon, { name: "traffic", size: 16 })), "Token 用量"),
-			h("span", { className: "saker-ov-ledgerbadge", title: token.scopeNote || "" }, token.scopeLabel || "当前范围"),
-			h("span", { className: "saker-ov-token-total" }, shownAvailable ? fmt(total) : "未结算",
-				h("small", null, shownAvailable ? " 已结算 · " + shownSettled + " 笔" : "已结算用量"))),
-		!tokenHasData ? h("div", { className: "saker-ov-tokenempty" },
-			h("strong", null, "暂无 Token 记录"),
-			h("span", null, "输入、缓存读、缓存写、输出均未记录。")) : h("div", { className: "saker-ov-tokenplot" },
+	var tokenEmptyBody = tokenStateCode === "loading" ? h("div", { className: "saker-ov-tokenempty" },
+		h("strong", null, "正在读取用量"),
+		h("span", null, "读取完成前不显示上一范围数值。"))
+		: tokenStateCode === "error" ? h("div", { className: "saker-ov-tokenempty" },
+			h("strong", null, "用量读取失败"),
+			h("span", null, props.tokenError || "请重试读取当前范围用量。"),
+			props.onRetryTokens ? h("button", { type: "button", className: "saker-ov-textbtn", onClick: props.onRetryTokens }, "重试") : null)
+			: tokenStateCode === "empty" ? h("div", { className: "saker-ov-tokenempty" },
+				h("strong", null, "暂无 Token 记录"),
+				h("span", null, "输入、缓存读、缓存写、输出均未记录。" + (token.undatedCount ? " 另有 " + token.undatedCount + " 笔缺少日期。" : "")))
+				: tokenStateCode === "unsettled" ? h("div", { className: "saker-ov-tokenempty" },
+					h("strong", null, "等待结算"),
+					h("span", null, "未结算 " + shownUnsettled + " 笔；尚无已结算用量。"))
+					: tokenStateCode === "incomplete" ? h("div", { className: "saker-ov-tokenempty" },
+						h("strong", null, "用量暂不完整"),
+						h("span", null, "未知 " + shownUnknown + " 笔 · 未结算 " + shownUnsettled + " 笔；尚无已结算用量。"))
+						: tokenStateCode === "needs_review" ? h("div", { className: "saker-ov-tokenempty" },
+							h("strong", null, "用量待核对"),
+							h("span", null, "统计笔数与已结算合计不一致或合计无效，不显示为 0。")) : null;
+	var tokenPlot = tokenStateCode === "settled" || tokenStateCode === "partial" ? h(React.Fragment, null,
+		h("div", { className: "saker-ov-tokenplot" },
 			h("div", { className: "saker-ov-tokenaxis", "aria-hidden": "true" },
 				[scale, scale * 2 / 3, scale / 3, 0].map(function (value, index) {
 					return h("span", { key: index }, compact(Math.round(value)));
@@ -8500,10 +10468,19 @@ function SakerOverviewV2(props) {
 						})),
 					h("span", { className: "saker-ov-meta" }, day.date.slice(5)));
 			})),
+		tokenStateCode === "partial" ? h("div", { className: "saker-ov-tokennote", role: "status" },
+			"部分结算 · 只展示已确认合计；另有 " + (shownUnknown + shownUnsettled) + " 笔未计。") : null,
 		h("div", { className: "saker-ov-tokenlegend" }, tokenFields.map(function (field) {
 			return h("div", { key: field[0] }, h("span", null, h("i", { className: "saker-token-" + field[2] }), field[1]),
-			h("strong", null, shownAvailable && tokenHasData ? fmt(shown[field[0]]) : "未记录"));
-		})),
+				h("strong", null, shownAvailable ? fmt(shown[field[0]]) : "缺项"));
+		}))) : null;
+	var tokenCard = h("section", { className: "saker-ov-card saker-ov-token", "data-saker-overview": "tokens", "data-token-state": tokenStateCode },
+		h("div", { className: "saker-ov-cardhead" }, h("h2", null, h("span", { className: "saker-ov-titleicon" },
+			h(SakerNavIcon, { name: "traffic", size: 16 })), "累计用量"),
+			h("span", { className: "saker-ov-ledgerbadge", title: token.scopeNote || "" }, token.scopeLabel || "当前范围"),
+			h("span", { className: "saker-ov-token-total" }, tokenView.hasData ? fmt(total) : "—",
+				h("small", null, tokenStateLabel + (shownSettled > 0 && tokenStateCode !== "needs_review" ? " · 已结算 " + shownSettled + " 笔" : "")))),
+		tokenEmptyBody || tokenPlot,
 		h("div", { className: "saker-ov-tokennote" },
 			h("span", null, (token.scopeLabel || "当前范围") + " · " + (selectedDay ? selectedDay.date : "最近 7 个自然日"),
 				shownUnknown || shownUnsettled || token.undatedCount || token.outsideScopeCount
@@ -8513,7 +10490,12 @@ function SakerOverviewV2(props) {
 						token.outsideScopeCount ? "范围外 " + token.outsideScopeCount : ""].filter(Boolean).join(" · ")
 					: ""),
 			selectedDay ? h("button", { type: "button", className: "saker-ov-textbtn",
-				onClick: function () { props.onSetTokenDay(""); } }, "恢复区间") : null));
+				onClick: function () { props.onSetTokenDay(""); } }, "恢复区间") : null),
+		h("div", { className: "saker-ov-tokennote saker-ov-tokencapacity", "data-context-state": contextView.status,
+			title: contextView.detail || undefined },
+			h("span", null, "单次上下文"), h("strong", null, contextView.capacityText),
+			h("span", { className: "saker-ov-meta" }, " · " + contextView.eventLabel
+				+ (contextView.detail ? " · " + contextView.detail : ""))));
 	var recentRows = (summary.recentFindings || []).slice(0, 5);
 	var priorityRows = (priority.rows || []).slice(0, 5);
 	var findingRows = findingView === "priority" ? priorityRows : recentRows;
@@ -8559,7 +10541,31 @@ function SakerOverviewV2(props) {
 						row.evidenceHint || (row.evidenceState === "available" ? "查看依据" : "原件未保存"))));
 			})))) : h("p", { className: "saker-ov-empty" },
 			findingView === "priority" ? "暂无待复核发现" : "暂无发现"));
-	return h("div", { className: "saker-ov" }, metricsView, reviewLinks,
+	var runtime = summary.runtimeStatus || {};
+	var localDocuments = runtime.localDocuments || {};
+	var localValue = localDocuments.status === "available"
+		? "索引可读 · " + String(Number(localDocuments.documents) || 0) + " 条"
+		: localDocuments.status === "empty" ? "本机暂无资料" : "索引暂不可读";
+	var runtimeItems = [
+		{ id: "host-authorization", title: "宿主授权",
+			value: (runtime.hostAuthorization && runtime.hostAuthorization.label) || "由桌面宿主管理",
+			note: (runtime.hostAuthorization && runtime.hostAuthorization.note) || "插件不读取或改变授权状态" },
+		{ id: "local-documents", title: "本地正文", value: localValue,
+			note: localDocuments.note || "打开时读取正文并核对版本" },
+		{ id: "internal-text", title: "内网文本服务",
+			value: (runtime.internalTextService && runtime.internalTextService.label) || "未验证",
+			note: (runtime.internalTextService && runtime.internalTextService.note) || "尚无服务端回执" },
+		{ id: "optional-online", title: "可选联网内容",
+			value: (runtime.optionalOnline && runtime.optionalOnline.label) || "未检查",
+			note: (runtime.optionalOnline && runtime.optionalOnline.note) || "失败不阻塞本地资料列表" },
+	];
+	var runtimeStrip = h("section", { className: "saker-ov-runtime", "data-saker-overview": "runtime",
+		"aria-label": "离线与运行能力" }, runtimeItems.map(function (item) {
+			return h("div", { key: item.id, className: "saker-ov-runtime-item", "data-runtime-state": item.id },
+				h("span", { className: "saker-ov-meta" }, item.title), h("strong", null, item.value),
+				h("small", { title: item.note }, item.note));
+		}));
+	return h("div", { className: "saker-ov" }, metricsView, reviewLinks, runtimeStrip,
 		h("div", { className: "saker-ov-charts" }, severityCard, tokenCard),
 		findingsCard);
 }
@@ -8849,6 +10855,7 @@ function SakerDataManagement(props) {
 									onChange: function () { toggleRow(row); } }) : null));
 						}) : h("tr", null, h("td", { colSpan: 5 }, h("div", { className: "saker-wb-empty" }, "没有匹配的记录"))))))));
 }
+var SAKER_WORKBENCH_OPEN_SEQUENCE = 0;
 function SakerWorkbenchPage(props) {
 	var ctx = props.ctx;
 	var pageState = useState("dashboard"), page = pageState[0], setPage = pageState[1];
@@ -8886,12 +10893,15 @@ function SakerWorkbenchPage(props) {
 	var confirmState = useState(false), confirmStop = confirmState[0], setConfirmStop = confirmState[1];
 	var handoffState = useState(null), handoff = handoffState[0], setHandoff = handoffState[1];
 	var listStatesHook = useState({}), listStates = listStatesHook[0], setListStates = listStatesHook[1];
+	var resourceHttpSnapshotRef = useRef("");
+	var resourceHttpSnapshotNoticeState = useState(""), resourceHttpSnapshotNotice = resourceHttpSnapshotNoticeState[0], setResourceHttpSnapshotNotice = resourceHttpSnapshotNoticeState[1];
 	var navPrefState = useState(function () { try { return localStorage.getItem("saker.wb.nav") || ""; } catch (_error) { return ""; } });
 	var navPref = navPrefState[0], setNavPref = navPrefState[1];
 	var rootElState = useState(null), rootEl = rootElState[0], setRootEl = rootElState[1];
 	var widthState = useState(0), containerWidth = widthState[0], setContainerWidth = widthState[1];
 	var rootRows = [];
 	var contentRef = useRef(null);
+	var pendingTabScrollRef = useRef(null);
 	var detailHeadingRef = useRef(null);
 	var detailReturnScrollRef = useRef(0);
 	var scopeComposing = useRef(false);
@@ -8907,12 +10917,91 @@ function SakerWorkbenchPage(props) {
 	var assetMapOriginRef = useRef(null);
 	var routeRestoredRef = useRef(false);
 	var routeKey = "saker.wb.route.v1";
+	function currentRouteScope() {
+		var workspace = props.workspaceId || (props.workspace && (props.workspace.workspaceId || props.workspace.id))
+			|| props.workspaceKey || "";
+		var session = props.sessionId || (props.session && props.session.id) || props.sessionKey || "";
+		return { workspace: String(workspace || ""), session: String(session || "") };
+	}
+	var initialRouteScope = currentRouteScope();
+	var routeScopeRef = useRef(initialRouteScope);
+	var routeScopeSignature = initialRouteScope.workspace + "\0" + initialRouteScope.session;
+	var routeLifecycleRef = useRef(null);
+	var routeScopeChangeRef = useRef(null);
+	var routeFocusTimerRef = useRef(null), routeSaveRef = useRef(null);
+	var routeScopeVersionState = useState(0), routeScopeVersion = routeScopeVersionState[0], setRouteScopeVersion = routeScopeVersionState[1];
+	if (!routeLifecycleRef.current) {
+		routeLifecycleRef.current = {
+			openId: ++SAKER_WORKBENCH_OPEN_SEQUENCE,
+			workspace: initialRouteScope.workspace,
+			session: initialRouteScope.session,
+			navSeq: 0, epoch: 0, scopeVersion: 0, scopeResetPending: false, restorePending: false, ready: false, mounted: true,
+		};
+	} else if (routeScopeRef.current.workspace !== initialRouteScope.workspace
+		|| routeScopeRef.current.session !== initialRouteScope.session) {
+		if (routeLifecycleRef.current.mounted && routeLifecycleRef.current.ready && routeSaveRef.current) routeSaveRef.current();
+		invalidateRouteRestore();
+		routeLifecycleRef.current.ready = false;
+		routeLifecycleRef.current.scopeVersion += 1;
+		routeLifecycleRef.current.scopeResetPending = true;
+		routeScopeChangeRef.current = { from: routeScopeRef.current, to: initialRouteScope };
+		routeScopeRef.current = initialRouteScope;
+	}
+	function invalidateRouteRestore() {
+		var lifecycle = routeLifecycleRef.current;
+		if (!lifecycle) return;
+		lifecycle.navSeq += 1;
+		lifecycle.epoch += 1;
+		lifecycle.restorePending = false;
+		lifecycle.ready = true;
+		if (routeFocusTimerRef.current) {
+			clearTimeout(routeFocusTimerRef.current);
+			routeFocusTimerRef.current = null;
+		}
+	}
+	function routeRestoreCurrent(token) {
+		var lifecycle = routeLifecycleRef.current, scope = routeScopeRef.current;
+		return !!(lifecycle && lifecycle.mounted && token
+			&& lifecycle.openId === token.openId && lifecycle.navSeq === token.navSeq && lifecycle.epoch === token.epoch
+			&& lifecycle.workspace === token.workspace && lifecycle.session === token.session
+			&& scope.workspace === token.workspace && scope.session === token.session);
+	}
+	function routeStorageKey(scope) {
+		if (!scope.workspace && !scope.session) return routeKey;
+		return routeKey + "/" + encodeURIComponent(scope.workspace) + "/" + encodeURIComponent(scope.session);
+	}
+	function readRouteSnapshotText(scope) {
+		try {
+			var scopedKey = routeStorageKey(scope);
+			var scopedValue = localStorage.getItem(scopedKey);
+			if (scopedValue) return scopedValue;
+			if (scopedKey === routeKey) return null;
+			var legacy = localStorage.getItem(routeKey);
+			if (!legacy) return null;
+			var parsed = JSON.parse(legacy);
+			if (String(parsed && parsed.workspace || "") === scope.workspace
+				&& String(parsed && parsed.session || "") === scope.session) return legacy;
+		} catch (_error) {}
+		return null;
+	}
+	function clearRouteSnapshot(scope) {
+		try {
+			var scopedKey = routeStorageKey(scope);
+			localStorage.removeItem(scopedKey);
+			if (scopedKey !== routeKey) localStorage.removeItem(routeKey);
+		} catch (_error) {}
+	}
 	function routeSnapshot() {
+		var scope = routeScopeRef.current;
 		return {
 			page: page, rootId: rootId, selectedRoundId: selectedRoundId,
+			workspace: scope.workspace, session: scope.session,
 			openedRoot: openedRoot ? { rootId: openedRoot.rootId, roundId: openedRoot.roundId,
 				title: openedRoot.title, targetSummary: openedRoot.targetSummary, archived: !!openedRoot.archived } : null,
+			homeTab: homeTab, taskSection: taskSection, roundScope: roundScope,
 			taskTab: taskTab, executionView: executionView, coverageMode: coverageMode,
+			evidenceTab: evidenceTab, resourceTab: resourceTab, assetMapTab: assetMapTab,
+			listStates: Object.assign({}, listStates),
 			selectedStack: selectedStack.filter(function (ref) { return ref && ref.kind && ref.id; }).map(function (ref) {
 				return Object.assign({}, ref, { node: undefined });
 			}),
@@ -8922,53 +11011,152 @@ function SakerWorkbenchPage(props) {
 		};
 	}
 	function saveRoute() {
-		try { if (page === "task" && rootId) localStorage.setItem(routeKey, JSON.stringify(routeSnapshot())); } catch (_error) {}
+		var lifecycle = routeLifecycleRef.current;
+		if (!lifecycle || !lifecycle.ready || lifecycle.scopeResetPending || lifecycle.restorePending) return;
+		var scope = routeScopeRef.current;
+		var scopedKey = routeStorageKey(scope);
+		try {
+			if (page === "task" && rootId) {
+				var text = JSON.stringify(routeSnapshot());
+				localStorage.setItem(scopedKey, text);
+				if (scopedKey !== routeKey) localStorage.setItem(routeKey, text);
+			} else {
+				localStorage.removeItem(scopedKey);
+				if (scopedKey !== routeKey) localStorage.removeItem(routeKey);
+			}
+		} catch (_error) {}
+	}
+	routeSaveRef.current = saveRoute;
+	function resetWorkbenchForScope() {
+		setPage("dashboard"); setHomeTab("overview"); setRoundScope("current");
+		setRootId(""); setSelectedRoundId(""); setOpenedRoot(null);
+		setAssetMapRound(null); setAssetMapKey(""); setAssetMapTab("graph");
+		setTargetSelection(null); setTaskSection("rounds"); setTaskTab("overview");
+		setEvidenceTab("findings"); setResourceTab("http"); setSelectedStack([]);
+		setDetailTab("summary"); setMaterialOffset(0); setExplorationNode(null);
+		setCoverageMode(false); setListStates({}); setNotice(""); setHandoff(null); setConfirmStop(false);
+		taskOriginRef.current = null; targetOriginRef.current = null; assetMapOriginRef.current = null;
+	}
+	function restoreRouteForScope(lifecycle, scope) {
+		var token = { openId: lifecycle.openId, navSeq: lifecycle.navSeq, epoch: lifecycle.epoch,
+			workspace: scope.workspace, session: scope.session };
+		var raw = readRouteSnapshotText(scope);
+		if (!raw) { lifecycle.ready = true; return; }
+		var snapshot;
+		try { snapshot = JSON.parse(raw); } catch (_error) { clearRouteSnapshot(scope); lifecycle.ready = true; return; }
+		if (!snapshot || snapshot.page !== "task" || !snapshot.rootId || Date.now() - Number(snapshot.savedAt || 0) > 86400000
+			|| (snapshot.workspace !== undefined && String(snapshot.workspace) !== scope.workspace)
+			|| (snapshot.session !== undefined && String(snapshot.session) !== scope.session)) {
+			lifecycle.ready = true;
+			return;
+		}
+		lifecycle.restorePending = true;
+		api("workbench.query", { kind: "roots.detail", context: {
+			rootId: snapshot.rootId, roundId: snapshot.selectedRoundId || "", detailMode: "summary",
+		} }).then(function (response) {
+			if (!routeRestoreCurrent(token)) return;
+			lifecycle.restorePending = false;
+			var failure = wbResponseError(response, "读取上次打开的任务失败");
+			if (failure) throw failure;
+			if (!response || response.ok !== true) throw Error("读取上次打开的任务失败");
+			if (!routeRestoreCurrent(token)) return;
+			setPage("task");
+			setRootId(snapshot.rootId);
+			setSelectedRoundId(snapshot.selectedRoundId || "");
+			setOpenedRoot(snapshot.openedRoot || null);
+			setHomeTab(snapshot.homeTab === "projects" || snapshot.homeTab === "rounds" || snapshot.homeTab === "attention" ? snapshot.homeTab : "overview");
+			setTaskSection(["rounds", "projects", "attention"].includes(snapshot.taskSection) ? snapshot.taskSection : "rounds");
+			setRoundScope(snapshot.roundScope === "all" ? "all" : "current");
+			setTaskTab(snapshot.taskTab || "overview");
+			setExecutionView(snapshot.executionView || "records");
+			setCoverageMode(!!snapshot.coverageMode);
+			setEvidenceTab(snapshot.evidenceTab || "findings");
+			setResourceTab(["knowledge", "settings"].includes(snapshot.resourceTab) ? "http" : snapshot.resourceTab || "http");
+			setAssetMapTab(snapshot.assetMapTab === "list" ? "list" : "graph");
+			setListStates(snapshot.listStates && typeof snapshot.listStates === "object" ? snapshot.listStates : {});
+			setSelectedStack(Array.isArray(snapshot.selectedStack) ? snapshot.selectedStack : []);
+			setDetailTab(snapshot.detailTab || "summary");
+			setMaterialOffset(Number(snapshot.materialOffset) || 0);
+			lifecycle.ready = true;
+			setNotice("已恢复上次打开的任务位置。");
+			if (snapshot.focusKey) {
+				returnFocusRef.current = snapshot.focusKey;
+				if (routeFocusTimerRef.current) clearTimeout(routeFocusTimerRef.current);
+				routeFocusTimerRef.current = setTimeout(function () {
+					routeFocusTimerRef.current = null;
+					if (!routeRestoreCurrent(token)) return;
+					focusRow(snapshot.focusKey);
+				}, 1200);
+			}
+		}).catch(function (error) {
+			if (!routeRestoreCurrent(token)) return;
+			lifecycle.restorePending = false;
+			lifecycle.ready = true;
+			clearRouteSnapshot(scope);
+			var message = String(error && error.message ? error.message : error || "");
+			var missing = ["round-not-found", "root-not-found", "session-not-found", "not-found"].indexOf(String(error && error.code || "")) >= 0
+				|| /历史轮次不存在|测试任务不存在|任务不存在|会话不存在|not found/i.test(message);
+			setNotice(missing ? "上次打开的任务已不存在，已回到总览。" : "上次打开的任务暂时无法验证，已回到总览。");
+		});
 	}
 	useEffect(function () {
 		if (routeRestoredRef.current) return;
 		routeRestoredRef.current = true;
+		var lifecycle = routeLifecycleRef.current;
+		lifecycle.mounted = true;
+		var scope = routeScopeRef.current;
+		lifecycle.workspace = scope.workspace;
+		lifecycle.session = scope.session;
+		var cleanup = function () {
+			if (lifecycle.mounted && lifecycle.ready && routeSaveRef.current) routeSaveRef.current();
+			lifecycle.mounted = false;
+			lifecycle.navSeq += 1;
+			lifecycle.epoch += 1;
+			if (routeFocusTimerRef.current) {
+				clearTimeout(routeFocusTimerRef.current);
+				routeFocusTimerRef.current = null;
+			}
+			routeRestoredRef.current = false;
+		};
 		var requested = workbenchSessionIntent;
 		workbenchSessionIntent = null;
 		if (requested) {
+			invalidateRouteRestore();
 			openRoot(requested.rootId, "overview", requested, requested.roundId);
-			return;
+			return cleanup;
 		}
-		try {
-			var snapshot = JSON.parse(localStorage.getItem(routeKey) || "null");
-			if (!snapshot || snapshot.page !== "task" || !snapshot.rootId || Date.now() - Number(snapshot.savedAt || 0) > 86400000) return;
-			api("workbench.query", { kind: "roots.detail", context: {
-				rootId: snapshot.rootId, roundId: snapshot.selectedRoundId || "", detailMode: "summary",
-			} }).then(function (response) {
-				var failure = wbResponseError(response, "读取上次打开的任务失败");
-				if (failure) throw failure;
-				if (!response || response.ok !== true) throw Error("读取上次打开的任务失败");
-				setPage("task");
-				setRootId(snapshot.rootId);
-				setSelectedRoundId(snapshot.selectedRoundId || "");
-				setOpenedRoot(snapshot.openedRoot || null);
-				setTaskTab(snapshot.taskTab || "overview");
-				setExecutionView(snapshot.executionView || "records");
-				setCoverageMode(!!snapshot.coverageMode);
-				setSelectedStack(Array.isArray(snapshot.selectedStack) ? snapshot.selectedStack : []);
-				setDetailTab(snapshot.detailTab || "summary");
-				setMaterialOffset(Number(snapshot.materialOffset) || 0);
-				setNotice("已恢复上次打开的任务位置。");
-				if (snapshot.focusKey) {
-					returnFocusRef.current = snapshot.focusKey;
-					setTimeout(function () { focusRow(snapshot.focusKey); }, 1200);
-				}
-			}).catch(function (error) {
-				try { localStorage.removeItem(routeKey); } catch (_error) {}
-				var message = String(error && error.message ? error.message : error || "");
-				var missing = ["round-not-found", "root-not-found", "session-not-found", "not-found"].indexOf(String(error && error.code || "")) >= 0
-					|| /历史轮次不存在|测试任务不存在|任务不存在|会话不存在|not found/i.test(message);
-				setNotice(missing ? "上次打开的任务已不存在，已回到总览。" : "上次打开的任务暂时无法验证，已回到总览。");
-			});
-		} catch (_error) {}
+		restoreRouteForScope(lifecycle, scope);
+		return cleanup;
 	}, []);
 	useEffect(function () {
+		if (!routeScopeChangeRef.current) return;
+		routeScopeChangeRef.current = null;
+		var lifecycle = routeLifecycleRef.current;
+		var scope = routeScopeRef.current;
+		invalidateRouteRestore();
+		lifecycle.openId = ++SAKER_WORKBENCH_OPEN_SEQUENCE;
+		lifecycle.workspace = scope.workspace;
+		lifecycle.session = scope.session;
+		lifecycle.ready = false;
+		lifecycle.mounted = true;
+		if (routeFocusTimerRef.current) {
+			clearTimeout(routeFocusTimerRef.current);
+			routeFocusTimerRef.current = null;
+		}
+		resetWorkbenchForScope();
+		setRouteScopeVersion(lifecycle.scopeVersion);
+		restoreRouteForScope(lifecycle, scope);
+	}, [routeScopeSignature]);
+	useEffect(function () {
+		var lifecycle = routeLifecycleRef.current;
+		if (lifecycle && lifecycle.scopeResetPending && routeScopeVersion === lifecycle.scopeVersion) {
+			lifecycle.scopeResetPending = false;
+		}
+	});
+	useEffect(function () {
 		saveRoute();
-	}, [page, rootId, selectedRoundId, taskTab, executionView, coverageMode, selectedStack.length, detailTab, materialOffset]);
+	}, [page, rootId, selectedRoundId, homeTab, taskSection, roundScope, taskTab, executionView, coverageMode,
+		selectedStack, evidenceTab, resourceTab, assetMapTab, listStates, detailTab, materialOffset]);
 
 	useEffect(function () {
 		if (!rootEl || typeof ResizeObserver === "undefined") return;
@@ -9031,6 +11219,7 @@ function SakerWorkbenchPage(props) {
 		return Object.assign({ text: "", state: "", status: "", receiptCheck: "", severity: "", verification: "", evidence: "", delivery: "", kind: "", sortBy: "updatedAt", unfiled: false, limit: 50, cursor: "", stack: [] }, listStates[name] || {});
 	}
 	function patchList(name, patch) {
+		invalidateRouteRestore();
 		setListStates(function (previous) {
 			var next = Object.assign({}, previous);
 			next[name] = Object.assign({}, next[name] || {}, patch);
@@ -9152,6 +11341,7 @@ function SakerWorkbenchPage(props) {
 
 	function openRoot(id, tab, row, roundId, focusKey) {
 		if (!id) return;
+		invalidateRouteRestore();
 		var legacyPath = tab === "exploration";
 		var originHasDetail = selectedStack.length > 0;
 		taskOriginRef.current = {
@@ -9194,6 +11384,7 @@ function SakerWorkbenchPage(props) {
 	}
 	function openTarget(selection) {
 		if (!selection || !selection.projectKey || (!selection.targetKey && !selection.targetId)) return;
+		invalidateRouteRestore();
 		var selectionKey = selection.targetGroupKey || ("target:" + selection.projectKey + ":" + (selection.targetId || selection.targetKey));
 		targetOriginRef.current = {
 			page: page, homeTab: homeTab, taskSection: taskSection, rootId: rootId,
@@ -9221,6 +11412,7 @@ function SakerWorkbenchPage(props) {
 		setNotice('');
 	}
 	function backToTargetDirectory() {
+		invalidateRouteRestore();
 		var origin = targetOriginRef.current || {};
 		if (origin.page === "tasks") {
 			setPage("tasks");
@@ -9251,6 +11443,7 @@ function SakerWorkbenchPage(props) {
 		openRoot(row.rootId, "exploration", row, row.archived ? row.roundId : '');
 	}
 	function switchTaskRound(roundId) {
+		invalidateRouteRestore();
 		var rows = taskRoundsQuery.data || [];
 		var row = rows.find(function (item) { return String(item.roundId || "") === String(roundId || ""); });
 		if (!row) return;
@@ -9269,6 +11462,9 @@ function SakerWorkbenchPage(props) {
 		setFocusRequest("task-round:" + String(row.roundId || row.rootId));
 	}
 	function selectTaskView(view) {
+		invalidateRouteRestore();
+		var scrollTop = contentRef.current ? contentRef.current.scrollTop : 0;
+		pendingTabScrollRef.current = scrollTop;
 		setTaskTab(view === "exploration" ? "execution" : view === "coverage" ? "assets" : view);
 		if (view === "exploration") setExecutionView("path");
 		if (view === "execution" && executionView === "path") setExecutionView("records");
@@ -9286,6 +11482,7 @@ function SakerWorkbenchPage(props) {
 		}) || null;
 	}
 	function openAssetMap(owner, round, row, focusKey) {
+		invalidateRouteRestore();
 		var targetRow = row || findRoundRow(owner, round);
 		var mapRoundId = String(round || targetRow?.roundId || "");
 		if (page === "assetmap") return;
@@ -9313,6 +11510,7 @@ function SakerWorkbenchPage(props) {
 		resetList("assetmap");
 	}
 	function backFromAssetMap() {
+		invalidateRouteRestore();
 		var origin = assetMapOriginRef.current;
 		assetMapOriginRef.current = null;
 		if (!origin) {
@@ -9343,6 +11541,7 @@ function SakerWorkbenchPage(props) {
 		setFocusRequest(origin.focusKey || "__restore-scroll__");
 	}
 	function backFromTask() {
+		invalidateRouteRestore();
 		var origin = taskOriginRef.current;
 		setPage(origin && origin.page ? origin.page : "tasks");
 		if (origin) {
@@ -9367,8 +11566,24 @@ function SakerWorkbenchPage(props) {
 			setFocusRequest((origin.selectedStack || []).length
 				? "__restore-scroll__"
 				: (origin.focusKey || returnFocusRef.current));
+		} else {
+			setRootId("");
+			setSelectedRoundId("");
+			setOpenedRoot(null);
+			setSelectedStack([]);
+			setDetailTab("summary");
+			setMaterialOffset(0);
+			setHandoff(null);
+			returnScrollRef.current = 0;
+			setFocusRequest(returnFocusRef.current || "__restore-scroll__");
 		}
-		if (!origin) setTaskTab("overview");
+		if (!origin) {
+			setTaskTab("overview");
+			setHomeTab("overview");
+			setTaskSection("rounds");
+		}
+		setNotice("");
+		setConfirmStop(false);
 		setExplorationNode(null);
 	}
 	function openConversationFor(id) {
@@ -9382,6 +11597,7 @@ function SakerWorkbenchPage(props) {
 		openConversationFor(rootId);
 	}
 	function pushRef(ref, initialTab) {
+		invalidateRouteRestore();
 		var key = wbSelectionKey(ref);
 		var nextTab = initialTab || "summary";
 		if (!selectedStack.length) {
@@ -9401,6 +11617,7 @@ function SakerWorkbenchPage(props) {
 		setDetailTab(nextTab);
 	}
 	function changeDetailTab(value) {
+		invalidateRouteRestore();
 		setDetailTab(value);
 		setSelectedStack(function (previous) {
 			if (!previous.length) return previous;
@@ -9410,6 +11627,7 @@ function SakerWorkbenchPage(props) {
 		});
 	}
 	function changeMaterialOffset(value) {
+		invalidateRouteRestore();
 		setMaterialOffset(value);
 		setSelectedStack(function (previous) {
 			if (!previous.length) return previous;
@@ -9419,6 +11637,7 @@ function SakerWorkbenchPage(props) {
 		});
 	}
 	function closeDetail() {
+		invalidateRouteRestore();
 		var returningToList = selectedStack.length === 1;
 		var closingRef = selectedStack.length ? selectedStack[selectedStack.length - 1] : null;
 		var remainingRef = selectedStack.length > 1 ? selectedStack[selectedStack.length - 2] : null;
@@ -9515,6 +11734,7 @@ function SakerWorkbenchPage(props) {
 			.catch(function (error) { showVisibleNotice("无法确认这条记录所属任务：" + wbErrorText(error)); });
 	}
 	function onNavigate(id) {
+		invalidateRouteRestore();
 		if (id === "conversation") { openConversation(); return; }
 		if (id === "assetmap") {
 			assetMapOriginRef.current = null;
@@ -9563,6 +11783,7 @@ function SakerWorkbenchPage(props) {
 		if (id !== "task") setHandoff(null);
 	}
 	function openDataManagement(projectKey) {
+		invalidateRouteRestore();
 		setManageProject(String(projectKey || ""));
 		setPage("resources");
 		setResourceTab("data");
@@ -9571,7 +11792,10 @@ function SakerWorkbenchPage(props) {
 		setNotice("");
 	}
 	function changeRoundScope(value) {
+		invalidateRouteRestore();
 		setRoundScope(value);
+		resourceHttpSnapshotRef.current = "";
+		setResourceHttpSnapshotNotice("");
 		setSelectedStack([]);
 		setDetailTab("summary");
 		resetList("tasks");
@@ -9703,10 +11927,16 @@ function SakerWorkbenchPage(props) {
 			history: roundScope === "current" ? "" : "all", scope: roundScope },
 		page: { limit: taskList.limit, cursor: taskList.cursor },
 	});
-	var dashboard = useWorkbenchQuery("dashboard.summary", {
+	var dashboardContext = {
 		timezone: (function () { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_error) { return ""; } })(),
 		scope: roundScope,
-	}, tick, page === "dashboard" || (page === "tasks" && taskSection === "projects"));
+	};
+	if (selectedRef && selectedRef.rootId) {
+		dashboardContext.sessionId = selectedRef.rootId;
+		if (selectedRef.roundId) dashboardContext.roundId = selectedRef.roundId;
+	}
+	var dashboard = useWorkbenchQuery("dashboard.summary", dashboardContext, tick,
+		page === "dashboard" || (page === "tasks" && taskSection === "projects"));
 	var targetContext = targetSelection ? {
 		projectKey: targetSelection.projectKey, targetKey: targetSelection.targetKey,
 		targetId: targetSelection.targetId, environmentId: targetSelection.environmentId || "",
@@ -9771,6 +12001,13 @@ function SakerWorkbenchPage(props) {
 		page === "resources" && resourceTab === "http",
 		{ filter: { text: resourceHttpList.text, status: resourceHttpList.status, receiptCheck: resourceHttpList.receiptCheck },
 			page: { limit: resourceHttpList.limit, cursor: resourceHttpList.cursor } });
+	useEffect(function () {
+		var current = resourceHttpQuery.meta && resourceHttpQuery.meta.snapshotId;
+		if (!current) return;
+		var prior = resourceHttpSnapshotRef.current;
+		if (prior && prior !== current) setResourceHttpSnapshotNotice("HTTP 记录数据已更新；列表与统计已按当前快照刷新。");
+		resourceHttpSnapshotRef.current = current;
+	}, [page, resourceTab, resourceHttpQuery.meta && resourceHttpQuery.meta.snapshotId]);
 	var resourceFilesList = listStateFor("resources.files");
 	var resourceFilesQuery = useWorkbenchQuery("assets.list",
 		{ rootId: rootId, roundId: resourceRoundId, scope: rootId ? "all" : roundScope }, tick,
@@ -9788,8 +12025,9 @@ function SakerWorkbenchPage(props) {
 		|| "";
 	var taskRoundsQuery = useWorkbenchQuery("roots.list", {}, tick, (page === "task" || page === "resources") && !!rootId,
 		{ filter: { text: rootId, history: "all" }, page: { limit: 100 } });
-	var reviewQuery = useWorkbenchQuery("review.summary", { rootId: rootId }, tick,
-		page === "task" && taskTab === "overview" && !!rootId && taskDetail.data?.historical !== true);
+	var taskKeyFindingsQuery = useWorkbenchQuery("findings.list", { rootId: rootId, roundId: taskRoundId }, tick,
+		page === "task" && taskTab === "overview" && !!rootId && !!taskRoundId,
+		{ sort: { by: "severity" }, page: { limit: 4 } });
 	var executionViewState = useState("records"), executionView = executionViewState[0], setExecutionView = executionViewState[1];
 	var usageCursorState = useState(""), usageCursor = usageCursorState[0], setUsageCursor = usageCursorState[1];
 	var usageQuery = useWorkbenchQuery("usage.round", { rootId: rootId, roundId: taskRoundId }, tick,
@@ -9816,6 +12054,17 @@ function SakerWorkbenchPage(props) {
 		page === "task" && taskTab === "execution" && executionView === "path" && !!rootId && !!taskRoundId);
 	var graphScreen = page === "assetmap" || (page === "task" &&
 		((taskTab === "execution" && executionView === "path") || (taskTab === "assets" && coverageMode)));
+	useEffect(function () {
+		var target = pendingTabScrollRef.current;
+		var node = contentRef.current;
+		if (target === null || target === undefined || !node) return;
+		var max = Math.max(0, node.scrollHeight - node.clientHeight);
+		if (target > 0 && max === 0) return;
+		node.scrollTop = Math.min(target, max);
+		pendingTabScrollRef.current = null;
+	}, [taskTab, taskKeyFindingsQuery.loading, taskKeyFindingsQuery.data, taskFindingsQuery.loading,
+		taskFindingsQuery.data, taskExecution.loading, taskExecution.data, taskAssets.loading,
+		taskAssets.data, coverage.loading, coverage.data, exploration.loading, exploration.data]);
 	var findingDetail = useWorkbenchQuery("findings.detail",
 		{ rootId: selectedRef && selectedRef.kind === "finding" ? (selectedRef.rootId || rootId) : "",
 			findingId: selectedRef && selectedRef.kind === "finding" ? selectedRef.id : "",
@@ -9838,13 +12087,15 @@ function SakerWorkbenchPage(props) {
 		? wbQueryNotices([targetSummaryQuery, targetQuery, findingDetail, executionDetail, materialDetail])
 		: page === "assetmap"
 		? wbQueryNotices([assetMapQuery, findingDetail, executionDetail, materialDetail])
+		: page === "resources"
+		? wbQueryNotices([roots, taskQuery, resourceHttpQuery, resourceFilesQuery, capabilitiesQuery, diagnosticsQuery, logsQuery])
 		: wbQueryNotices(page === "task"
-		? [taskDetail, reviewQuery, usageQuery, taskFindingsQuery, taskExecution, taskAssets, coverage, exploration, findingDetail, executionDetail, materialDetail]
+		? [taskDetail, taskKeyFindingsQuery, usageQuery, taskFindingsQuery, taskExecution, taskAssets, coverage, exploration, findingDetail, executionDetail, materialDetail]
 		: [roots, scopeQuery, taskQuery, dashboard, attentionQuery, evidenceQuery, capabilitiesQuery, diagnosticsQuery, logsQuery]);
 	var pageRetryBusy = !!(roots.loading || taskQuery.loading || dashboard.loading || attentionQuery.loading
 		|| targetSummaryQuery.loading || targetQuery.loading
 		|| assetMapQuery.loading
-		|| evidenceQuery.loading || taskDetail.loading || reviewQuery.loading || taskExecution.loading
+		|| evidenceQuery.loading || taskDetail.loading || taskKeyFindingsQuery.loading || taskExecution.loading
 		|| taskAssets.loading || coverage.loading || exploration.loading || findingDetail.loading
 		|| executionDetail.loading || materialDetail.loading);
 
@@ -9936,6 +12187,7 @@ function SakerWorkbenchPage(props) {
 				onCompositionEnd: function (event) { scopeComposing.current = false; setScopeDraft(null); setScopeText(event.target.value); } }),
 			h("select", { value: rootId, "aria-label": "选择测试任务",
 				onChange: function (event) {
+					invalidateRouteRestore();
 					setRootId(event.target.value);
 					setSelectedRoundId("");
 					setEvidenceTaskLevel(false);
@@ -10064,7 +12316,9 @@ function SakerWorkbenchPage(props) {
 				inspector),
 			hint ? h("div", { className: "saker-wb-mocknote" }, hint) : null);
 	}
-	function openFinding(id, owner, roundId) { pushRef({ kind: "finding", id: id, rootId: owner || rootId, roundId: roundId || "" }); }
+	function openFinding(id, owner, roundId, initialTab) {
+		pushRef({ kind: "finding", id: id, rootId: owner || rootId, roundId: roundId || "" }, initialTab || "summary");
+	}
 	function openTraffic(row) { pushRef({ kind: "http", id: row.id, rootId: row.rootId, roundId: row.roundId || "", summary: row.method + " " + row.url }); }
 	function openAsset(row) {
 		if (row.kind === "material" || row.kind === "file") {
@@ -10173,8 +12427,8 @@ function SakerWorkbenchPage(props) {
 		pageContent = h(SakerHandoffPanel, { state: handoff, task: task, headingRef: detailHeadingRef,
 			onClose: closeHandoff, onRetry: openHandoff,
 			onDownload: downloadHandoff, downloading: busy === "delivery.download",
-			onOpenFindings: function () { closeHandoff(); setPage("task"); setTaskTab("findings"); setSelectedStack([]); },
-			onOpenAssets: function () { closeHandoff(); setPage("task"); setTaskTab("assets"); setSelectedStack([]); } });
+			onOpenFindings: function () { invalidateRouteRestore(); closeHandoff(); setPage("task"); setTaskTab("findings"); setSelectedStack([]); },
+			onOpenAssets: function () { invalidateRouteRestore(); closeHandoff(); setPage("task"); setTaskTab("assets"); setSelectedStack([]); } });
 	} else if (page === "dashboard") {
 		var summary = dashboard.data || {};
 		var directory = summary.directory || { projects: [], unfiled: { rounds: 0 } };
@@ -10196,7 +12450,7 @@ function SakerWorkbenchPage(props) {
 					"aria-selected": homeTab === item.id ? "true" : "false",
 					className: "saker-wb-tab" + (homeTab === item.id ? " active" : ""),
 					"data-saker-home-tab": item.id,
-					onClick: function () { setHomeTab(item.id); setSelectedStack([]); setExplorationNode(null); } }, item.label);
+					onClick: function () { invalidateRouteRestore(); setHomeTab(item.id); setSelectedStack([]); setExplorationNode(null); } }, item.label);
 			}));
 		var visibleHomeTabs = homeTab === "overview" ? null : homeTabs;
 		if (!dashboard.data && !dashboard.error) {
@@ -10215,9 +12469,15 @@ function SakerWorkbenchPage(props) {
 				}
 				homeBody = h(SakerOverviewV2, { summary: summary, tokenDay: tokenDay,
 					onSetTokenDay: setTokenDay,
+					tokenLoading: dashboard.loading === true,
+					tokenError: dashboard.data && dashboard.error ? dashboard.error : "",
+					onRetryTokens: refresh,
 					onOpenFindings: openGlobalFindings,
 					onOpenAssets: function () { onNavigate("assetmap"); },
 					onOpenHttp: function () {
+						resourceHttpSnapshotRef.current = dashboard.data && dashboard.data.activityCounts
+							&& dashboard.data.activityCounts.http && dashboard.data.activityCounts.http.snapshotId || "";
+						setResourceHttpSnapshotNotice("");
 						setRootId("");
 						setSelectedRoundId("");
 						setOpenedRoot(null);
@@ -10231,15 +12491,7 @@ function SakerWorkbenchPage(props) {
 						if (focusKey) returnFocusRef.current = focusKey;
 					},
 					onOpenOriginal: function (row, focusKey) {
-						var request = wbFindingRequestRef(row);
-						if (!request) {
-							openFinding(row.findingId, row.sessionId, row.roundId);
-							if (focusKey) returnFocusRef.current = focusKey;
-							return;
-						}
-						pushRef({ kind: "http", id: request.id,
-							rootId: row.sessionId || "", roundId: row.roundId || "",
-							summary: row.title || request.id });
+						openFinding(row.findingId || row.id, row.sessionId || row.rootId || rootId, row.roundId || "", "evidence");
 						if (focusKey) returnFocusRef.current = focusKey;
 					} });
 			} else if (homeTab === "projects") {
@@ -10270,6 +12522,7 @@ function SakerWorkbenchPage(props) {
 						summary.unfiledRounds ? h("div", { className: "saker-wb-actions" },
 							h("span", { className: "saker-wb-sub" }, summary.unfiledRounds + " 个未归属轮次"),
 							h("button", { type: "button", className: "saker-wb-btn primary", onClick: function () {
+								invalidateRouteRestore();
 								setHomeTab("rounds");
 								resetList("tasks", { text: "", state: "", unfiled: true });
 							} }, "查看未归属轮次")) : null));
@@ -10386,7 +12639,7 @@ function SakerWorkbenchPage(props) {
 				[["rounds", "轮次"], ["assets", "资产与文件"], ["findings", "发现"]].map(function (item) {
 					return h("button", { key: item[0], type: "button", role: "tab", "aria-selected": targetTab === item[0] ? "true" : "false",
 						className: "saker-wb-tab" + (targetTab === item[0] ? " active" : ""),
-						onClick: function () { setTargetTab(item[0]); setSelectedStack([]); } }, item[1]);
+						onClick: function () { invalidateRouteRestore(); setTargetTab(item[0]); setSelectedStack([]); } }, item[1]);
 				})),
 			targetBody);
 	} else if (page === "tasks") {
@@ -10396,6 +12649,7 @@ function SakerWorkbenchPage(props) {
 					"aria-selected": taskSection === item[0] ? "true" : "false",
 					className: "saker-wb-tab" + (taskSection === item[0] ? " active" : ""),
 					onClick: function () {
+						invalidateRouteRestore();
 						setTaskSection(item[0]);
 						setSelectedStack([]);
 						setExplorationNode(null);
@@ -10434,6 +12688,7 @@ function SakerWorkbenchPage(props) {
 						taskSummary.unfiledRounds ? h("div", { className: "saker-wb-actions" },
 							h("span", { className: "saker-wb-sub" }, taskSummary.unfiledRounds + " 个未归属轮次"),
 							h("button", { type: "button", className: "saker-wb-btn primary", onClick: function () {
+								invalidateRouteRestore();
 								setTaskSection("rounds");
 								resetList("tasks", { text: "", state: "", unfiled: true });
 							} }, "查看未归属轮次")) : null));
@@ -10500,13 +12755,9 @@ function SakerWorkbenchPage(props) {
 				},
 				onSelect: openFinding,
 				onOpenOriginal: function (row) {
-					var request = wbFindingRequestRef(row);
-					if (!request) { openFinding(row.findingId, row.sessionId, row.roundId); return; }
 					returnFocusRef.current = "finding:" + String(row.sessionId || row.rootId || rootId) + ":" +
 						String(row.roundId || "") + ":" + String(row.findingId || row.id);
-					pushRef({ kind: "http", id: request.id,
-						rootId: row.sessionId || row.rootId || "", roundId: row.roundId || "",
-						summary: row.title || request.id });
+					openFinding(row.findingId || row.id, row.sessionId || row.rootId || rootId, row.roundId || "", "evidence");
 				} });
 		} else if (evidenceTab === "traffic") {
 		table = h(SakerTrafficTable, { rows: records, selectedKey: selectedRef && selectedRef.kind === "http" ? selectionKey : "",
@@ -10587,7 +12838,7 @@ function SakerWorkbenchPage(props) {
 				SAKER_EVIDENCE_TABS_V2.map(function (tab) {
 					return h("button", { key: tab.id, type: "button", role: "tab", "aria-selected": evidenceTab === tab.id ? "true" : "false",
 						className: "saker-wb-tab" + (evidenceTab === tab.id ? " active" : ""),
-						onClick: function () { setEvidenceTab(tab.id); setSelectedStack([]); } }, tab.label);
+						onClick: function () { invalidateRouteRestore(); setEvidenceTab(tab.id); setSelectedStack([]); } }, tab.label);
 				})),
 			evidenceTaskLevel && evidenceTab === "findings" ? h("div", { className: "saker-wb-notice warn" },
 				h("span", null, "任务级发现：包含未归属当前轮的记录。"),
@@ -10659,6 +12910,7 @@ function SakerWorkbenchPage(props) {
 				|| (row.startedAt ? "轮次 " + wbTime(row.startedAt) : "未归属");
 		}
 		function selectAsset(id) {
+		invalidateRouteRestore();
 			setAssetMapKey(id);
 			setSelectedStack([]);
 		}
@@ -10668,6 +12920,7 @@ function SakerWorkbenchPage(props) {
 		var canReturnToSource = !!sourcePage;
 		var mapActions = selectedRef ? null : h("div", { className: "saker-wb-row" },
 			rootId ? h("button", { type: "button", className: "saker-wb-btn", onClick: function () {
+				invalidateRouteRestore();
 				setRootId(""); setSelectedRoundId(""); setAssetMapKey(""); setSelectedStack([]);
 				resetList("assetmap");
 			} }, "全部资产") : null,
@@ -10712,7 +12965,7 @@ function SakerWorkbenchPage(props) {
 						return h("button", { key: item[0], type: "button", role: "tab",
 							"aria-selected": assetMapTab === item[0] ? "true" : "false",
 							className: "saker-wb-tab" + (assetMapTab === item[0] ? " active" : ""),
-							onClick: function () { setAssetMapTab(item[0]); } }, item[1]);
+							onClick: function () { invalidateRouteRestore(); setAssetMapTab(item[0]); } }, item[1]);
 					})) : null,
 				assetBody));
 		pageContent = h("div", { className: "saker-wb-page saker-asset-page" },
@@ -10724,6 +12977,15 @@ function SakerWorkbenchPage(props) {
 		if (resourceTab === "data") resourceBody = h(SakerDataManagement, { ctx: ctx, tick: tick, projectKey: manageProject,
 			onChanged: refresh });
 		else if (resourceTab === "diagnostics") {
+			if (!diagnosticsQuery.data) {
+				resourceBody = h("div", { className: "saker-wb-with-gap" },
+					h("section", { className: "saker-wb-band" },
+						h("div", { className: "saker-wb-bandhead" }, h("h2", null, "版本信息")),
+						h("div", { className: "saker-wb-cardbody" },
+							diagnosticsQuery.error
+								? h(SakerQueryError, { state: diagnosticsQuery, label: "诊断", scope: "当前 Host", onRetry: refresh })
+								: h(SakerInspectorLoading, { label: "读取诊断数据…" }))));
+			} else {
 			var diagnostics = diagnosticsQuery.data || {};
 			var plugin = diagnostics.plugin || {};
 			var install = diagnostics.desktopInstall || null;
@@ -10770,6 +13032,7 @@ function SakerWorkbenchPage(props) {
 								h(SakerQueryError, { state: logsQuery, label: "诊断记录", scope: rootId, onRetry: refresh }),
 								logsQuery.loading && !logsQuery.data ? h(SakerInspectorLoading, { label: "读取执行日志…" }) :
 									h(SakerLogsList, { rows: logsQuery.data || [], rootSelected: true })))));
+			}
 		} else if (resourceTab === "http") {
 			resourceBody = h("section", { className: "saker-wb-band saker-wb-listing" },
 				h(SakerListToolbar, { text: resourceHttpList.text,
@@ -10796,6 +13059,9 @@ function SakerWorkbenchPage(props) {
 					pagination: renderPager("resources.http", resourceHttpQuery, resourceHttpList.stack.length > 0, true, true) }),
 				h(SakerQueryError, { state: resourceHttpQuery, label: "HTTP 记录",
 					scope: rootId ? currentScopeLabel() : wbRoundScopeLabel(roundScope) + " · 全部测试任务", onRetry: refresh }),
+				resourceHttpSnapshotNotice ? h("div", { className: "saker-wb-notice", role: "status" },
+					h("span", null, resourceHttpSnapshotNotice),
+					h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setResourceHttpSnapshotNotice(""); } }, "关闭")) : null,
 				!resourceHttpQuery.data && !resourceHttpQuery.error ? h(SakerInspectorLoading, { label: "读取 HTTP 记录…" }) :
 					h(SakerTrafficTable, { rows: resourceHttpQuery.data || [],
 						filtered: !!(resourceHttpList.text || resourceHttpList.status || resourceHttpList.receiptCheck),
@@ -10844,6 +13110,7 @@ function SakerWorkbenchPage(props) {
 			h("span", null, "轮次"),
 			h("select", { value: resourceRoundId, "aria-label": "选择资源页轮次",
 				onChange: function (event) {
+					invalidateRouteRestore();
 					var value = event.target.value;
 					var row = resourceRounds.find(function (item) { return String(item.roundId || "") === String(value); });
 					setOpenedRoot(row || null);
@@ -10868,7 +13135,7 @@ function SakerWorkbenchPage(props) {
 				SAKER_RESOURCE_TABS_V2.map(function (tab) {
 					return h("button", { key: tab.id, type: "button", role: "tab", "aria-selected": resourceTab === tab.id ? "true" : "false",
 						className: "saker-wb-tab" + (resourceTab === tab.id ? " active" : ""),
-						onClick: function () { setResourceTab(tab.id); resetList("resources." + tab.id); setSelectedStack([]); } }, tab.label);
+						onClick: function () { invalidateRouteRestore(); setResourceTab(tab.id); resetList("resources." + tab.id); setSelectedStack([]); } }, tab.label);
 				})),
 			selectedRef
 				? renderWorkgrid(h("div", { className: "saker-wb-with-gap" }, resourceBody), inspector, "资源详情在右侧打开，不会重放请求。")
@@ -11012,87 +13279,66 @@ function SakerWorkbenchPage(props) {
 			else if (taskDetail.error && !taskDetail.data) body = h(SakerQueryError, { state: taskDetail, label: "测试任务", scope: rootId, onRetry: refresh });
 			else if (taskTab === "overview") {
 				var gaps = currentTask.overview?.gaps || [];
-				var settlement = currentTask.roles?.settlementPending || 0;
-				var taskEnded = ["ended", "stopped", "failed", "completed", "cancelled"].includes(currentRoot.businessState)
-					|| currentRoot.controlState === "completed";
-				var nextTitle = taskEnded && !gaps.length && !settlement ? "本次测试已结束，没有待处理事项"
-					: currentRoot.attention?.reason || (gaps.length ? "仍缺 " + gaps.length + " 项证据或范围条件" :
-					settlement ? "有 " + settlement + " 个并行任务待释放" :
-					currentRoot.businessState === "turn-ended" ? "本回合已结束，等待下一步" : "按当前范围继续核实");
-				function focusReviewRecords() {
-					var node = contentRef.current && contentRef.current.querySelector("[data-saker-review-summary]");
-					if (node) {
-						node.scrollIntoView?.({ block: "start" });
-						var trigger = node.querySelector("button");
-						if (trigger) trigger.focus({ preventScroll: true });
-					}
+				var overviewFindings = taskKeyFindingsQuery.data || [];
+				var overviewFindingTotal = Number(taskKeyFindingsQuery.meta && taskKeyFindingsQuery.meta.page
+					? taskKeyFindingsQuery.meta.page.total : overviewFindings.length) || 0;
+				function compactFindingText(value, max) {
+					return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
 				}
-				var reviewData = reviewQuery.data || {};
-				var reviewGroups = reviewData.items || [];
-				var reviewBand = h("section", { className: "saker-wb-band", style: { gridColumn: "1 / -1" },
-					tabIndex: -1, "data-saker-review-summary": "1" },
-					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "隔天复核摘要"),
-						h("span", { className: "saker-wb-chip" + (reviewData.state === "paused" ? " warn" : "") },
-							reviewData.reasonLabel || (reviewQuery.loading ? "读取中…" : "状态未知")),
-						reviewQuery.loading && reviewQuery.data ? h("span", { className: "saker-wb-sub" }, "正在更新…") : null,
-						h("button", { type: "button", className: "saker-wb-btn", onClick: refresh }, "刷新")),
-					h("div", { className: "saker-wb-cardbody" },
-						reviewQuery.error && !reviewQuery.data
-							? h(SakerQueryError, { state: reviewQuery, label: "复核摘要", scope: rootId, onRetry: refresh })
-							: (!reviewGroups.length
-								? h("p", { className: "saker-wb-sub" }, reviewData.emptyLabel || "暂无已核对记录")
-								: h("div", { style: { display: "grid", gap: "8px" } }, reviewGroups.map(function (group) {
-									return h("div", { key: group[0].group },
-										h("h3", { style: { margin: "4px 0" } }, group[0].groupLabel),
-										h("div", { className: "saker-wb-linklist" }, group.map(function (item) {
-										return h("div", { key: item.group + ":" + item.kind + ":" + item.id, className: "saker-wb-linkrow saker-review-linkrow" },
-												h("span", { className: "saker-wb-cell-main" },
-													h("span", null, item.title || item.id),
-													h("span", { className: "saker-wb-sub" }, " · " + (item.hint || item.groupLabel))),
-												h("button", { type: "button", className: "saker-wb-btn",
-													onClick: function () { openReviewItem(item); } },
-													item.kind === "command" ? "查看操作记录" : item.kind === "http" ? "查看回执" : (item.evidenceHint || "看依据")));
-										})));
-								}))),
-						reviewData.reasonDetail ? h("p", { className: "saker-wb-sub" }, "状态代码：" + reviewData.reasonDetail) : null,
-						h("p", { className: "saker-wb-sub" }, "只读当前任务记录；打开、刷新或跳转不会调用模型、重放请求或写入复核。")));
-				if (historical) reviewBand = h("section", { className: "saker-wb-band", style: { gridColumn: "1 / -1" }, "data-saker-historical-review": "1" },
-					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "历史轮次复盘"), h("span", { className: "saker-wb-chip warn" }, "只读快照")),
-					h("div", { className: "saker-wb-cardbody" },
-						h("p", { className: "saker-wb-sub" }, "当前页只读取该轮已保存的发现、资产与原件归属；不加载当前轮的复核摘要或运行状态。")));
-				body = h("div", { className: "saker-wb-taskgrid" }, reviewBand,
-					h("section", { className: "saker-wb-band" },
-						h("div", { className: "saker-wb-bandhead" }, h("h2", null, "下一步"), h("span", { className: "saker-wb-chip " + wbBusinessTone(currentRoot.businessState) }, wbBusinessLabel(currentRoot.businessState))),
-						h("div", { className: "saker-wb-actions" },
-							h("div", { className: "saker-wb-actionrow" },
-								h("div", null, h("strong", null, nextTitle),
-									h("p", null, wbReasonLabel(currentTask.status?.reason) +
-										(gaps.length ? "；具体缺口见资产与文件。" : "。"))),
-								h("div", { className: "saker-wb-row" },
-									h("button", { type: "button", className: "saker-wb-btn", "data-saker-action": "view-gaps",
-										onClick: function () { setTaskTab("assets"); } }, "查看未测与受阻项"),
-									h("button", { type: "button", className: "saker-wb-btn", "data-saker-action": "view-reviews",
-										onClick: focusReviewRecords }, "查看复核记录")))),
-						gaps.length ? h("div", { className: "saker-wb-gap-list" }, gaps.slice(0, 4).map(function (gap, index) {
-							return h("p", { key: index }, (gap.endpoint || "范围") + "： " + (gap.missing || []).join("、"));
-						})) : null),
-					h("section", { className: "saker-wb-band" },
-			h("div", { className: "saker-wb-bandhead" }, h("h2", null, "本轮汇总")),
-						h("dl", { className: "saker-wb-metadl" },
-							h("dt", null, "业务状态"), h("dd", null, wbBusinessLabel(currentRoot.businessState)),
-							h("dt", null, "结果"), h("dd", null, "验证 " + (currentRoot.outcomeSummary?.verified || 0) + " · 待确认 " + (currentRoot.outcomeSummary?.pending || 0)),
-							h("dt", null, "范围"), h("dd", null, currentRoot.targetSummary || "未记录"),
-							h("dt", null, "用时"), h("dd", null, wbDurationText(currentRoot.duration?.elapsedMs) +
-								(currentRoot.duration?.cappedBy === "deadline" ? "（已到时间上限）" : "")),
-							h("dt", null, "用量"), h("dd", null, "工具 " + (currentTask.cost?.toolCalls ?? currentTask.policy?.used?.toolCalls ?? 0) +
-								" 次 · 模型 " + (currentTask.cost?.modelCalls ?? currentTask.policy?.used?.modelCalls ?? 0) + " 次" +
-								(currentTask.cost?.totalTokens != null ? " · 合计 " + currentTask.cost.totalTokens + " tokens" : "") +
-								(currentTask.cost?.cacheReadTokens != null ? " · 缓存读 " + currentTask.cost.cacheReadTokens : "") +
-								(currentTask.cost?.cacheWriteTokens != null ? " · 缓存写 " + currentTask.cost.cacheWriteTokens : "") +
-								(currentTask.cost?.unknownUsageCalls ? " · 未知用量 " + currentTask.cost.unknownUsageCalls + " 次" : "")),
-							h("dt", null, "身份"), h("dd", null, "由每次请求记录；概览不会猜测账号")),
-						h("div", { className: "saker-wb-bandfoot" },
-							h("small", null, "普通回合结束不会自动进入待办事项。"))));
+				var findingSummaryParts = [
+					"已验证 " + Number(currentRoot.outcomeSummary?.verified || 0),
+					"待复核 " + Number(currentRoot.outcomeSummary?.pending || 0)
+				];
+				if (overviewFindingTotal) findingSummaryParts.push("共 " + overviewFindingTotal + " 条");
+				if (gaps.length) findingSummaryParts.push("另有 " + gaps.length + " 项范围或证据缺口");
+				if (historical) findingSummaryParts.push("历史只读");
+				var keyFindingsBand = h("section", { className: "saker-wb-band saker-task-keyfindings",
+					style: { gridColumn: "1 / -1" }, "data-saker-key-findings": "1" },
+					h("div", { className: "saker-wb-bandhead" },
+						h("div", null, h("h2", null, "关键发现"), h("small", null, findingSummaryParts.join(" · "))),
+						h("button", { type: "button", className: "saker-wb-btn",
+							onClick: function () { selectTaskView("findings"); } }, "全部发现 →")),
+					h("div", { className: "saker-wb-cardbody saker-task-keyfindings-body" },
+						h(SakerQueryError, { state: taskKeyFindingsQuery, label: "关键发现", scope: currentRoot.title || rootId, onRetry: refresh }),
+						!taskKeyFindingsQuery.data && !taskKeyFindingsQuery.error
+							? h(SakerInspectorLoading, { label: "读取本轮发现…" })
+							: overviewFindings.length
+								? h("div", { className: "saker-task-finding-list" }, overviewFindings.map(function (row) {
+									var findingId = row.findingId || row.id;
+									var owner = row.sessionId || row.rootId || rootId;
+									var round = row.roundId || taskRoundId;
+									var refCount = Array.isArray(row.evidenceRefs) ? row.evidenceRefs.length : 0;
+									var how = compactFindingText(row.summary || row.description, 180)
+										|| (refCount ? "已记录 " + refCount + " 条依据引用；打开详情查看请求、响应或来源。"
+											: "未记录发现过程，也没有可读依据引用。");
+									var use = compactFindingText(row.impact || row.chain, 180)
+										|| (row.delivery && row.delivery.ready
+											? "已有可交付依据；打开详情查看复现步骤与交付条件。"
+											: row.delivery ? "尚未满足交付条件；打开详情核对缺失证据。"
+												: "未记录影响或利用路径；打开详情核对已有证据。");
+									var severityText = ({ critical: "严重", high: "高危", medium: "中危", low: "低危", info: "信息" })[row.severity]
+										|| row.severity || "未定级";
+									return h("article", { key: String(owner) + ":" + String(round) + ":" + String(findingId),
+										className: "saker-task-finding-card", "data-saker-overview-finding": findingId },
+										h("div", { className: "saker-task-finding-top" },
+											h("div", { className: "saker-task-finding-titlewrap" },
+												h("button", { type: "button", className: "saker-task-finding-title",
+													onClick: function () { openFinding(findingId, owner, round, "evidence"); } },
+													row.title || findingId),
+												h("span", { className: "saker-wb-chip " + (row.severity === "critical" || row.severity === "high" ? "bad" : "") }, severityText),
+												h("span", { className: "saker-wb-chip " + (row.verificationState === "verified" ? "ok"
+													: (row.verificationState === "candidate" || row.verificationState === "needs-recheck") ? "warn" : "") },
+													wbVerificationLabel(row.verificationState))),
+											h("button", { type: "button", className: "saker-wb-btn",
+												onClick: function () { openFinding(findingId, owner, round, "evidence"); } }, "查看发现与依据")),
+										h("div", { className: "saker-task-finding-target" }, row.target ? "目标 · " + row.target : "目标未记录"),
+										h("dl", { className: "saker-task-finding-answers" },
+											h("div", null, h("dt", null, "怎么发现"), h("dd", null, how)),
+											h("div", null, h("dt", null, "如何利用"), h("dd", null, use))));
+								}))
+								: h("div", { className: "saker-wb-empty" },
+									"本轮暂无已记录发现。未测或受阻项不是发现；有结论后再回到这里核对发现、依据和利用路径。")));
+				body = renderWorkgrid(keyFindingsBand, inspector, "发现详情在右侧打开，返回不会丢失当前概览位置。");
 			} else if (taskTab === "execution") {
 				var execRows = taskExecution.data || [];
 				var execModeBar = h("div", { className: "saker-wb-actions", role: "group", "aria-label": "执行视图" },
@@ -11267,11 +13513,9 @@ function SakerWorkbenchPage(props) {
 											h("span", { className: "saker-wb-cell-main" }, String(ref.id) + (ref.revision ? ":" + ref.revision : "")));
 									}) : h("p", { className: "saker-wb-sub" }, "未记录原件引用")),
 									h("div", { className: "saker-wb-actions" },
-										wbFindingRequestRef(row) ? h("button", { type: "button", className: "saker-wb-btn",
-											onClick: function () { pushRef({ kind: "http", id: wbFindingRequestRef(row).id, rootId: row.sessionId || rootId,
-												roundId: row.roundId || taskRoundId, summary: row.title || row.findingId }); } }, "打开原件")
-											: h("button", { type: "button", className: "saker-wb-btn",
-												onClick: function () { openFinding(row.findingId, row.sessionId || rootId, row.roundId || ""); } }, "查看详情")));
+										h("button", { type: "button", className: "saker-wb-btn",
+											onClick: function () { openFinding(row.findingId || row.id, row.sessionId || rootId,
+												row.roundId || taskRoundId, "evidence"); } }, "查看发现与依据")));
 							}),
 							h("div", { className: "saker-compare-same" }, compareRefsSame ? "两条记录引用同一组原件。" : "两条记录的原件引用不完全相同。"))
 							: null)) : null;
@@ -11298,6 +13542,7 @@ function SakerWorkbenchPage(props) {
 					currentRoot.unattributedFindings > 0 ? h("div", { className: "saker-wb-notice warn" },
 						h("span", null, "另有 " + currentRoot.unattributedFindings + " 条任务级发现未归属当前轮；未计入本轮发现，可在全局「发现」中查看。"),
 						h("button", { type: "button", className: "saker-wb-btn", onClick: function () {
+							invalidateRouteRestore();
 							setSelectedRoundId("");
 							onNavigate("evidence");
 							setRootId(rootId);
@@ -11430,12 +13675,13 @@ function SakerWorkbenchPage(props) {
 					h("button", { type: "button", className: "saker-wb-btn", disabled: busy === "command.reconcile",
 						onClick: reconcileUnknown }, busy === "command.reconcile" ? "查询中…" : "确认原命令")) : null,
 				h(SakerRenderBoundary, {
-					key: page + ":" + homeTab + ":" + rootId + ":" + selectedRoundId + ":" + taskTab +
+					key: page + ":" + rootId + ":" + selectedRoundId,
+					resetKey: page + ":" + homeTab + ":" + rootId + ":" + selectedRoundId + ":" + taskTab +
 						(graphScreen ? "" : ":" + detailTab + ":" + selectedStack.length) +
 						":target:" + (targetSelection ? targetSelection.projectKey + "/" + targetSelection.targetKey : ""),
 					onRetry: refresh,
 					retryBusy: pageRetryBusy,
-					onBack: function () { if (page === "assetmap") backFromAssetMap(); else { setPage("tasks"); setRootId(""); setTaskTab("overview"); setSelectedStack([]); } },
+					onBack: function () { invalidateRouteRestore(); if (page === "assetmap") backFromAssetMap(); else { setPage("tasks"); setRootId(""); setTaskTab("overview"); setSelectedStack([]); } },
 				}, h(SakerBoundaryContent, { build: buildPageContent })))));
 }
 function SakerInspectorLoading(props) {
@@ -12334,6 +14580,7 @@ function SakerKnowledgePageLegacy(props) {
 	var listNoticeState = useState(""), listNotice = listNoticeState[0], setListNotice = listNoticeState[1];
 	var previewState = useState(null), preview = previewState[0], setPreview = previewState[1];
 	var previewErrorState = useState(""), previewError = previewErrorState[0], setPreviewError = previewErrorState[1];
+	var previewBusyState = useState(false), previewBusy = previewBusyState[0], setPreviewBusy = previewBusyState[1];
 	var importingState = useState(false), importing = importingState[0], setImporting = importingState[1];
 	var acknowledgeState = useState(false), acknowledge = acknowledgeState[0], setAcknowledge = acknowledgeState[1];
 	var batchesState = useState([]), batches = batchesState[0], setBatches = batchesState[1];
@@ -12603,9 +14850,32 @@ function SakerKnowledgePageLegacy(props) {
 			if (!value || value.ok === false) throw Error((value && value.error) || "导入资料包失败");
 			setPreview(null); setOffset(0); setRetry(function (value) { return value + 1; });
 		}).catch(function (failure) {
-			if (epoch === scopeEpoch.current && previewDigest === preview?.packageDigest) setPreviewError(wbErrorText(failure));
+			if (epoch === scopeEpoch.current && previewDigest === preview?.packageDigest) {
+				var message = knowledgePackageErrorMessage(failure);
+				setPreviewError(message);
+				if (/重新预览/.test(message)) setAcknowledge(false);
+			}
 		}).finally(function () {
 			if (epoch === scopeEpoch.current) setImporting(false);
+		});
+	}
+	function rePreviewPackage() {
+		if (!preview || importing || previewBusy) return;
+		var request = ++packageSeq.current;
+		var epoch = scopeEpoch.current;
+		var targetRoot = rootId;
+		var payload = { base64: preview.base64, packageScope: preview.scope === "project" ? "project" : "public" };
+		if (targetRoot) payload.sessionId = targetRoot;
+		setPreviewError(""); setPreviewBusy(true);
+		api("knowledge.package-preview", payload).then(function (value) {
+			if (request !== packageSeq.current || epoch !== scopeEpoch.current || rootIdRef.current !== targetRoot) return;
+			if (!value || value.ok === false) throw knowledgeApiFailure(value, "预览资料包失败");
+			setPreview(Object.assign({}, value, { base64: preview.base64 }));
+			setAcknowledge(false);
+		}).catch(function (failure) {
+			if (request === packageSeq.current && epoch === scopeEpoch.current) setPreviewError(knowledgePackageErrorMessage(failure));
+		}).finally(function () {
+			if (request === packageSeq.current && epoch === scopeEpoch.current) setPreviewBusy(false);
 		});
 	}
 	var tabs = [["public", "公共公告"], ["project", "项目资料"], ["experience", "经验"], ["history", "历史资料"]];
@@ -12850,7 +15120,10 @@ function SakerKnowledgePageLegacy(props) {
 					onClick: function () { changeExperienceTab(item[0]); } }, item[1]);
 			})) : null,
 		listNotice ? h("p", { role: "status", className: "saker-settings-feedback" }, listNotice) : null,
-		previewError ? h("p", { role: "alert", className: "saker-wb-error" }, previewError) : null,
+		previewError ? h("div", { role: "alert", className: "saker-wb-error" },
+			h("span", null, previewError),
+			preview && /重新预览/.test(previewError) ? h("button", { type: "button", className: "saker-settings-button",
+				disabled: previewBusy || importing, onClick: rePreviewPackage }, previewBusy ? "重新预览中…" : "重新预览") : null) : null,
 		previewPanel,
 		historyStatus,
 		(!scopeReady && !props.scopeError) || loading ? h("p", { role: "status", className: "saker-settings-empty" }, "正在读取资料…") :
@@ -12898,6 +15171,31 @@ function knowledgeTypeLabel(row) {
 	if (row && row.sourceKind === "local") return "导入文档";
 	return "资料";
 }
+function sakerKnowledgeScrollElement(node) {
+	var current = node && node.parentElement;
+	while (current && current !== document.body && current !== document.documentElement) {
+		var style = window.getComputedStyle(current);
+		if (/(auto|scroll)/.test(style.overflowY) && current.scrollHeight > current.clientHeight) return current;
+		current = current.parentElement;
+	}
+	return document.scrollingElement || document.documentElement;
+}
+function sakerKnowledgeCaptureScroll(node) {
+	var element = sakerKnowledgeScrollElement(node);
+	return { top: element && element.scrollTop || 0, left: element && element.scrollLeft || 0,
+		windowTop: typeof window.scrollY === "number" ? window.scrollY : 0,
+		windowLeft: typeof window.scrollX === "number" ? window.scrollX : 0 };
+}
+function sakerKnowledgeRestoreScroll(node, position) {
+	if (!position) return;
+	var element = sakerKnowledgeScrollElement(node);
+	if (element) {
+		element.scrollTop = position.top;
+		element.scrollLeft = position.left;
+	}
+	if ((position.windowTop || position.windowLeft) && typeof window.scrollTo === "function")
+		window.scrollTo(position.windowLeft, position.windowTop);
+}
 function SakerKnowledgePage(props) {
 	var rootId = props.rootId || "";
 	var textState = useState(""), text = textState[0], setText = textState[1];
@@ -12908,6 +15206,7 @@ function SakerKnowledgePage(props) {
 	var matchedCountState = useState(null), matchedCount = matchedCountState[0], setMatchedCount = matchedCountState[1];
 	var rowsState = useState([]), rows = rowsState[0], setRows = rowsState[1];
 	var offsetState = useState(0), offset = offsetState[0], setOffset = offsetState[1];
+	var committedOffsetState = useState(0), committedOffset = committedOffsetState[0], setCommittedOffset = committedOffsetState[1];
 	var nextState = useState(null), nextOffset = nextState[0], setNextOffset = nextState[1];
 	var loadingState = useState(false), loading = loadingState[0], setLoading = loadingState[1];
 	var errorState = useState(""), error = errorState[0], setError = errorState[1];
@@ -12923,19 +15222,42 @@ function SakerKnowledgePage(props) {
 	var removeBusyState = useState(false), removeBusy = removeBusyState[0], setRemoveBusy = removeBusyState[1];
 	var noticeState = useState(""), notice = noticeState[0], setNotice = noticeState[1];
 	var previewState = useState(null), preview = previewState[0], setPreview = previewState[1];
-	var previewErrorState = useState(""), previewError = previewErrorState[0], setPreviewError = previewErrorState[1];
+		var previewErrorState = useState(""), previewError = previewErrorState[0], setPreviewError = previewErrorState[1];
+	var previewBusyState = useState(false), previewBusy = previewBusyState[0], setPreviewBusy = previewBusyState[1];
 	var importingState = useState(false), importing = importingState[0], setImporting = importingState[1];
 	var acknowledgeState = useState(false), acknowledge = acknowledgeState[0], setAcknowledge = acknowledgeState[1];
+	var restoreAckState = useState(false), restoreAck = restoreAckState[0], setRestoreAck = restoreAckState[1];
 	var batchesState = useState([]), batches = batchesState[0], setBatches = batchesState[1];
+	var batchNextState = useState(null), batchNext = batchNextState[0], setBatchNext = batchNextState[1];
+	var batchAllState = useState(false), batchAll = batchAllState[0], setBatchAll = batchAllState[1];
+	var batchFilterState = useState(""), batchFilter = batchFilterState[0], setBatchFilter = batchFilterState[1];
+	var batchLoadedKeyState = useState(""), batchLoadedKey = batchLoadedKeyState[0], setBatchLoadedKey = batchLoadedKeyState[1];
+	var batchMoreBusyState = useState(false), batchMoreBusy = batchMoreBusyState[0], setBatchMoreBusy = batchMoreBusyState[1];
+	var batchLoadErrorState = useState(""), batchLoadError = batchLoadErrorState[0], setBatchLoadError = batchLoadErrorState[1];
 	var batchBusyState = useState(false), batchBusy = batchBusyState[0], setBatchBusy = batchBusyState[1];
 	var batchConfirmState = useState(""), batchConfirm = batchConfirmState[0], setBatchConfirm = batchConfirmState[1];
 	var batchErrorState = useState(""), batchError = batchErrorState[0], setBatchError = batchErrorState[1];
+	var rollbackPreviewState = useState(null), rollbackPreview = rollbackPreviewState[0], setRollbackPreview = rollbackPreviewState[1];
+	var rollbackUnknownState = useState(null), rollbackUnknown = rollbackUnknownState[0], setRollbackUnknown = rollbackUnknownState[1];
 	var requestSeq = useRef(0), detailSeq = useRef(0), packageSeq = useRef(0);
 	var searchComposing = useRef(false), searchRef = useRef(null), fileInput = useRef(null), packageInput = useRef(null), editorTitle = useRef(null);
+	var listRef = useRef(null), returnEntryRef = useRef(null), autoBackRef = useRef({ from: null, to: null, stopped: false });
+	var debouncedRef = useRef("");
+	var countsRef = useRef(counts);
+	countsRef.current = counts;
 	var scopeEpoch = useRef(0), rootIdRef = useRef(rootId);
+	var rollbackAttemptRef = useRef(null), batchPanelRef = useRef(null), batchScrollRef = useRef(null);
+	var batchRequestKey = [tab, rootId, batchFilter].join("\n");
 	rootIdRef.current = rootId;
 	useEffect(function () {
-		var timer = setTimeout(function () { setDebounced(text.trim()); setOffset(0); }, 220);
+		requestSeq.current += 1;
+		var next = text.trim();
+		var timer = setTimeout(function () {
+			if (next === debouncedRef.current) return;
+			debouncedRef.current = next;
+			autoBackRef.current = { from: null, to: null, stopped: false };
+			setDebounced(next); setOffset(0); setError("");
+		}, 220);
 		return function () { clearTimeout(timer); };
 	}, [text]);
 	useEffect(function () {
@@ -12961,41 +15283,86 @@ function SakerKnowledgePage(props) {
 		return function () { live = false; };
 	}, [rootId, props.tick, retry]);
 	useEffect(function () {
-		detailSeq.current += 1; packageSeq.current += 1;
+		detailSeq.current += 1; packageSeq.current += 1; scopeEpoch.current += 1;
+		requestSeq.current += 1;
+		autoBackRef.current = { from: null, to: null, stopped: false };
+		setOffset(0); setCommittedOffset(0); setRows([]); setNextOffset(null);
 		setSelected(null); setDetail(null); setDetailError(""); setRemoveConfirm(false);
-		setPreview(null); setPreviewError(""); setAcknowledge(false);
+		setPreview(null); setPreviewError(""); setPreviewBusy(false); setAcknowledge(false); setRestoreAck(false);
+		setBatches([]); setBatchLoadedKey(""); setBatchAll(false); setBatchFilter(""); setBatchNext(null); setBatchLoadError("");
+		setRollbackPreview(null); setRollbackUnknown(null); rollbackAttemptRef.current = null;
+		batchScrollRef.current = null;
 	}, [rootId]);
 	useEffect(function () {
 		if ((tab !== "public" && tab !== "project") || (tab === "project" && !rootId)) {
-			setBatches([]); setBatchConfirm(""); setBatchError(""); return undefined;
+			setBatches([]); setBatchLoadedKey(""); setBatchNext(null); setBatchConfirm(""); setBatchError("");
+			setBatchLoadError(""); setRollbackPreview(null); setRollbackUnknown(null); return undefined;
 		}
 		var live = true;
 		var payload = { visibility: tab === "project" ? "project" : "global" };
+		if (batchFilter) payload.state = batchFilter;
 		if (tab === "project") payload.sessionId = rootId;
+		setBatches([]); setBatchLoadedKey(""); setBatchNext(null); setBatchLoadError("");
 		api("knowledge.package-batches", payload).then(function (value) {
-			if (live && value && value.ok) setBatches(value.rows || []);
-		}).catch(function () { if (live) setBatches([]); });
+			if (!live) return;
+			if (!value || value.ok === false) throw knowledgeApiFailure(value, "读取资料包批次失败");
+			setBatches(value.rows || []); setBatchNext(value.nextCursor || null); setBatchLoadedKey(batchRequestKey);
+		}).catch(function (failure) {
+			if (live) { setBatches([]); setBatchNext(null); setBatchLoadError(wbErrorText(failure)); setBatchLoadedKey(batchRequestKey); }
+		});
 		return function () { live = false; };
-	}, [tab, rootId, retry, props.tick]);
+	}, [tab, rootId, retry, props.tick, batchFilter, batchRequestKey]);
+	useEffect(function () {
+		if (batchAll || batchLoadedKey !== batchRequestKey || !batchScrollRef.current
+			|| (!batches.length && !batchLoadError)) return;
+		var position = batchScrollRef.current;
+		batchScrollRef.current = null;
+		requestAnimationFrame(function () { sakerKnowledgeRestoreScroll(batchPanelRef.current, position); });
+	}, [batchAll, batches, batchLoadError, batchLoadedKey, batchRequestKey]);
 	useEffect(function () {
 		var current = ++requestSeq.current;
 		if (tab === "project" && (!rootId || props.scopeReady === false)) {
-			setRows([]); setNextOffset(null); setLoading(false);
+			setRows([]); setNextOffset(null); setCommittedOffset(0); setLoading(false);
 			if (!rootId) setError("");
 			return function () { if (current === requestSeq.current) requestSeq.current += 1; };
 		}
 		setLoading(true); setError("");
+		var requestOffset = offset;
+		var pageSize = tab === "history" ? 30 : 50;
 		var request;
-		if (tab === "history") request = api("knowledge.legacy-list", { query: debounced, limit: 30, offset: offset });
-		else if (tab === "pack") request = api("knowledge.list", { visibility: "global", sourceKind: "bundle", query: debounced, limit: 50, offset: offset });
-		else if (tab === "project") request = api("knowledge.list", { sessionId: rootId, scope: "project", visibility: "project", query: debounced, limit: 50, offset: offset });
-		else request = api("knowledge.list", { visibility: "global", scope: "public", query: debounced, limit: 50, offset: offset });
+		if (tab === "history") request = api("knowledge.legacy-list", { query: debounced, limit: pageSize, offset: requestOffset });
+		else if (tab === "pack") request = api("knowledge.list", { visibility: "global", sourceKind: "bundle", query: debounced, limit: pageSize, offset: requestOffset });
+		else if (tab === "project") request = api("knowledge.list", { sessionId: rootId, scope: "project", visibility: "project", query: debounced, limit: pageSize, offset: requestOffset });
+		else request = api("knowledge.list", { visibility: "global", scope: "public", excludeSourceKind: "bundle", query: debounced, limit: pageSize, offset: requestOffset });
 		request
 			.then(function (value) {
 				if (current !== requestSeq.current) return;
 				if (!value || value.ok === false) throw Error(value && value.error || "读取知识库失败");
-				setRows(value.rows || []);
+				var incoming = Array.isArray(value.rows) ? value.rows : [];
+				var knownTotal = value.total === undefined || value.total === null || !Number.isFinite(Number(value.total))
+					? (!debounced && countsRef.current.loaded ? Number(countsRef.current[tab] || 0) : null) : Number(value.total);
+				if (!incoming.length && requestOffset > 0) {
+					var tracker = autoBackRef.current || { from: null, to: null, stopped: false };
+					if (tracker.to === requestOffset) {
+						autoBackRef.current = { from: requestOffset, to: null, stopped: true };
+					} else if (!(tracker.stopped && tracker.from === requestOffset) && tracker.from !== requestOffset) {
+						var lastKnownOffset = knownTotal !== null && knownTotal >= 0
+							? Math.floor(Math.max(0, knownTotal - 1) / pageSize) * pageSize
+							: Math.max(0, requestOffset - pageSize);
+						var targetOffset = Math.min(lastKnownOffset, Math.max(0, requestOffset - pageSize));
+						if (targetOffset < requestOffset) {
+							autoBackRef.current = { from: requestOffset, to: targetOffset, stopped: false };
+							setLoading(true);
+							setOffset(targetOffset);
+							return;
+						}
+					}
+				} else {
+					autoBackRef.current = { from: null, to: null, stopped: false };
+				}
+				setRows(incoming);
 				setNextOffset(value.nextOffset == null ? null : value.nextOffset);
+				setCommittedOffset(requestOffset);
 				if (tab === "history") setMatchedCount(debounced ? Number(value.total || 0) : null);
 			})
 			.catch(function (failure) {
@@ -13022,8 +15389,16 @@ function SakerKnowledgePage(props) {
 		}
 		return next("");
 	}
+	function knowledgeRowKey(row) {
+		if (!row) return "";
+		return row.legacy && row.ref ? row.ref : (row.docId || row.requestId || row.sourceId || row.ref || "");
+	}
 	function openEntry(row) {
 		var current = ++detailSeq.current;
+		if (!selected) returnEntryRef.current = {
+			key: knowledgeRowKey(row),
+			scroll: sakerKnowledgeCaptureScroll(listRef.current),
+		};
 		setSelected(row); setDetail(null); setDetailError(""); setDetailBusy(true); setEditor(null);
 		setRemoveConfirm(false); setRemoveBusy(false); setNotice("");
 		readAll(row).then(function (value) {
@@ -13031,6 +15406,23 @@ function SakerKnowledgePage(props) {
 		}).catch(function (failure) {
 			if (current === detailSeq.current) setDetailError(wbErrorText(failure));
 		}).finally(function () { if (current === detailSeq.current) setDetailBusy(false); });
+	}
+	function closeEntry() {
+		detailSeq.current += 1;
+		var remembered = returnEntryRef.current || { key: "", scroll: null };
+		setSelected(null); setDetail(null); setDetailError(""); setRemoveConfirm(false); setRemoveBusy(false);
+		requestAnimationFrame(function () {
+			if (listRef.current) sakerKnowledgeRestoreScroll(listRef.current, remembered.scroll);
+			var target = null;
+			if (listRef.current && listRef.current.querySelectorAll) {
+				var candidates = listRef.current.querySelectorAll("[data-knowledge-row]");
+				for (var index = 0; index < candidates.length; index += 1) {
+					if (candidates[index].getAttribute("data-knowledge-row") === remembered.key) { target = candidates[index]; break; }
+				}
+			}
+			if (target && typeof target.focus === "function") target.focus();
+			else if (searchRef.current && typeof searchRef.current.focus === "function") searchRef.current.focus();
+		});
 	}
 	function beginNew() {
 		if (tab !== "public" && tab !== "project") return;
@@ -13043,15 +15435,21 @@ function SakerKnowledgePage(props) {
 	}
 	function chooseTab(next) {
 		if (next === tab) return;
-		detailSeq.current++; packageSeq.current++; scopeEpoch.current++;
-		setTab(next); setRows([]); setLoading(true); setOffset(0); setNextOffset(null); setMatchedCount(null);
+		detailSeq.current++; packageSeq.current++; scopeEpoch.current++; requestSeq.current++;
+		autoBackRef.current = { from: null, to: null, stopped: false };
+		debouncedRef.current = "";
+		setTab(next); setLoading(true); setOffset(0); setMatchedCount(null); setError("");
 		setSelected(null); setDetail(null); setDetailError(""); setRemoveConfirm(false); setNotice("");
-		setPreview(null); setPreviewError(""); setAcknowledge(false); setText(""); setDebounced("");
+		setPreview(null); setPreviewError(""); setPreviewBusy(false); setAcknowledge(false); setRestoreAck(false);
+		setText(""); setDebounced(""); setBatchAll(false); setBatchFilter(""); setBatchNext(null); setBatchLoadError("");
+		setBatches([]); setBatchLoadedKey(""); setRollbackPreview(null); setRollbackUnknown(null); rollbackAttemptRef.current = null;
+		batchScrollRef.current = null;
 	}
 	function beginEdit() {
 		if (!selected || !detail || editorBusy) return;
 		setEditor({ sourceId: selected.sourceId, title: selected.title || "", text: detail.text || "",
-			sourceKind: selected.sourceKind || "manual", scope: tab === "project" || selected.visibility === "project" ? "project" : "public" });
+			sourceKind: selected.sourceKind || "manual", sourceLabel: selected.sourceLabel || "",
+			scope: tab === "project" || selected.visibility === "project" ? "project" : "public" });
 		setEditorError(""); setNotice("");
 		requestAnimationFrame(function () { editorTitle.current?.focus(); });
 	}
@@ -13063,12 +15461,16 @@ function SakerKnowledgePage(props) {
 		var projectScope = editor.scope === "project";
 		var payload = { sourceId: editor.sourceId, title: String(editor.title).trim(), text: String(editor.text),
 			visibility: projectScope ? "project" : "global", scope: projectScope ? "project" : "public",
-			sourceKind: "manual", sourceLabel: projectScope ? (props.sessionLabel || "当前项目") : "Saker 知识库" };
+			sourceKind: editor.sourceKind || "manual",
+			sourceLabel: editor.sourceLabel || (projectScope ? (props.sessionLabel || "当前项目") : "Saker 知识库"),
+			rollbackOnIndexError: true };
 		if (projectScope) payload.sessionId = rootId;
 		api("knowledge.import-text", payload)
 			.then(function (value) {
 				if (!value || value.ok === false) throw Error(value && value.error || "保存知识失败");
-				setEditor(null); setSelected(null); setDetail(null); setOffset(0);
+				if (value.source && value.source.indexError) throw Error("未写入知识索引：" + value.source.indexError);
+				setEditor(null); setSelected(null); setDetail(null); setOffset(0); setCommittedOffset(0);
+				autoBackRef.current = { from: null, to: null, stopped: false };
 				setNotice("已保存「" + String(editor.title).trim() + "」。");
 				setRetry(function (previous) { return previous + 1; });
 			})
@@ -13087,7 +15489,7 @@ function SakerKnowledgePage(props) {
 			chain = chain.then(function () { return fileBase64(file); }).then(function (base64) {
 				var payload = { name: file.name, title: file.name, base64: base64,
 					visibility: projectScope ? "project" : "global", scope: projectScope ? "project" : "public",
-					sourceKind: "local", sourceLabel: file.name };
+					sourceKind: "local", sourceLabel: file.name, rollbackOnIndexError: true };
 				if (projectScope) payload.sessionId = rootId;
 				return api("knowledge.import-base64", payload);
 			}).then(function (value) {
@@ -13097,7 +15499,8 @@ function SakerKnowledgePage(props) {
 		chain.then(function () {
 			if (epoch !== scopeEpoch.current) return;
 			setNotice("已导入 " + list.length + " 个文档。");
-			setOffset(0); setRetry(function (previous) { return previous + 1; });
+			setOffset(0); setCommittedOffset(0); autoBackRef.current = { from: null, to: null, stopped: false };
+			setRetry(function (previous) { return previous + 1; });
 		}).catch(function (failure) { if (epoch === scopeEpoch.current) setEditorError(wbErrorText(failure)); })
 			.finally(function () { if (epoch === scopeEpoch.current) setEditorBusy(false); });
 	}
@@ -13123,23 +15526,39 @@ function SakerKnowledgePage(props) {
 	function choosePackage(file) {
 		if (!file || (tab !== "public" && tab !== "project")) return;
 		if (tab === "project" && !rootId) return;
-		var request = ++packageSeq.current;
-		setPreviewError(""); setPreview(null); setAcknowledge(false);
-		var encoded = "";
+		setRestoreAck(false);
 		fileBase64(file).then(function (base64) {
-			encoded = base64;
-			if (request !== packageSeq.current) return null;
-			var payload = { base64: base64, packageScope: tab === "project" ? "project" : "public" };
-			if (rootId) payload.sessionId = rootId;
-			return api("knowledge.package-preview", payload);
-		}).then(function (value) {
-			if (request !== packageSeq.current || !value) return;
-			if (value.ok === false) throw Error(value.error || "预览资料包失败");
-			setPreview(Object.assign({}, value, { base64: encoded }));
-		}).catch(function (failure) { if (request === packageSeq.current) setPreviewError(wbErrorText(failure)); });
+			return previewPackageBase64(base64, tab === "project" ? "project" : "public", false);
+		}).catch(function (failure) { setPreviewError(wbErrorText(failure)); });
+	}
+	function previewPackageBase64(base64, packageScope, keepExisting) {
+		var request = ++packageSeq.current;
+		var epoch = scopeEpoch.current;
+		var targetRoot = rootId;
+		if (!keepExisting) { setPreview(null); setAcknowledge(false); }
+		setRestoreAck(false);
+		setPreviewError(""); setPreviewBusy(true);
+		var payload = { base64: base64, packageScope: packageScope };
+		if (targetRoot) payload.sessionId = targetRoot;
+		return api("knowledge.package-preview", payload).then(function (value) {
+			if (request !== packageSeq.current || epoch !== scopeEpoch.current || rootIdRef.current !== targetRoot) return;
+			if (!value || value.ok === false) throw knowledgeApiFailure(value, "预览资料包失败");
+			setPreview(Object.assign({}, value, { base64: base64 }));
+			setAcknowledge(false);
+			setRestoreAck(false);
+		}).catch(function (failure) {
+			if (request === packageSeq.current && epoch === scopeEpoch.current && rootIdRef.current === targetRoot)
+				setPreviewError(knowledgePackageErrorMessage(failure));
+		}).finally(function () {
+			if (request === packageSeq.current && epoch === scopeEpoch.current) setPreviewBusy(false);
+		});
+	}
+	function rePreviewPackage() {
+		if (!preview || previewBusy || importing) return;
+		return previewPackageBase64(preview.base64, preview.scope === "project" ? "project" : "public", true);
 	}
 	function importPackage() {
-		if (!preview || importing) return;
+		if (!preview || importing || previewBusy) return;
 		if (tab === "project" && !rootId) return;
 		var epoch = scopeEpoch.current;
 		var digest = preview.packageDigest;
@@ -13147,37 +15566,140 @@ function SakerKnowledgePage(props) {
 		setImporting(true); setPreviewError("");
 		var payload = { base64: preview.base64, packageScope: preview.scope === "project" ? "project" : "public",
 			expectedTargetKey: preview.targetKey, expectedPackageDigest: preview.packageDigest,
-			expectedIndexRevision: preview.indexRevision, acknowledgeRejected: acknowledge };
+			expectedIndexRevision: preview.indexRevision, acknowledgeRejected: acknowledge,
+			confirmRestoreDeleted: restoreAck };
 		if (targetRoot) payload.sessionId = targetRoot;
 		api("knowledge.package-import", payload).then(function (value) {
 			if (epoch !== scopeEpoch.current || digest !== (preview && preview.packageDigest)) return;
-			if (!value || value.ok === false) throw Error(value && value.error || "导入资料包失败");
-			setPreview(null); setAcknowledge(false); setOffset(0);
-			setNotice(value.batchId ? "资料包已导入（批次 " + value.batchId + "）。" : "资料包已导入。");
+			var failure = wbResponseError(value, "导入资料包失败");
+			if (failure) throw failure;
+			setPreview(null); setAcknowledge(false); setRestoreAck(false); setOffset(0);
+			setNotice(value.batchState === "needs_review"
+				? "部分条目已写入，仍有变更需要核对；未覆盖个人修改。"
+				: value.batchState === "completed_with_exceptions"
+					? "资料包已导入；个人修改或删除已保留。"
+					: Number(value.imported || 0) > 0
+						? "已导入 " + Number(value.imported || 0) + " 条" + (value.batchId ? "（批次 " + value.batchId + "）。" : "。")
+						: "资料包没有变化，未创建新批次。");
 			setRetry(function (previous) { return previous + 1; });
 		}).catch(function (failure) {
-			if (epoch === scopeEpoch.current && digest === (preview && preview.packageDigest)) setPreviewError(wbErrorText(failure));
+			if (epoch !== scopeEpoch.current || digest !== (preview && preview.packageDigest)) return;
+			var message = knowledgePackageErrorMessage(failure);
+			setPreviewError(message);
+			if (/重新预览/.test(message)) setAcknowledge(false);
 		}).finally(function () { if (epoch === scopeEpoch.current) setImporting(false); });
 	}
-	function rollbackBatch(id) {
+	function batchScopePayload(extra) {
+		var payload = Object.assign({ scope: tab === "project" ? "project" : "public",
+			visibility: tab === "project" ? "project" : "global" }, extra || {});
+		if (tab === "project" && rootId) payload.sessionId = rootId;
+		return payload;
+	}
+	function previewRollbackBatch(id) {
 		if (batchBusy || !id) return;
-		if (batchConfirm !== id) { setBatchConfirm(id); setBatchError(""); return; }
 		var epoch = scopeEpoch.current;
-		var targetRoot = rootId;
-		setBatchBusy(true); setBatchError("");
-		var payload = { batchId: id, scope: tab === "project" ? "project" : "public",
-			visibility: tab === "project" ? "project" : "global" };
-		if (tab === "project" && targetRoot) payload.sessionId = targetRoot;
-		api("knowledge.package-rollback", payload).then(function (value) {
+		setBatchBusy(true); setBatchError(""); setRollbackUnknown(null); rollbackAttemptRef.current = null;
+		api("knowledge.package-rollback-preview", batchScopePayload({ batchId: id })).then(function (value) {
 			if (epoch !== scopeEpoch.current) return;
-			if (!value || value.ok === false) throw Error(value && value.error || "回退资料包失败");
-			setBatchConfirm(""); setPreview(null);
-			setNotice("已回退批次：恢复 " + Number(value.restored || 0) + " 条，移除 " + Number(value.removed || 0)
-				+ " 条" + (value.conflicts && value.conflicts.length ? "；保留个人编辑 " + value.conflicts.length + " 条。" : "。"));
+			if (!value || value.ok === false) throw knowledgeApiFailure(value, "读取回退预览失败");
+			setRollbackPreview(value); setBatchConfirm(id);
+		}).catch(function (failure) {
+			if (epoch === scopeEpoch.current) setBatchError(wbErrorText(failure));
+		}).finally(function () { if (epoch === scopeEpoch.current) setBatchBusy(false); });
+	}
+	function confirmRollbackBatch(allowPartial) {
+		if (!rollbackPreview || batchBusy) return;
+		var current = rollbackPreview;
+		var epoch = scopeEpoch.current;
+		var attempt = rollbackAttemptRef.current;
+		if (!attempt || attempt.batchId !== current.batchId || attempt.previewId !== current.previewId
+			|| attempt.allowPartial !== !!allowPartial) {
+			attempt = {
+				batchId: current.batchId, previewId: current.previewId, allowPartial: !!allowPartial,
+				operationId: "rollback-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10)
+			};
+			rollbackAttemptRef.current = attempt;
+		}
+		setBatchBusy(true); setBatchError("");
+		api("knowledge.package-rollback", batchScopePayload({
+			batchId: current.batchId, previewId: attempt.previewId,
+			operationId: attempt.operationId, allowPartial: !!allowPartial
+		})).then(function (value) {
+			if (epoch !== scopeEpoch.current) return;
+			if (!value || value.ok === false) throw knowledgeApiFailure(value, "回退资料包失败");
+			rollbackAttemptRef.current = null;
+			setRollbackPreview(null); setBatchConfirm(""); setRollbackUnknown(null);
+			setNotice(knowledgeRollbackOutcomeText(value));
+			setRetry(function (previous) { return previous + 1; });
+		}).catch(function (failure) {
+			if (epoch !== scopeEpoch.current) return;
+			var code = String(failure && failure.code || "");
+			var message = wbErrorText(failure);
+			if (code === "stale_preview" || /重新核对|重新预览|资料已变化/.test(message)) {
+				setRollbackPreview(null); rollbackAttemptRef.current = null;
+				setBatchError("资料已变化，请重新核对。");
+			} else if (!code && /fetch|network|timeout|timed out|AbortError|网络|连接/i.test(message)) {
+				setRollbackUnknown({ batchId: current.batchId, operationId: attempt.operationId });
+				setBatchError("结果尚未确认。先按操作号查收据，未查明前不可新建第二次请求。");
+			} else {
+				setBatchError(wbErrorText(failure));
+			}
+		}).finally(function () { if (epoch === scopeEpoch.current) setBatchBusy(false); });
+	}
+	function queryRollbackStatus() {
+		if (!rollbackUnknown || batchBusy) return;
+		var epoch = scopeEpoch.current;
+		setBatchBusy(true); setBatchError("");
+		api("knowledge.operation-status", batchScopePayload({
+			batchId: rollbackUnknown.batchId, operationId: rollbackUnknown.operationId
+		})).then(function (value) {
+			if (epoch !== scopeEpoch.current) return;
+			if (!value || value.ok === false) throw knowledgeApiFailure(value, "查询回退结果失败");
+			if (!value.receipt) {
+				setBatchError("仍未查到该操作收据；保持未确认状态，不会重复执行。");
+				return;
+			}
+			rollbackAttemptRef.current = null;
+			setRollbackUnknown(null); setRollbackPreview(null); setBatchConfirm("");
+			setNotice(knowledgeRollbackOutcomeText(value.receipt.result || {}));
 			setRetry(function (previous) { return previous + 1; });
 		}).catch(function (failure) {
 			if (epoch === scopeEpoch.current) setBatchError(wbErrorText(failure));
 		}).finally(function () { if (epoch === scopeEpoch.current) setBatchBusy(false); });
+	}
+	function resolveBatch(id, action) {
+		if (batchBusy || !id) return;
+		var epoch = scopeEpoch.current;
+		setBatchBusy(true); setBatchError("");
+		api("knowledge.package-batch-resolve", batchScopePayload({
+			batchId: id, action: action,
+			operationId: "resolve-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10)
+		})).then(function (value) {
+			if (epoch !== scopeEpoch.current) return;
+			if (!value || value.ok === false) throw knowledgeApiFailure(value, "更新批次核对状态失败");
+			setNotice(action === "keep_personal"
+				? "已保留个人修改并结束核对，未重新创建已删除或已修改的资料。"
+				: "已取消本次核对，个人修改保持不变。");
+			setRollbackPreview(null); setBatchConfirm("");
+			setRetry(function (previous) { return previous + 1; });
+		}).catch(function (failure) {
+			if (epoch === scopeEpoch.current) setBatchError(wbErrorText(failure));
+		}).finally(function () { if (epoch === scopeEpoch.current) setBatchBusy(false); });
+	}
+	function loadMoreBatches() {
+		if (!batchNext || batchMoreBusy) return;
+		var epoch = scopeEpoch.current;
+		setBatchMoreBusy(true); setBatchLoadError("");
+		var payload = batchScopePayload({ cursor: batchNext });
+		if (batchFilter) payload.state = batchFilter;
+		api("knowledge.package-batches", payload).then(function (value) {
+			if (epoch !== scopeEpoch.current) return;
+			if (!value || value.ok === false) throw knowledgeApiFailure(value, "读取更多批次失败");
+			setBatches(function (previous) { return previous.concat(value.rows || []); });
+			setBatchNext(value.nextCursor || null);
+		}).catch(function (failure) {
+			if (epoch === scopeEpoch.current) setBatchLoadError(wbErrorText(failure));
+		}).finally(function () { if (epoch === scopeEpoch.current) setBatchMoreBusy(false); });
 	}
 	if (editor) return h("section", { className: "saker-settings-library saker-settings-knowledge saker-knowledge-editor-page" },
 		h("button", { type: "button", className: "saker-settings-back",
@@ -13201,7 +15723,7 @@ function SakerKnowledgePage(props) {
 		&& (selected.visibility !== "project" || !!rootId));
 	if (selected) return h("section", { className: "saker-settings-library saker-settings-knowledge saker-knowledge-detail-page" },
 		h("button", { type: "button", className: "saker-settings-back",
-			onClick: function () { detailSeq.current += 1; setSelected(null); setDetail(null); setDetailError(""); setRemoveConfirm(false); } }, "‹ 知识库"),
+			onClick: closeEntry }, "‹ 知识库"),
 		h(SakerSettingsHeader, { title: selected.title || "知识正文",
 			description: [knowledgeTypeLabel(selected), selected.sourceLabel || "本机知识", selected.updatedAt ? wbTime(selected.updatedAt) : ""].filter(Boolean).join(" · "),
 			actions: canEditSelected ? h("div", { className: "saker-settings-header-actions" },
@@ -13215,7 +15737,7 @@ function SakerKnowledgePage(props) {
 			detailError ? h("div", { className: "saker-wb-error", role: "alert" }, detailError,
 				h("button", { type: "button", className: "saker-settings-button", onClick: function () { openEntry(selected); } }, "重试")) :
 				detail ? h("article", { className: "saker-method-body saker-method-readmd saker-wb-longvalue" }, sakerMarkdownPreview(detail.text)) : null);
-	var canManage = (tab === "public" || (tab === "project" && !!rootId)) && !importing;
+	var canManage = (tab === "public" || (tab === "project" && !!rootId)) && !importing && !previewBusy;
 	var tabLabel = ({ pack: "随包资料", history: "本机历史资料", public: "公共导入", project: "当前项目" })[tab] || "知识";
 	var scopeNote = tab === "pack" ? (counts.pack ? "随本版交付的只读资料" : "本版未随包附带知识库")
 		: tab === "history" ? (counts.available ? "旧索引只读，未随本版交付"
@@ -13227,6 +15749,14 @@ function SakerKnowledgePage(props) {
 		: tab === "pack" ? counts.pack + " 条"
 			: tab === "history" ? (counts.available ? Number(counts.history || 0).toLocaleString() + " 篇" : "未找到")
 				: tab === "project" ? counts.project + " 条" : counts.public + " 条";
+	var knowledgePageSize = tab === "history" ? 30 : 50;
+	var pageBaseOffset = loading || error ? committedOffset : offset;
+	function goToKnowledgeOffset(next) {
+		autoBackRef.current = { from: null, to: null, stopped: false };
+		setError("");
+		setOffset(Math.max(0, Number(next) || 0));
+		setRetry(function (previous) { return previous + 1; });
+	}
 	var emptyTitle = text ? "没有匹配的资料"
 		: tab === "pack" ? "随包资料为空"
 			: tab === "history" ? (counts.available ? "旧索引没有可浏览条目"
@@ -13243,35 +15773,110 @@ function SakerKnowledgePage(props) {
 		h("div", { className: "saker-settings-sub" }, "新增 " + (preview.counts && preview.counts.new || 0) +
 			" · 更新 " + (preview.counts && preview.counts.update || 0) +
 			" · 相同 " + (preview.counts && preview.counts.same || 0) +
-			" · 拒绝 " + (preview.counts && preview.counts.rejected || 0)),
+			" · 拒绝 " + (preview.counts && preview.counts.rejected || 0) +
+			(preview.counts && preview.counts.restoreDeleted ? " · 恢复已删除 " + preview.counts.restoreDeleted : "")),
 		(preview.rows || []).slice(0, 8).map(function (row) {
 			return h("div", { key: row.index, className: "saker-kb-preview-row" },
-				h("span", null, ({ new: "新增", update: "更新", same: "相同", rejected: "拒绝" })[row.action] || row.action),
+				h("span", null, (row.restoreDeleted ? "恢复已删除" : ({ new: "新增", update: "更新", same: "相同", rejected: "拒绝" })[row.action] || row.action)),
 				h("span", null, row.title || row.relative || row.sourceId),
+				row.applicability === "source-conflict"
+					? h("small", null, "来源冲突" + (row.comparisonNote ? " · " + row.comparisonNote : ""))
+					: null,
+				row.changedFields && row.changedFields.length
+					? h("small", null, "字段：" + row.changedFields.join("、")) : null,
+				row.legacyUnverified ? h("small", null, "旧格式资料：请先核对差异") : null,
 				row.reasons && row.reasons.length ? h("small", null, row.reasons.join("；")) : null);
 		}),
 		preview.counts && preview.counts.rejected > 0 ? h("label", { className: "saker-check" },
 			h("input", { type: "checkbox", checked: acknowledge, onChange: function (event) { setAcknowledge(event.target.checked); } }),
 			"已检查拒绝项，只导入其余条目") : null,
+		preview.counts && preview.counts.restoreDeleted > 0 ? h("label", { className: "saker-check" },
+			h("input", { type: "checkbox", checked: restoreAck, onChange: function (event) { setRestoreAck(event.target.checked); } }),
+			"确认恢复已删除的资料（不会自动覆盖个人修改）") : null,
 		h("div", { className: "saker-settings-actions" },
 			h("button", { type: "button", className: "saker-settings-button", disabled: importing,
-				onClick: function () { packageSeq.current++; setPreview(null); setPreviewError(""); setAcknowledge(false); } }, "取消"),
+				onClick: function () { packageSeq.current++; setPreview(null); setPreviewError(""); setAcknowledge(false); setRestoreAck(false); } }, "取消"),
 			h("button", { type: "button", className: "saker-settings-button primary",
-				disabled: importing || ((preview.counts && preview.counts.rejected || 0) > 0 && !acknowledge),
-				onClick: importPackage }, importing ? "导入中…" : "确认导入"))) : null;
-	var batchPanel = (tab === "public" || tab === "project") && batches.length ? h("section", { className: "saker-kb-batches", "aria-label": "最近资料包批次" },
-		h("strong", null, "最近资料包"),
-		h("div", { className: "saker-kb-batch-list" }, batches.slice(0, 3).map(function (item) {
+				disabled: importing || previewBusy || ((preview.counts && preview.counts.rejected || 0) > 0 && !acknowledge)
+					|| ((preview.counts && preview.counts.restoreDeleted || 0) > 0 && !restoreAck)
+					|| ((preview.counts && (preview.counts.new || 0) + (preview.counts.update || 0)) === 0),
+				onClick: importPackage }, importing ? "导入中…" : ((preview.counts && (preview.counts.new || 0) + (preview.counts.update || 0)) === 0 ? "没有需要导入的变化" : "确认导入")))) : null;
+	var rollbackPreviewPanel = rollbackPreview ? h("section", { className: "saker-kb-preview", "aria-label": "回退预览" },
+		h("strong", null, "回退预览 · " + (rollbackPreview.previewId ? rollbackPreview.previewId.slice(0, 8) : "待核对")),
+		h("div", { className: "saker-settings-sub" }, "可恢复 " + Number(rollbackPreview.recoverable || 0) +
+			" · 已处理 " + Number(rollbackPreview.unchanged || 0) + " · 受阻 " + Number(rollbackPreview.conflicts?.length || 0)),
+		(rollbackPreview.items || []).slice(0, 8).map(function (item) {
+			var actionLabel = ({ restore: "恢复", remove: "移除", unchanged: "未变", blocked: "受阻" })[item.plannedAction] || item.plannedAction;
+			return h("div", { key: item.sourceId, className: "saker-kb-preview-row" },
+				h("span", null, actionLabel), h("span", null, item.sourceId),
+				item.changes && item.changes.length ? h("small", null, item.changes.map(function (change) {
+					return change.field + "：" + String(change.before ?? "") + " → " + String(change.after ?? "");
+				}).join("；")) : null,
+				item.reason ? h("small", null, item.reason) : null);
+		}),
+		(rollbackPreview.conflicts || []).map(function (conflict) {
+			return h("div", { key: "conflict-" + conflict.sourceId + conflict.reason, className: "saker-kb-preview-row" },
+				h("span", null, "需核对"), h("span", null, conflict.sourceId || "批次"),
+				h("small", null, conflict.message || conflict.reason));
+		}),
+		h("div", { className: "saker-settings-actions" },
+			h("button", { type: "button", className: "saker-settings-button", disabled: batchBusy,
+				onClick: function () { setRollbackPreview(null); rollbackAttemptRef.current = null; setBatchError(""); } }, "取消"),
+			rollbackPreview.canPartial ? h("button", { type: "button", className: "saker-settings-button",
+				disabled: batchBusy, onClick: function () { confirmRollbackBatch(true); } }, batchBusy ? "回退中…" : "仅回退可恢复项") : null,
+			!rollbackPreview.canPartial && Number(rollbackPreview.recoverable || 0) > 0 ? h("button", { type: "button", className: "saker-settings-button primary",
+				disabled: batchBusy, onClick: function () { confirmRollbackBatch(false); } }, batchBusy ? "回退中…" : "确认回退") : null)) : null;
+	var visibleBatches = batchLoadedKey === batchRequestKey ? batches : [];
+	var batchPanel = (tab === "public" || tab === "project") && (visibleBatches.length || batchLoadError || batchAll) ? h("section", { ref: batchPanelRef, className: "saker-kb-batches", "aria-label": batchAll ? "全部资料包批次" : "最近资料包批次" },
+		h("div", { className: "saker-kb-batchhead" },
+			h("strong", null, batchAll ? "全部资料包批次" : "最近资料包"),
+			batchAll ? h("select", { "aria-label": "按批次状态筛选", value: batchFilter,
+				onChange: function (event) { setBatchFilter(event.target.value); } },
+				h("option", { value: "" }, "全部状态"),
+				h("option", { value: "in_progress" }, "导入中"),
+				h("option", { value: "completed" }, "已完成"),
+				h("option", { value: "completed_with_exceptions" }, "完成 · 保留个人修改"),
+				h("option", { value: "incomplete" }, "未完成"),
+				h("option", { value: "needs_review" }, "需核对"),
+				h("option", { value: "rolled_back" }, "已回退"),
+				h("option", { value: "rollback_conflict" }, "回退部分完成")) : null,
+			batchAll
+				? h("button", { type: "button", className: "saker-settings-button", onClick: function () { setBatchAll(false); setBatchFilter(""); } }, "返回最近")
+				: h("button", { type: "button", className: "saker-settings-button", onClick: function () {
+					batchScrollRef.current = sakerKnowledgeCaptureScroll(batchPanelRef.current); setBatchAll(true);
+				} }, "查看全部批次")),
+		batchLoadError ? h("div", { role: "alert", className: "saker-wb-error" }, "历史读取失败 · 重试",
+			h("button", { type: "button", className: "saker-settings-button", onClick: function () { setRetry(function (previous) { return previous + 1; }); } }, "重试")) : null,
+		h("div", { className: "saker-kb-batch-list" }, (batchAll ? visibleBatches : visibleBatches.slice(0, 3)).map(function (item) {
 			var stateLabel = ({ in_progress: "导入中", incomplete: "未完成", completed: "已完成",
-				rolled_back: "已回退", rollback_conflict: "已回退 · 保留个人编辑" })[item.state] || item.state;
-			var canRollback = item.state !== "rolled_back" && item.state !== "rollback_conflict";
+				needs_review: "需核对", completed_with_exceptions: "完成 · 保留个人修改",
+				rolled_back: "已回退", rollback_conflict: "回退需核对" })[item.state] || item.state;
+			var canRollback = item.state !== "rolled_back";
 			return h("div", { key: item.batchId, className: "saker-kb-batch-row" },
 				h("span", null, [item.publisher || "资料包", item.packageVersion].filter(Boolean).join(" · ")),
-				h("span", null, stateLabel + " · 成功 " + Number(item.succeeded || 0) + " · 失败 " + Number(item.failed || 0)),
-				canRollback ? h("button", { type: "button", className: "saker-settings-button", disabled: batchBusy,
-					onClick: function () { rollbackBatch(item.batchId); } }, batchConfirm === item.batchId ? "确认回退" : "回退本批") : null);
+				h("span", null, stateLabel + " · 历史写入 " + Number(item.historicalWritten ?? item.succeeded ?? 0) +
+					" · 当前可见 " + Number(item.currentVisible ?? item.succeeded ?? 0) +
+					" · 与包一致 " + Number(item.packageConsistent ?? item.succeeded ?? 0) +
+					" · 待核 " + Number(item.needsReview || 0) +
+					(Number(item.unprocessed || 0) > 0 ? " · 未处理 " + Number(item.unprocessed) : "")),
+				h("div", { className: "saker-kb-batch-actions" },
+					canRollback ? h("button", { type: "button", className: "saker-settings-button", disabled: batchBusy,
+						onClick: function () { previewRollbackBatch(item.batchId); } }, batchConfirm === item.batchId ? "重新预览" : "查看回退差异") : null,
+					item.state === "needs_review" ? h(React.Fragment, null,
+						h("button", { type: "button", className: "saker-settings-button", disabled: batchBusy,
+							onClick: function () { resolveBatch(item.batchId, "keep_personal"); } }, "保留个人状态并结束核对"),
+						h("button", { type: "button", className: "saker-settings-button", disabled: batchBusy,
+							onClick: function () { resolveBatch(item.batchId, "cancel"); } }, "取消")) : null));
 		})),
-		batchError ? h("p", { role: "alert", className: "saker-wb-error" }, batchError) : null) : null;
+		batchNext ? h("div", { className: "saker-settings-actions" },
+			h("button", { type: "button", className: "saker-settings-button", disabled: batchMoreBusy,
+				onClick: loadMoreBatches }, batchMoreBusy ? "加载中…" : "加载更多批次")) : null,
+		batchError ? h("p", { role: "alert", className: "saker-wb-error" }, batchError) : null,
+		rollbackUnknown ? h("div", { role: "alert", className: "saker-wb-error" },
+			h("span", null, "结果尚未确认。先按操作号查收据，未查明前不可新建第二次请求。"),
+			h("button", { type: "button", className: "saker-settings-button", disabled: batchBusy,
+				onClick: queryRollbackStatus }, "查询结果")) : null,
+		rollbackPreviewPanel) : null;
 	var headerActions = canManage ? h("div", { className: "saker-settings-header-actions" },
 		h("button", { type: "button", className: "saker-settings-button", disabled: editorBusy || importing,
 			onClick: function () { fileInput.current?.click(); } }, "导入文档"),
@@ -13310,27 +15915,32 @@ function SakerKnowledgePage(props) {
 		notice ? h("p", { className: "saker-settings-feedback", role: "status" }, notice) : null,
 		props.scopeError && tab === "project" ? h("div", { role: "alert", className: "saker-wb-error" }, props.scopeError,
 			props.onRetryScope ? h("button", { type: "button", className: "saker-settings-button", onClick: props.onRetryScope }, "重试") : null) : null,
-		previewError ? h("p", { role: "alert", className: "saker-wb-error" }, previewError) : null,
+		previewError ? h("div", { role: "alert", className: "saker-wb-error" },
+			h("span", null, previewError),
+			preview && /重新预览/.test(previewError) ? h("button", { type: "button", className: "saker-settings-button",
+				disabled: previewBusy || importing, onClick: rePreviewPackage }, previewBusy ? "重新预览中…" : "重新预览") : null) : null,
 		previewPanel,
 		batchPanel,
 		tab === "history" && counts.loaded && counts.legacyStatus && counts.legacyStatus !== "ready" && counts.legacyStatus !== "missing" && counts.legacyError
 			? h("div", { role: "alert", className: "saker-wb-error" }, "旧索引读取失败：" + counts.legacyError) : null,
+		error && rows.length ? h("div", { role: "alert", className: "saker-wb-error" }, "读取知识失败：" + error,
+			h("button", { type: "button", className: "saker-settings-button", onClick: function () { setRetry(function (previous) { return previous + 1; }); } }, "重试")) : null,
 		tab === "project" && !rootId ? h("div", { className: "saker-settings-empty saker-knowledge-empty" },
 			h("strong", null, "当前没有打开的测试会话"),
 			h("p", null, "打开一个测试会话后，可查看和导入该项目的资料。")) :
 			tab === "project" && !props.scopeReady && !props.scopeError ? h("p", { role: "status", className: "saker-settings-empty" }, "正在读取当前会话…") :
-				error ? h(SakerQueryError, { state: { error: error }, label: "知识库", onRetry: function () { setRetry(function (previous) { return previous + 1; }); } }) :
+				error && !rows.length ? h(SakerQueryError, { state: { error: error }, label: "知识库", onRetry: function () { setRetry(function (previous) { return previous + 1; }); } }) :
 					loading && !rows.length ? h("p", { className: "saker-settings-empty", role: "status" }, "正在读取知识…") :
-						rows.length ? h("div", { className: "saker-knowledge-list" },
+						rows.length ? h("div", { ref: listRef, className: "saker-knowledge-list", "data-saker-knowledge-list": "1" },
 							h("div", { className: "saker-knowledge-listhead" }, h("span", null, "知识"), h("span", null, "类型"),
 								h("span", { className: "saker-knowledge-head-source" }, "来源"), h("span", null, "更新")),
 							rows.map(function (row) {
 								var summary = String(row.excerpt || row.location || "").replace(/\s+/g, " ").trim();
-								var key = row.legacy && row.ref ? row.ref : (row.docId || row.requestId || row.sourceId || row.ref || "");
-								return h("button", { key: key, type: "button", className: "saker-knowledge-row",
+								var key = knowledgeRowKey(row);
+								return h("button", { key: key, type: "button", className: "saker-knowledge-row", "data-knowledge-row": key,
 									onClick: function () { openEntry(row); } },
 									h("span", { className: "saker-knowledge-title" }, h("strong", null, row.title || row.sourceId),
-										h("small", { title: summary }, summary || "没有摘要；打开后读取正文")),
+										summary ? h("small", { title: summary }, summary) : null),
 									h("span", { className: "saker-knowledge-type" }, knowledgeTypeLabel(row)),
 									h("span", { className: "saker-knowledge-source" }, row.sourceLabel || "本机知识"),
 									h("time", null, row.updatedAt ? wbTime(row.updatedAt) : row.sourceDate ? wbTime(row.sourceDate) : "—"));
@@ -13338,15 +15948,18 @@ function SakerKnowledgePage(props) {
 								h("strong", null, emptyTitle),
 								h("p", null, emptyNote),
 								h("div", { className: "saker-kb-emptyactions" },
+									!error && offset > 0 ? h("button", { type: "button", className: "saker-settings-button", onClick: function () { goToKnowledgeOffset(Math.max(0, offset - knowledgePageSize)); } }, "返回上一页") : null,
+									!error && offset > 0 ? h("button", { type: "button", className: "saker-settings-button", onClick: function () { setRetry(function (previous) { return previous + 1; }); } }, "重试") : null,
 									text ? h("button", { type: "button", className: "saker-settings-button", onClick: function () { setText(""); } }, "清除搜索") : null,
 									canManage ? h("button", { type: "button", className: "saker-settings-button primary", onClick: beginNew }, "新增笔记") : null,
 									canManage ? h("button", { type: "button", className: "saker-settings-button", onClick: function () { fileInput.current?.click(); } }, "导入文档") : null,
 									canManage ? h("button", { type: "button", className: "saker-settings-button", onClick: function () { packageInput.current?.click(); } }, "导入资料包") : null)),
-		nextOffset !== null ? h("div", { className: "saker-settings-pagination" },
-			h("button", { type: "button", className: "saker-settings-button", disabled: offset === 0,
-				onClick: function () { setOffset(Math.max(0, offset - (tab === "history" ? 30 : 50))); } }, "上一页"),
-			h("button", { type: "button", className: "saker-settings-button", disabled: nextOffset === null,
-				onClick: function () { if (nextOffset !== null) setOffset(nextOffset); } }, "下一页")) : null);
+		pageBaseOffset > 0 || nextOffset !== null ? h("nav", { className: "saker-settings-pagination", "aria-label": "知识库分页" },
+			h("button", { type: "button", className: "saker-settings-button", disabled: loading || pageBaseOffset <= 0,
+				onClick: function () { goToKnowledgeOffset(Math.max(0, pageBaseOffset - knowledgePageSize)); } }, "上一页"),
+			h("span", null, "第 " + (Math.floor(pageBaseOffset / knowledgePageSize) + 1) + " 页"),
+			h("button", { type: "button", className: "saker-settings-button", disabled: loading || nextOffset === null,
+				onClick: function () { if (nextOffset !== null) goToKnowledgeOffset(nextOffset); } }, "下一页")) : null);
 }
 function SakerFindingsTable(props) {
 	var rows = props.rows || [];
@@ -14451,6 +17064,7 @@ function apply(ctx) {
 	ctx.effect(function () { return installCurationStyles(); }, "dsh-redteam-results: curation styles");
 	ctx.effect(function () { return installDesignSystemStyles(); }, "dsh-redteam-results: design system overrides");
 	ctx.slots.inject('conversation.input.dock',function(){return ctx.slots.register({name:'conversation.input.dock',id:'saker-chat-setup',order:-20},ChatSetupEntry);});
+	ctx.slots.inject('conversation.hero.options',function(){return ctx.slots.register({name:'conversation.hero.options',id:'saker-hero-prompt',order:20},ChatHeroPromptEntry);});
 	ctx.slots.inject('conversation.chat.assistant-actions',function(){return ctx.slots.register({name:'conversation.chat.assistant-actions',id:'saker-curation-action',order:80},CurationAction);});
 	ctx.inject(['sessions'], function (scope) {
 		injectVisibleConversationView(ctx, "showRedteamResults", function () {

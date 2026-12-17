@@ -92,6 +92,66 @@ await test('dashboard summary: severity, priority, activity and token projection
   assert.equal(summary.data.tokenUsage.available, true)
   assert.equal(summary.data.tokenUsage.totals.totalTokens, 128)
   assert.equal(summary.data.tokenUsage.settledUsageCount, 1)
+  assert.equal(summary.data.runtimeStatus.hostAuthorization.status, 'host-managed')
+  assert.equal(summary.data.runtimeStatus.internalTextService.status, 'not-verified')
+  assert.equal(summary.data.runtimeStatus.optionalOnline.status, 'not-checked')
+  assert.ok(['empty', 'available', 'unavailable'].includes(summary.data.runtimeStatus.localDocuments.status))
+})
+
+await test('dashboard context usage is metadata-only, field-driven and never guesses 128k', () => {
+  const unknown = workbenchQuery({}, store, { kind: 'dashboard.summary', context: { timezone: 'UTC' } })
+  assert.equal(unknown.data.contextUsage.status, 'unknown')
+  assert.equal(unknown.data.contextUsage.window, null)
+  assert.equal(unknown.data.contextUsage.compaction.observed, false)
+  assert.equal(unknown.data.contextUsage.binding.selected, false)
+  const event = { eventSource: 'host-compaction', eventId: 'compact-1', requestId: 'request-1',
+    outcome: 'pending', reportedAt: '2026-12-15T12:00:00Z' }
+  const usage = {
+    sessionId: 'bound-session',
+    window: 128000, reservedCompletion: 8192, effectiveThreshold: 54272, retainTarget: 19169,
+    policySource: 'host-policy', modelVersion: 'fixture-model', eventSource: 'host-compaction',
+    reportedAt: '2026-12-15T12:01:00Z', requestId: 'request-1',
+    prompt: 'MUST NOT ECHO', rawMessages: ['private'],
+    compactionEvents: [event, { ...event, outcome: 'completed' }],
+  }
+  const context = {
+    sessions: { get: id => id === 'bound-session' ? { id, projectionValues: { contextUsage: usage } }
+      : id === 'other-session' ? { id, projectionValues: { contextUsage: usage } } : undefined },
+    agents: { get: () => undefined },
+  }
+  const observed = workbenchQuery(context, store, { kind: 'dashboard.summary', context: {
+    timezone: 'UTC', sessionId: 'bound-session',
+    contextUsage: { window: 128000, reservedCompletion: 0, effectiveThreshold: 999, retainTarget: 1 },
+  } })
+  assert.equal(observed.data.contextUsage.status, 'observed')
+  assert.equal(observed.data.contextUsage.window, 128000)
+  assert.equal(observed.data.contextUsage.compaction.count, 1)
+  assert.equal(observed.data.contextUsage.compaction.events[0].outcome, 'completed')
+  assert.equal(observed.data.contextUsage.binding.sessionId, 'bound-session')
+  assert.equal(observed.data.contextUsage.binding.requestId, 'request-1')
+  assert.equal(observed.data.contextUsage.binding.bound, true)
+  assert.equal(JSON.stringify(observed.data.contextUsage).includes('MUST NOT ECHO'), false)
+  assert.equal(JSON.stringify(observed.data.contextUsage).includes('rawMessages'), false)
+  const spoofed = workbenchQuery({}, store, { kind: 'dashboard.summary', context: { timezone: 'UTC',
+    contextUsage: usage,
+  } })
+  assert.equal(spoofed.data.contextUsage.status, 'unknown',
+    'a client-supplied capacity object without a bound host session must not be trusted')
+  const invalidContext = {
+    sessions: { get: id => id === 'invalid-session' ? { id, projectionValues: { contextUsage: {
+      sessionId: 'invalid-session',
+      window: 128000, reservedCompletion: 49981, effectiveThreshold: 12483, retainTarget: 12483,
+      policySource: 'host-policy',
+    } } } : undefined },
+  }
+  const invalid = workbenchQuery(invalidContext, store, { kind: 'dashboard.summary',
+    context: { timezone: 'UTC', sessionId: 'invalid-session' } })
+  assert.equal(invalid.data.contextUsage.status, 'invalid')
+  assert.match(invalid.data.contextUsage.reason, /无法计算有效保留空间/)
+  const mismatched = workbenchQuery(context, store, { kind: 'dashboard.summary',
+    context: { timezone: 'UTC', sessionId: 'other-session' } })
+  assert.equal(mismatched.data.contextUsage.status, 'unknown')
+  assert.match(mismatched.data.contextUsage.binding.reason, /不匹配/)
 })
 
 await test('legacy severity values share one classification for summary and filters', () => {
@@ -245,6 +305,8 @@ await test('dashboard HTTP counts and traffic.list share visible-round attributi
     assert.equal(currentList.data[0].id, 'receipt-current')
     assert.equal(currentList.data[0].roundState, 'current')
     assert.equal(currentList.data[0].roundId, rootId + ':' + t1)
+    assert.equal(currentList.snapshotId, current.data.activityCounts.http.snapshotId)
+    assert.equal(currentList.sourceRevision, current.data.activityCounts.http.snapshotId)
 
     const archived = workbenchQuery({}, scoped, { kind: 'dashboard.summary', context: { scope: 'archived' } })
     const archivedList = workbenchQuery({}, scoped, { kind: 'traffic.list', context: { scope: 'archived' }, page: { limit: 20 } })
@@ -253,14 +315,30 @@ await test('dashboard HTTP counts and traffic.list share visible-round attributi
     assert.equal(archivedList.data[0].id, 'receipt-old')
     assert.equal(archivedList.data[0].roundState, 'archived')
     assert.equal(archivedList.data[0].roundId, oldRoundId)
+    assert.equal(archivedList.snapshotId, archived.data.activityCounts.http.snapshotId)
 
     const all = workbenchQuery({}, scoped, { kind: 'dashboard.summary', context: { scope: 'all' } })
     const allList = workbenchQuery({}, scoped, { kind: 'traffic.list', context: { scope: 'all' }, page: { limit: 20 } })
     assert.equal(all.data.activityCounts.http.total, 3)
     assert.equal(allList.page.total, 3)
+    assert.equal(allList.snapshotId, all.data.activityCounts.http.snapshotId)
     assert.deepEqual(allList.data.map(row => row.id).sort(), ['receipt-current', 'receipt-old', 'receipt-unknown'])
     assert.equal(allList.data.find(row => row.id === 'receipt-unknown').roundState, 'unknown')
     assert.equal(allList.data.find(row => row.id === 'receipt-unknown').roundId, '')
+    const httpAll = all.data.activityCounts.http
+    assert.equal(httpAll.current, 1)
+    assert.equal(httpAll.archived, 1)
+    assert.equal(httpAll.unassigned, 1)
+    assert.equal(httpAll.current + httpAll.archived + httpAll.unassigned, httpAll.total)
+    assert.equal(Object.values(httpAll.statusGroups).reduce((sum, value) => sum + value, 0), httpAll.total)
+    assert.equal(typeof httpAll.snapshotId, 'string')
+    assert.equal(typeof httpAll.filterDigest, 'string')
+    assert.equal(httpAll.identityErrors, 0)
+    const filtered = workbenchQuery({}, scoped, {
+      kind: 'traffic.list', context: { scope: 'all' }, filter: { status: '200' }, page: { limit: 20 },
+    })
+    assert.equal(filtered.snapshotId, httpAll.snapshotId)
+    assert.notEqual(filtered.filterDigest, httpAll.filterDigest)
   } finally {
     scoped.close()
   }
@@ -425,6 +503,8 @@ function firstPageState() {
 await test('findings/traffic/assets/logs/attention: text filters are real', () => {
   const findings = workbenchQuery({}, store, { kind: 'findings.list', context: { rootId: firstRoot }, filter: { text: 'Listed' } })
   assert.equal(findings.data.length, 1)
+  assert.equal(findings.data[0].description, 'd', 'task overview list rows expose how the finding was recorded')
+  assert.equal(findings.data[0].impact, 'i', 'task overview list rows expose recorded impact without opening every detail')
   const traffic = workbenchQuery({}, store, { kind: 'traffic.list', context: { rootId: firstRoot }, filter: { text: 'receipt-0' } })
   assert.equal(traffic.data.length, 1)
   const assets = workbenchQuery({}, store, { kind: 'assets.list', context: { rootId: firstRoot }, filter: { text: 'request-0' } })

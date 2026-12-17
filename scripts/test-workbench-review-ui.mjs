@@ -13,23 +13,26 @@ async function test(name, fn) {
   catch (error) { failed += 1; console.log('FAIL ' + name + ': ' + error.message) }
 }
 
-await test('概览页使用 review.summary，且只在任务概览启用', () => {
-  assert(source.includes('useWorkbenchQuery("review.summary", { rootId: rootId }'))
-  assert(source.includes('page === "task" && taskTab === "overview" && !!rootId'))
-  assert(source.includes('"data-saker-review-summary": "1"'))
-  assert(source.includes('隔天复核摘要'))
-  assert(source.includes('暂无已核对记录'))
+await test('任务概览删除隔天复核入口，只保留能回答发现问题的关键发现', () => {
+  assert(!source.includes('useWorkbenchQuery("review.summary"'))
+  assert(!source.includes('"data-saker-review-summary": "1"'))
+  assert(!source.includes('隔天复核摘要'))
+  assert(!source.includes('本轮汇总'))
+  assert(source.includes('useWorkbenchQuery("findings.list", { rootId: rootId, roundId: taskRoundId }'))
+  assert(source.includes('"data-saker-key-findings": "1"'))
+  assert(source.includes('"怎么发现"'))
+  assert(source.includes('"如何利用"'))
+  assert(source.includes('"查看发现与依据"'))
+  assert(source.includes('body = renderWorkgrid(keyFindingsBand, inspector, "发现详情在右侧打开，返回不会丢失当前概览位置。")'))
 })
 
-await test('复核摘要条目使用动词入口打开已有详情或查询 command.status', () => {
-  assert(source.includes('function openReviewItem(item)'))
-  assert(source.includes('kind: "command.status"'))
-  assert(source.includes('var commandContext = item.context ||'))
-  assert(source.includes('sessionId: item.sessionId || item.rootId || rootId'))
-  assert(source.includes('"查看操作记录"'))
-  assert(source.includes('"查看回执"'))
-  assert(source.includes('item.evidenceHint || "看依据"'))
-  assert(source.includes('pushRef({ kind: "finding", id: item.id, rootId: item.rootId || rootId, summary: item.title || item.id }, "evidence")'))
+await test('发现依据统一进入发现详情的依据分区，不把请求 ID 当成回执 ID', () => {
+  assert(!source.includes('wbFindingRequestRef'))
+  assert(source.includes('function openFinding(id, owner, roundId, initialTab)'))
+  assert(source.includes('initialTab || "summary"'))
+  assert(source.includes('openFinding(row.findingId || row.id, row.sessionId || row.rootId || rootId, row.roundId || "", "evidence")'))
+  assert(source.includes('openFinding(row.findingId || row.id, row.sessionId || rootId,'))
+  assert(source.includes('row.roundId || taskRoundId, "evidence")'))
 })
 
 await test('发现详情接入 finding.evidence-review.save 和复核历史', () => {

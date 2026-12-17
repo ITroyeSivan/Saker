@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
-import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
+import { openStore, registerFinding, updateFinding } from '../plugins/dsh-redteam-results/lib/store.js'
 import { startTaskPolicy, updateTaskProgress, archiveTaskRound } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js'
 import { createWorkItem, beginAttempt } from '../plugins/dsh-redteam-results/lib/role-orchestration.js'
@@ -265,6 +265,50 @@ await test('探索图不再静默截断工作、尝试、发现或回执', () =>
     assert.equal(graph.meta.sourceCounts.receipt, 90)
     assert.ok(graph.nodes.some(node => node.id === 'finding-sampling-89'))
     assert.ok(graph.nodes.some(node => node.id === 'receipt-sampling-89'))
+  } finally { store.db.close() }
+})
+
+await test('探索图在同一查询接口反映状态修订、重复快照和跨项目隔离', () => {
+  const store = openStore(':memory:')
+  try {
+    const rootId = 'exploration-update-root'
+    const otherId = 'exploration-other-root'
+    const at = '2026-12-16T00:00:00.000Z'
+    for (const id of [rootId, otherId]) {
+      startTaskPolicy(store, id, { mode: 'regular', target: 'https://example.com/' + id, budget: { workers: 0 } })
+      saveTaskContext(store, id, {
+        assets: [{ id: 'a-' + id, url: 'https://example.com/' + id, inScope: true }],
+        requests: [{ id: 'req-' + id, revision: 'r1', endpoint: 'https://example.com/' + id + '/check',
+          authContext: 'anonymous', valid: false }], checks: [], methods: [],
+      })
+      store.db.prepare('INSERT INTO execution_receipts(session_id,id,record) VALUES(?,?,?)').run(
+        id, 'receipt-' + id, JSON.stringify({ requestId: 'req-' + id, requestRevision: 'r1',
+          request: 'GET https://example.com/' + id + '/check HTTP/1.1', status: 200,
+          completedAt: at, outcome: 'response', integrityValid: true }),
+      )
+    }
+    const finding = registerFinding(store, rootId, 'pentest', {
+      title: '探索图修订前', severity: 'medium', status: 'pending', evidenceLevel: 'partial',
+      target: 'https://example.com/' + rootId, summary: 'synthetic',
+      evidenceRefs: [{ kind: 'request', id: 'req-' + rootId, revision: 'r1' }],
+    })
+    const before = workbenchQuery({}, store, { kind: 'exploration.graph', context: { rootId } }).data[0]
+    assert.ok(before.nodes.some(node => node.id === finding.id && node.state === 'needs-recheck'))
+    const beforeRefs = before.edges.filter(edge => edge.from === finding.id && edge.kind === 'references')
+    assert.equal(beforeRefs.length, 1)
+    updateFinding(store, rootId, 'pentest', finding.id, { status: 'verified', title: '探索图修订后' })
+    const after = workbenchQuery({}, store, { kind: 'exploration.graph', context: { rootId } }).data[0]
+    assert.equal(after.nodes.length, before.nodes.length, 'state/title revision preserves node count')
+    assert.ok(after.nodes.some(node => node.id === finding.id && node.state === 'verified' && node.title === '探索图修订后'))
+    assert.equal(after.edges.filter(edge => edge.from === finding.id && edge.kind === 'references').length, 1)
+    const again = workbenchQuery({}, store, { kind: 'exploration.graph', context: { rootId } }).data[0]
+    assert.deepEqual(again.nodes.map(node => node.id), after.nodes.map(node => node.id))
+    assert.deepEqual(again.edges.map(edge => [edge.from, edge.to, edge.kind]),
+      after.edges.map(edge => [edge.from, edge.to, edge.kind]))
+    const other = workbenchQuery({}, store, { kind: 'exploration.graph', context: { rootId: otherId } }).data[0]
+    assert.ok(!other.nodes.some(node => node.id === finding.id || node.id === 'receipt-' + rootId))
+    assert.ok(other.nodes.every(node => !Array.isArray(node.sourceRefs)
+      || node.sourceRefs.every(ref => !JSON.stringify(ref).includes(rootId))))
   } finally { store.db.close() }
 })
 

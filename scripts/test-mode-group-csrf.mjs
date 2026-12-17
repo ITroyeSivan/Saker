@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const source = fs.readFileSync(path.join(root, 'plugins/dsh-mode-group/lib/client.js'), 'utf8')
+  .replace('var SCENE_API_TIMEOUT_MS = 300000;', 'var SCENE_API_TIMEOUT_MS = 30;')
   .replace('module.exports = { name:', 'module.exports = { sceneApi: sceneApi, name:')
 
 let factory
@@ -18,6 +19,7 @@ const context = {
   JSON,
   Date,
   Math,
+  AbortController,
   globalThis: {},
   document: { querySelector() { return null } },
   window: {
@@ -39,8 +41,10 @@ const react = {
   useCallback() {},
   useRef() {},
 }
+const reactDom = { createPortal(node) { return node } }
 const client = factory((id) => {
   if (id === 'react') return react
+  if (id === 'react-dom') return reactDom
   throw new Error('unexpected module: ' + id)
 })
 assert.equal(typeof client.sceneApi, 'function', 'sceneApi must be testable')
@@ -49,11 +53,22 @@ let serverToken = 'old-token'
 let tokenReads = 0
 let posts = []
 let rejectAllPosts = false
+let stallNextPost = false
 context.fetch = async (url, options = {}) => {
   if (options.method === 'POST') {
     assert.equal(url.startsWith('/api/dsh-redteam-results/'), true, 'POST should use the detected API base')
     const token = String(options.headers?.['x-dsh-csrf'] || '')
     posts.push(token)
+    if (stallNextPost) {
+      stallNextPost = false
+      return new Promise((_resolve, reject) => {
+        options.signal?.addEventListener('abort', () => {
+          const error = new Error('aborted')
+          error.name = 'AbortError'
+          reject(error)
+        })
+      })
+    }
     const accepted = !rejectAllPosts && token === serverToken
     return response(accepted ? 200 : 403, accepted
       ? { ok: true, token }
@@ -92,4 +107,11 @@ await assert.rejects(
 )
 assert.deepEqual(posts, ['new-token', 'new-token'])
 
-console.log('ok   mode-group API-base detection and CSRF retry: 5/5 passed')
+stallNextPost = true
+await assert.rejects(
+  () => client.sceneApi('scene.get', { sessionId: 'session-test' }),
+  /场景本机接口响应超时/,
+  'a stalled local scene request must abort instead of spinning forever',
+)
+
+console.log('ok   mode-group API-base detection, CSRF retry and timeout: 6/6 passed')
