@@ -127,6 +127,7 @@ const STUBBED_DEFINITIONS = [
   ['task-dependencies-reverse', 'revcheck-task-dependencies.mjs'],
   ['desktop-task-ui', 'test-desktop-task-ui.mjs'],
   ['mode-group-state', 'test-mode-group-state.mjs'],
+  ['p0-chat-continuity', 'test-p0-chat-continuity.mjs'],
   ['desktop-task-ui-reverse', 'revcheck-desktop-task-ui.mjs'],
   ['saker-render-boundary', 'test-saker-render-boundary.mjs'],
   ['saker-render-boundary-reverse', 'revcheck-saker-render-boundary.mjs'],
@@ -294,7 +295,7 @@ task-inputs task-inputs-reverse model-service-gate task-prompt-cost task-prompt-
 tool-startup tool-startup-reverse task-workspace product-pruning security-guard scope-resolution
 effect-agent-interface effect-runtime effect-runtime-reverse task-workspace-reverse
 desktop-tool-schema desktop-contract-tools desktop-contract-tools-reverse task-dependencies-reverse
-desktop-task-ui mode-group-state desktop-task-ui-reverse saker-render-boundary
+ desktop-task-ui mode-group-state p0-chat-continuity desktop-task-ui-reverse saker-render-boundary
 saker-render-boundary-reverse mode-group-csrf research-ledger execution-receipts ordinary-reports
 ordinary-reports-reverse effect-verifications path-read-effect state-change-effect
 config-disclosure-effect input-processing-effect server-side-access-effect browser-execution-effect

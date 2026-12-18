@@ -552,15 +552,23 @@ function sessionOf(ctx, exec) {
 	const agent = exec?.agent;
 	const id = agent?.session?.id;
 	if (!id) return undefined;
-	let preset = presetOfSession(agent?.session);
+	let preset = presetOfSession(agent?.session, ctx);
 	if (!preset) {
 		try { preset = ctx.agentPresets?.composedPreset?.(agent.ctx); } catch { /* 组合未就绪 */ }
 	}
 	return { id: String(id), mode: MODES.includes(preset) ? preset : "" };
 }
 
-function presetOfSession(session) {
-	const preset = session?.mode || session?.header?.agentPreset;
+function presetOfSession(session, ctx) {
+	let preset = '';
+	if (session && ctx) {
+		try {
+			const projected = ctx.agentPresets?.presetForSession?.(session)
+				?? ctx.sessionProjections?.snapshot?.(session)?.values?.agentPreset;
+			if (typeof projected === 'string' && projected) preset = projected;
+		} catch { /* projection unavailable: fall back to session metadata */ }
+	}
+	if (!preset) preset = session?.mode || session?.header?.agentPreset || '';
 	return typeof preset === 'string' ? preset : '';
 }
 
@@ -1386,7 +1394,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
     if (!sessionId || !session) return { ok: true, saker: false, scenes: SAKER_SCENES.map(scene => ({ ...scene })) };
-    const presetId = presetOfSession(session);
+    const presetId = presetOfSession(session, ctx);
     if (!isSakerPreset(presetId)) return { ok: true, saker: false, scenes: SAKER_SCENES.map(scene => ({ ...scene })) };
     const scene = readSceneContext(st, sessionId, presetId);
     if (!scene) throw new Error('Saker scene context unavailable');
@@ -1417,7 +1425,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (endpoint === 'scene.task-control') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || !isSakerPreset(presetOfSession(session))) throw new Error('Saker scene required');
+    if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw new Error('Saker scene required');
     const action = String(p.action || '')
     if (!['continue', 'pause', 'cancel'].includes(action)) throw new Error('scene task action must be continue, pause or cancel')
     if (action === 'continue') {
@@ -1425,7 +1433,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
       return { ok: true, action }
     }
     const policy = readTaskPolicy(st, sessionId)
-    const competition = presetOfSession(session) === 'ctf-solver'
+    const competition = presetOfSession(session, ctx) === 'ctf-solver'
       ? competitionSummary(st, sessionId) : { challenges: 0 };
     const competitionWork = Number(competition.challenges || 0) > 0
       || !!readCurrentCompetitionChallenge(st, sessionId)
@@ -1443,7 +1451,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
     }, 'desktop-user')
     else if (action === 'cancel' && policy) updateTaskProgress(st, sessionId, { cancelled: true })
     const agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId)
-    if (competitionWork && presetOfSession(session) === 'ctf-solver') {
+    if (competitionWork && presetOfSession(session, ctx) === 'ctf-solver') {
       setSceneContinuation(st, sessionId, true, action === 'cancel' ? '用户切换场景前取消' : '用户切换场景前暂停')
       if (action === 'cancel') {
         if (agent?.status === 'running' && typeof agent.cancel !== 'function')
@@ -1464,7 +1472,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
     if (!sessionId || !session) throw new Error('current session required');
-    const presetId = presetOfSession(session);
+    const presetId = presetOfSession(session, ctx);
     const targetScene = normalizeScene(p.scene);
     if (scenePreset(targetScene) !== presetId) {
       throw Object.assign(new Error('target scene preset does not match the current Agent'), {
@@ -1490,7 +1498,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (endpoint === 'scene.knowledge') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || presetOfSession(session) !== 'ctf-solver') throw new Error('competition scene required');
+    if (!session || presetOfSession(session, ctx) !== 'ctf-solver') throw new Error('competition scene required');
     legacySaveTaskSettings(st, sessionId, { knowledge: { enabled: p.enabled === true } }, settingsHost(ctx), p.requestId);
     const view = settingsView(st, sessionId, { sceneId: 'competition', host: settingsHost(ctx) });
     const value = { ...readSceneContext(st, sessionId, 'ctf-solver'),
@@ -1501,7 +1509,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (endpoint === 'scene.continuation') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || !isSakerPreset(presetOfSession(session))) throw new Error('Saker scene required');
+    if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw new Error('Saker scene required');
     return { ok: true, scene: setSceneContinuation(st, sessionId, p.paused === true, p.reason) };
   }
   if (String(endpoint).startsWith('competition.') || String(endpoint).startsWith('knowledge.')) {
@@ -1511,7 +1519,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
     const publicKnowledgeDelete = endpoint === 'knowledge.delete'
       && (p.scope === 'public' || p.visibility === 'global');
     if (!session && !knowledgeEndpoint) throw new Error('请选择当前可用的 Saker 会话');
-    if (session && !isSakerPreset(presetOfSession(session))) throw new Error('请选择当前可用的 Saker 会话');
+    if (session && !isSakerPreset(presetOfSession(session, ctx))) throw new Error('请选择当前可用的 Saker 会话');
     if (!session && !publicKnowledgeDelete && !['knowledge.list', 'knowledge.search', 'knowledge.read', 'knowledge.status', 'knowledge.legacy-list',
       'knowledge.import-text', 'knowledge.import-base64',
       'knowledge.package-preview', 'knowledge.package-import', 'knowledge.package-history',
@@ -1519,7 +1527,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
       'knowledge.package-batch-resolve', 'knowledge.operation-status',
       'knowledge.pending'].includes(endpoint))
       throw new Error('请选择当前可用的 Saker 会话');
-    const scene = session ? readSceneContext(st, sessionId, presetOfSession(session)) : null;
+    const scene = session ? readSceneContext(st, sessionId, presetOfSession(session, ctx)) : null;
     if (!knowledgeEndpoint && scene?.sceneId !== 'competition') throw new Error('competition scene context required');
     const scope = session ? knowledgeScope(st, sessionId, ctx, { migrate: true }) : { rootSession: '', projectKey: '__public__' };
     const requestsProject = p.scope === 'project' || p.visibility === 'project' || p.packageScope === 'project';
@@ -1674,7 +1682,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
     }
     if (endpoint === 'knowledge.toggle') {
       legacySaveTaskSettings(st, sessionId, { knowledge: { enabled: p.enabled === true } }, settingsHost(ctx), p.requestId);
-      const updatedScene = readSceneContext(st, sessionId, presetOfSession(session));
+      const updatedScene = readSceneContext(st, sessionId, presetOfSession(session, ctx));
       const view = settingsView(st, sessionId, { sceneId: updatedScene?.sceneId, host: settingsHost(ctx) });
       return { ok: true, scene: { ...updatedScene, knowledgeEnabled: view.effective.knowledge.enabled },
         settingsView: view };
@@ -1804,21 +1812,21 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (endpoint === 'methods.action') {
     const sessionId = String(p.sessionId || '');
     const session = ctx.sessions?.get(sessionId);
-    if (!session || presetOfSession(session) !== 'pentest') throw new Error('请选择当前可用的Saker 会话');
+    if (!session || presetOfSession(session, ctx) !== 'pentest') throw new Error('请选择当前可用的Saker 会话');
     return { ok: true, ...methodAction(st, p, 'desktop-user') };
   }
   if (String(endpoint).startsWith('workflow.')) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || !isSakerPreset(presetOfSession(session))) throw new Error('请选择当前可用的 Saker 会话');
+    if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw new Error('请选择当前可用的 Saker 会话');
     const st = theStore();
     if (endpoint === 'workflow.catalog') {
-      const selected = selectedWorkflow(st, sessionId, presetOfSession(session), { fallback: false });
+      const selected = selectedWorkflow(st, sessionId, presetOfSession(session, ctx), { fallback: false });
       return { ok: true, workflows: listWorkflowDefinitions(st, sessionId),
         selected, run: latestWorkflowRun(st, sessionId) };
     }
     if (endpoint === 'workflow.detail') {
-      const selected = selectedWorkflow(st, sessionId, presetOfSession(session), { fallback: false });
+      const selected = selectedWorkflow(st, sessionId, presetOfSession(session, ctx), { fallback: false });
       const id = String(p.id || selected?.id || '');
       if (!id) throw new Error('请指定工作流');
       const workflow = readWorkflowDefinition(st, id, sessionId, p.version || '');
@@ -1838,13 +1846,13 @@ export async function dispatch(ctx, st, endpoint, payload) {
       if (p.select !== false) {
         selectWorkflow(st, sessionId, { id: saved.id, version: saved.version, digest: saved.contentHash });
       }
-      return { ok: true, workflow: saved, selected: selectedWorkflow(st, sessionId, presetOfSession(session), { fallback: false }),
+      return { ok: true, workflow: saved, selected: selectedWorkflow(st, sessionId, presetOfSession(session, ctx), { fallback: false }),
         workflows: listWorkflowDefinitions(st, sessionId) };
     }
     if (endpoint === 'workflow.delete') {
       const removed = deleteWorkflowDefinition(st, p.id, { scope: p.scope === 'session' ? 'session' : 'personal',
-        sessionId, mode: presetOfSession(session) });
-      return { ok: true, ...removed, selected: selectedWorkflow(st, sessionId, presetOfSession(session), { fallback: false }),
+        sessionId, mode: presetOfSession(session, ctx) });
+      return { ok: true, ...removed, selected: selectedWorkflow(st, sessionId, presetOfSession(session, ctx), { fallback: false }),
         workflows: listWorkflowDefinitions(st, sessionId) };
     }
     throw new Error('unknown workflow endpoint: ' + endpoint);
@@ -1852,8 +1860,8 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (['chat.settings', 'chat.defaults', 'chat.draft', 'chat.templates', 'chat.models'].includes(endpoint)) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || !isSakerPreset(presetOfSession(session))) throw Error('请选择当前可用的 Saker 会话');
-    const presetId = presetOfSession(session);
+    if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw Error('请选择当前可用的 Saker 会话');
+    const presetId = presetOfSession(session, ctx);
     const scene = readSceneContext(st, sessionId, presetId);
     if (endpoint === 'chat.draft') return { ok: true, draft: promptDraft(st, sessionId, p.mode, p.draft) };
     if (endpoint === 'chat.templates') return { ok: true, templates: promptTemplates(st, p.template) };
@@ -1914,7 +1922,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (String(endpoint).startsWith('curation.')) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || !isSakerPreset(presetOfSession(session))) throw new Error('请选择当前可用的 Saker 会话');
+    if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw new Error('请选择当前可用的 Saker 会话');
     const agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId);
     const knowledge = knowledgeScope(st, sessionId, ctx);
     const projectKey = knowledge.projectKey;
@@ -1982,7 +1990,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (['account.list', 'account.save', 'account.remove'].includes(endpoint)) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || presetOfSession(session) !== 'pentest') throw Error('请选择当前可用的Saker 会话');
+    if (!session || presetOfSession(session, ctx) !== 'pentest') throw Error('请选择当前可用的Saker 会话');
     if (endpoint === 'account.list') return { ok: true, accounts: listAccounts(st, sessionId), statuses: ACCOUNT_STATUSES };
     if (endpoint === 'account.save') return { ok: true, account: saveAccount(st, sessionId, p), accounts: listAccounts(st, sessionId) };
     return { ok: true, accounts: removeAccount(st, sessionId, p.id) };
@@ -1992,7 +2000,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
     if (endpoint !== 'prompt.render' && !sessionId) throw new Error('sessionId required');
     const promptSession = sessionId ? (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId) : null
     const action = p.action || 'list';
-    const validPromptSession = !sessionId || !!(promptSession && isSakerPreset(presetOfSession(promptSession)));
+    const validPromptSession = !sessionId || !!(promptSession && isSakerPreset(presetOfSession(promptSession, ctx)));
     if (!validPromptSession) {
       // A brand-new Desktop session may not have a persisted Saker session yet.
       // Built-in templates and read-only draft lists stay usable in the composer;
@@ -2009,7 +2017,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
       }
     }
     const sceneId = validPromptSession && sessionId
-      ? readSceneContext(st, sessionId, presetOfSession(promptSession))?.sceneId || ''
+      ? readSceneContext(st, sessionId, presetOfSession(promptSession, ctx))?.sceneId || ''
       : String(p.scene || '');
     if (endpoint === 'prompt.library') {
       if (action === 'list') {
@@ -2098,7 +2106,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (endpoint === 'materials.import') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || presetOfSession(session) !== 'pentest') throw Error('请选择当前可用的Saker 会话');
+    if (!session || presetOfSession(session, ctx) !== 'pentest') throw Error('请选择当前可用的Saker 会话');
     const material = importPastedMaterial(st, sessionId, { name: p.name, text: p.text });
     // 资料更新后按 ID 唤醒依赖它的工作（v6 第 8.3 节）：只叫声明过这条资料的工作，不广播。
 // 完全相同原文只是「合并来源」（第 5.4 节），不是新版本 —— 不能假称「有新版本」去唤醒工作。
@@ -2108,7 +2116,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
   if (endpoint === 'materials.remove') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || presetOfSession(session) !== 'pentest') throw Error('请选择当前可用的Saker 会话');
+    if (!session || presetOfSession(session, ctx) !== 'pentest') throw Error('请选择当前可用的Saker 会话');
     return { ok: true, ...removeMaterial(st, sessionId, { id: p.id }) };
   }
   if (endpoint === 'materials.viewed') {
@@ -2128,7 +2136,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
   if (endpoint === 'usage.get') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!sessionId || (session && presetOfSession(session) !== 'pentest'))
+    if (!sessionId || (session && presetOfSession(session, ctx) !== 'pentest'))
       return { ok: true, configured: false, unavailable: '当前场景不提供渗透测试用量' };
     await readPentestSession(ctx, sessionId);
     synchronizeStoppedProjectRun(st, sessionId);
@@ -2157,7 +2165,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
   if (endpoint === 'diagnostics.request') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || presetOfSession(session) !== 'pentest') throw Error('请选择当前可用的Saker 会话');
+    if (!session || presetOfSession(session, ctx) !== 'pentest') throw Error('请选择当前可用的Saker 会话');
     return { ok: true, ...requestDiagnosticsView(session, sessionId) };
   }
   if (endpoint === 'task.events') {
@@ -2168,7 +2176,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
   if (endpoint === 'component.status') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || !['pentest', 'code-audit'].includes(presetOfSession(session)))
+    if (!session || !['pentest', 'code-audit'].includes(presetOfSession(session, ctx)))
       throw new Error('请选择当前可用的 Saker 测试或代码审计会话');
     return { ok: true, ...componentStatus(st, sessionId) };
   }
@@ -2178,7 +2186,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
   if (endpoint === 'task.scenario') {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || presetOfSession(session) !== 'pentest') throw new Error('请选择当前可用的Saker 会话');
+    if (!session || presetOfSession(session, ctx) !== 'pentest') throw new Error('请选择当前可用的Saker 会话');
     if (readTaskPolicy(st, sessionId)) throw new Error('任务已开始，不能切换场景');
     let sceneId
     try { sceneId = normalizeScene(p.scenario, 'pentest') } catch { throw new Error('请选择自由会话或按清单检查'); }
@@ -2196,7 +2204,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
     let sessions;
     try { sessions = ctx.sessions || ctx.get?.('sessions'); } catch { /* unavailable */ }
     const session = sessions?.get(sessionId);
-    if (!session || !isSakerPreset(presetOfSession(session))) throw new Error('请选择当前可用的Saker 会话');
+    if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw new Error('请选择当前可用的Saker 会话');
     const rootId = siteWorkerParent(st, sessionId) || sessionId;
     const manager = roleManagers.get(ctx);
     const agent = (ctx.agents || ctx.get?.('agents'))?.get(rootId);
@@ -2209,15 +2217,15 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
     let sessions;
     try { sessions = ctx.sessions || ctx.get?.('sessions'); } catch { /* unavailable */ }
     const session = sessions?.get(sessionId);
-    if (endpoint === 'task.status' && session?.header?.agentPreset === 'ctf-solver') {
+    if (endpoint === 'task.status' && presetOfSession(session, ctx) === 'ctf-solver') {
       const scene = readSceneContext(st, sessionId, 'ctf-solver')
       return { ok: true, configured: true, phase: 'ready', policy: null, options: scene?.preferences || {},
         scene, overview: null, active: false, hostWorkerLimit: hostWorkerLimit(ctx),
         settingsView: settingsView(st, sessionId, { sceneId: 'competition', phase: 'ready', host: settingsHost(ctx) }) }
     }
     if (endpoint !== 'task.status') {
-      const competitionSession = session?.header?.agentPreset === 'ctf-solver';
-      if (!session || (!competitionSession && presetOfSession(session) !== 'pentest')) throw new Error('请选择当前可用的Saker 会话');
+      const competitionSession = presetOfSession(session, ctx) === 'ctf-solver';
+      if (!session || (!competitionSession && presetOfSession(session, ctx) !== 'pentest')) throw new Error('请选择当前可用的Saker 会话');
       if (endpoint !== 'task.settings-result' && typeof ctx.tools?.guard !== 'function') throw new Error('桌面宿主缺少任务预算守卫');
       if (endpoint === 'task.takeover') {
         const policy = readTaskPolicy(st, sessionId);
@@ -2460,7 +2468,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
     synchronizeStoppedProjectRun(st, sessionId);
     const overview = taskOverview(st, sessionId), cost = taskCostOverview(ctx, st, sessionId);
     const takeoverBrowser = projectBrowsers.get(sessionId);
-    return { ok: true, isPentest: session?.header?.agentPreset === 'pentest', hostWorkerLimit: hostWorkerLimit(ctx), ...overview, ...workers, cost,
+    return { ok: true, isPentest: presetOfSession(session, ctx) === 'pentest', hostWorkerLimit: hostWorkerLimit(ctx), ...overview, ...workers, cost,
       browserTakeover: browserTakeoverView(takeoverBrowser),
       attention: taskAttention(st, sessionId),
       // 「暂停中」：已请求停止但代理还在收尾（v6 第 8.2 节）。
@@ -2735,7 +2743,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
     if (!projectReadOnlyEndpoints.has(endpoint) && !liveSession)
       throw new Error('请选择当前可用的Saker 会话');
     const session = await readPentestSession(ctx, sessionId);
-    if (!session || presetOfSession(session) !== 'pentest') throw new Error('请选择当前可用的Saker 会话');
+    if (!session || presetOfSession(session, ctx) !== 'pentest') throw new Error('请选择当前可用的Saker 会话');
     const requestedRunId = String(p.runId || '');
     if (endpoint === 'project.status') {
       synchronizeStoppedProjectRun(st, sessionId);
@@ -3574,7 +3582,7 @@ function apply(ctx) {
       if (!id) return '';
       try {
         const session = (ctx.sessions || ctx.get?.('sessions'))?.get(id);
-        const presetId = presetOfSession(session);
+        const presetId = presetOfSession(session, ctx);
         if (!isSakerPreset(presetId)) return '';
         return readSceneContext(theStore(), id, presetId)?.sceneId || '';
       } catch { /* before store init or during shutdown */ }
@@ -3585,14 +3593,14 @@ function apply(ctx) {
     get(sessionId) {
       try {
         const session = (ctx.sessions || ctx.get?.('sessions'))?.get(String(sessionId || ''));
-        const presetId = presetOfSession(session);
+        const presetId = presetOfSession(session, ctx);
         return isSakerPreset(presetId) ? readSceneContext(theStore(), String(sessionId), presetId) : null;
       } catch { return null; }
     },
     knowledgeEnabled(sessionId) {
       try {
         const session = (ctx.sessions || ctx.get?.('sessions'))?.get(String(sessionId || ''));
-        const preset = presetOfSession(session);
+        const preset = presetOfSession(session, ctx);
         if (!isSakerPreset(preset)) return false;
         return settingsView(theStore(), String(sessionId), { sceneId: readSceneContext(theStore(), String(sessionId), preset)?.sceneId })
           .effective.knowledge.enabled === true;
@@ -3601,7 +3609,7 @@ function apply(ctx) {
     continuationPaused(sessionId) {
       try {
         const session = (ctx.sessions || ctx.get?.('sessions'))?.get(String(sessionId || ''));
-        const preset = presetOfSession(session);
+        const preset = presetOfSession(session, ctx);
         return isSakerPreset(preset)
           ? readSceneContext(theStore(), String(sessionId), preset)?.continuationPaused === true
           : false;
@@ -3766,7 +3774,7 @@ function apply(ctx) {
   }});
   modelAdmissions.set(ctx,modelAdmission);
   ctx.on?.('session/event', (session, event) => {
-    if (!isSakerPreset(presetOfSession(session)) && !siteWorkerParent(theStore(), session?.id || '')
+    if (!isSakerPreset(presetOfSession(session, ctx)) && !siteWorkerParent(theStore(), session?.id || '')
       && !readTaskPolicy(theStore(), session?.id || '')?.purposeTask) return;
     captureTaskCost(theStore(), session, event);
     const rawTurn = ['raw', 'chat-only'].includes(lastAnalysisTurn(theStore(), session?.id || '')?.selection?.mode);
@@ -3860,7 +3868,7 @@ function apply(ctx) {
     if (!sessionId) return;
     try {
       const target = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-      if (target && target.header?.agentPreset !== 'pentest' && target.mode !== 'pentest') return;
+      if (target && presetOfSession(target, ctx) !== 'pentest') return;
       resumeTurnEndedTask(theStore(), sessionId, 'user-message');
     } catch (error) {
       ctx.logger?.warn?.('task continuation: %s', error.message);

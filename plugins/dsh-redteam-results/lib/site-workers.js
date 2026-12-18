@@ -286,8 +286,14 @@ export function createSiteWorkers(ctx, getStore) {
       // Assistants must retain ordinary working capability, not just reading.
       // Competition helpers already have the managed competition runner; adding
       // a second shell there would only widen the tool table.
+      let workerPreset = '';
+      try {
+        workerPreset = ctx.agentPresets?.presetForSession?.(agent.session)
+          ?? ctx.sessionProjections?.snapshot?.(agent.session)?.values?.agentPreset ?? '';
+      } catch { /* projection unavailable: fall back to persisted metadata */ }
+      if (!workerPreset) workerPreset = agent.session?.mode || agent.session?.header?.agentPreset || '';
       const competitionWorker = state.policy.sceneId === 'competition' || state.policy.scenario === 'competition'
-        || agent.session.header?.agentPreset === 'ctf-solver';
+        || workerPreset === 'ctf-solver';
       const baseWorkerTool = name => /^(?:read|glob|grep|skill|saker_material|saker_browser|project_document|project_request|competition_challenge|competition_execution|redteam_execution|saker_role|oob_probe)$/.test(name);
       const generalWorkerTool = name => /^(?:pwsh|powershell|exec_command|run_shell|run_code|bash|sh|write|edit|read_image|view_image|web_fetch|web_search)$/.test(name);
       const needed = name => baseWorkerTool(name) || (!competitionWorker && generalWorkerTool(name));

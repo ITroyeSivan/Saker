@@ -5292,25 +5292,6 @@ function ChatSetup(props) {
     return function(){window.removeEventListener('saker-scene-selected',onScene);};
   },[]);
   var competitionMode=false, projectMode=false;
-  // 宿主输入框仍使用通用「构建内容」文案。Saker 会话里换成任务语言，
-  // 让第一次打开的人知道可以直接贴目标、请求、题目或附件；不替换宿主组件。
-  useEffect(function(){
-    if(props.embeddedSettings||typeof document==='undefined'||typeof MutationObserver!=='function')return;
-    var rawMode=!!(methodChoice[0]&&(methodChoice[0].mode==='raw'||methodChoice[0].mode==='chat-only'));
-    var text=rawMode?'写下你的问题，或粘贴已有材料':'写下目标、授权范围、已有材料，或直接描述要确认的问题';
-    var previousTexts=['写下目标、授权范围、已有材料，或直接描述要确认的问题','写下你的问题，或粘贴已有材料'];
-    var host=['描述你想要构建的内容, / 调用指令, @ 文件或对话','发消息或创建任务, / 调用指令, @ 文件或对话','Describe what you want to build, / commands, @ files or sessions','Message or run a task, / commands, @ files or sessions'];
-    function apply(){var inputs=document.querySelectorAll('[data-composer-card] [data-composer-input]');Array.prototype.forEach.call(inputs,function(input){
-      var current=input.getAttribute('data-placeholder')||'';if(host.indexOf(current)<0&&previousTexts.indexOf(current)<0)return;
-      input.setAttribute('data-placeholder',text);if(host.indexOf(input.getAttribute('aria-label')||'')>=0)input.setAttribute('aria-label',text);
-    });var holders=document.querySelectorAll('[data-composer-card] [data-composer-placeholder]');Array.prototype.forEach.call(holders,function(holder){
-      var current=String(holder.textContent||'').trim();
-      if(host.indexOf(current)>=0||previousTexts.indexOf(current)>=0)holder.textContent=text;
-    });}
-    apply();
-    var retry=setTimeout(apply,500);
-    return function(){clearTimeout(retry);};
-  },[competitionMode,projectMode,methodChoice[0]&&methodChoice[0].mode]);
   var interaction=settingsEffective.interaction||(policy?policy.interaction:options.interaction)||'auto', workers=Number.isInteger(settingsEffective.workers)?settingsEffective.workers:(policy?policy.workerLimit:options.workers??2), reporting=chatReporting(settingsEffective.interaction?settingsEffective:(policy||options)), cooperation=cooperationValue(interaction);
   var explainValue=settingsEffective.explain===true||(policy?policy.explain===true:options.explain===true);
   var takeoverTerminal=!policy||policy.cancelled||policy.planComplete||['cancelled','plan_complete','queue_complete','first_verified_rce','first_verified_high','time_budget_exhausted','tool_budget_exhausted'].indexOf(current&&current.reason)>=0||String(current&&current.reason||'').startsWith('model_budget:')||(current&&current.stopped&&['turn_ended','paused:needs-user'].indexOf(current.reason)<0);

@@ -13,6 +13,10 @@ export function registerWorkflowTools(ctx, {
   if (typeof defineTool !== 'function') throw new Error('workflow tool registration requires host defineTool')
   const resolveSession = exec => {
     try {
+      const live = sessionOf(exec)
+      if (live?.id) return live
+    } catch { /* host resolver unavailable: fall back to the live agent metadata */ }
+    try {
       const agent = exec?.agent
       const id = agent?.session?.id
       if (!id) return undefined
@@ -65,7 +69,7 @@ export function registerWorkflowTools(ctx, {
         : `工作流操作失败：${value.error}${value.recovery ? '\n' + value.recovery : ''}` }],
     },
     execute(args, exec) {
-      const session = resolveSession(exec) || (() => { try { return sessionOf(ctx, exec) } catch { return undefined } })()
+      const session = resolveSession(exec)
       if (!session?.id) return Promise.resolve({ ok: false, error: '当前会话不可用' })
       let activeRun = null
       try {
