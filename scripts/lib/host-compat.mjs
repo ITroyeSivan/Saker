@@ -6,7 +6,7 @@
 
 export const VERIFIED_DSH_VERSIONS = Object.freeze([
   '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5',
-  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3',
+  '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4',
 ])
 
 export function assertSupportedHost(hostVersion) {

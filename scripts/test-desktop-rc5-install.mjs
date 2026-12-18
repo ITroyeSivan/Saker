@@ -196,6 +196,14 @@ process.exit(2)
     assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
   })
 
+  test('0.3.0-rc.4 check accepts the embedded 24.22.3 runtime', () => {
+    const result = run({ TEST_VERSION: '0.3.0-rc.4', TEST_EMBEDDED_NODE: '24.22.3' }, ['--check'])
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.match(result.stdout, /Desktop 0\.3\.0-rc\.4: 11 packages/)
+    assert.match(result.stdout, /embedded Node 24\.22\.3/)
+    assert.equal(readFileSync(join(profile, 'package.json'), 'utf8'), oldManifestText)
+  })
+
   test('a non-x64 host architecture is rejected before touching the profile', () => {
     const preload = join(fixture, 'force-arm64.mjs')
     writeFileSync(preload, "Object.defineProperty(process, 'arch', { value: 'arm64' })\n")

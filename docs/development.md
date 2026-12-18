@@ -11,7 +11,7 @@ node scripts/pack-all.mjs
 node scripts/install-desktop.mjs --desktop-dir "C:/path/to/DeepSeek Harness"
 ```
 
-当前适配官方 Windows x64 Desktop 0.3.0-rc.3（内嵌 Node 24.22.3），并保留 0.2.x、0.3.0-rc.1 与 0.3.0-rc.2 的精确版本兼容。安装器 CLI 本身要求 Node.js 24.9 及以上。安装前完成 desktop profile 初始化并退出应用。安装器调用官方 CLI，核对包内容并在成功事务后刷新桌面快捷方式；任何包操作失败会先恢复升级前的依赖树与配置。日常启动器固定位于 `<DSH_HOME>/saker-desktop-launcher`，只有日常 `DSH_HOME` 可以刷新物理桌面，隔离安装和临时宿主会被拒绝。DSH_DESKTOP_DIR 可代替安装目录参数；DSH_HOME 可指定独立配置目录。
+当前适配官方 Windows x64 Desktop 0.3.0-rc.4（内嵌 Node 24.22.3），并保留 0.2.x、0.3.0-rc.1、0.3.0-rc.2 与 0.3.0-rc.3 的精确版本兼容。安装器 CLI 本身要求 Node.js 24.9 及以上。安装前完成 desktop profile 初始化并退出应用。安装器调用官方 CLI，核对包内容并在成功事务后刷新桌面快捷方式；任何包操作失败会先恢复升级前的依赖树与配置。日常启动器固定位于 `<DSH_HOME>/saker-desktop-launcher`，只有日常 `DSH_HOME` 可以刷新物理桌面，隔离安装和临时宿主会被拒绝。DSH_DESKTOP_DIR 可代替安装目录参数；DSH_HOME 可指定独立配置目录。
 
 ## 检查
 

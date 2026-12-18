@@ -1,12 +1,12 @@
 # 桌面端安装与首次配置
 
-当前版本：Saker **0.9.108**。安装器同时接受 0.2.2-rc.5、0.2.2-rc.2、0.2.2-rc.1、0.2.1-rc.5、0.2.1-rc.2、0.2.0-rc.2、0.3.0-rc.1、0.3.0-rc.2 与 0.3.0-rc.3；正式 0.3.0 与后续未知 RC 不按相近版本号推断支持。
+当前版本：Saker **0.9.109**。安装器同时接受 0.2.2-rc.5、0.2.2-rc.2、0.2.2-rc.1、0.2.1-rc.5、0.2.1-rc.2、0.2.0-rc.2、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4；正式 0.3.0 与后续未知 RC 不按相近版本号推断支持。
 
-[官方 Desktop](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) · [源码仓库](https://github.com/ITroyeSivan/Saker)
+[官方 Desktop](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) · [源码仓库](https://github.com/ITroyeSivan/Saker)
 
 ## 使用发布包安装
 
-从 [Releases](https://github.com/ITroyeSivan/Saker/releases/latest) 下载并解压 `Saker-0.9.108-desktop.zip`。
+从 [Releases](https://github.com/ITroyeSivan/Saker/releases/latest) 下载并解压 `Saker-0.9.109-desktop.zip`。
 完成官方 Desktop 的初始化与模型配置，完全退出应用，在解压目录打开 PowerShell：
 
 ```powershell
@@ -54,8 +54,8 @@ node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek H
 
 脚本安装需要 Node.js 24.9 及以上版本；从源码打包还需要 pnpm。它调用指定应用内的官方命令，在一个安装事务中添加 **10 个功能插件和 1 个根包**，并检查已安装文件。
 
-安装器接受 Desktop 0.2.0-rc.2、0.2.1-rc.2、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2 与 0.3.0-rc.3；
-Windows x64 的 **0.3.0-rc.1**、**0.3.0-rc.2** 与 **0.3.0-rc.3** 已有对应宿主验收记录，本轮在官方 `0.3.0-rc.3` 隔离配置中复核了插件加载、设置入口与界面交互。新配置首次启动若显示“登录/添加 API Key”，应由用户本人在官方窗口完成；Saker 不代办登录、不复制凭据。每次重新打包后新增改动仍须重新进行官方桌面复核；“安装器接受”与历史宿主验收不等于任意后续构建已经通过实机验收。
+安装器接受 Desktop 0.2.0-rc.2、0.2.1-rc.2、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4；
+Windows x64 的 **0.3.0-rc.1**、**0.3.0-rc.2**、**0.3.0-rc.3** 与 **0.3.0-rc.4** 已有对应宿主验收记录。新配置首次启动若显示“登录/添加 API Key”，应由用户本人在官方窗口完成；Saker 不代办登录、不复制凭据。每次重新打包后新增改动仍须重新进行官方桌面复核；“安装器接受”与历史宿主验收不等于任意后续构建已经通过实机验收。
 
 安装完成后双击桌面的 **Saker (dsh Desktop)** 快捷方式。脚本每次更新都会刷新它；更换应用目录时保留原来的用户数据目录和 `.dsh` 配置。
 
