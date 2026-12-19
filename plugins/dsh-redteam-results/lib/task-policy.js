@@ -14,7 +14,7 @@ import { normalizeModelChoice } from './model-choice.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
-import { taskTransaction, writeTaskPolicy, childAllowedTools, ownedPurposeTasks, bumpSettingsRevision } from './task-policy-record.js';
+import { taskTransaction, writeTaskPolicy, childAllowedTools, ownedPurposeTasks, bumpSettingsRevision, normalizeLegacyTaskBudget } from './task-policy-record.js';
 import { normalizeRequestRate, normalizeRequestConcurrency } from './request-pacing.js';
 import { researchNext } from './research.js';
 import { normalizeTaskScope, taskScopeAllowsUrl, taskScopeIncludesUrl, taskScopeAllowsAsset, taskScopeExcluded, taskScopeSummary, taskScopePromptText, taskTermInPolicy } from './task-scope.js';
@@ -413,7 +413,7 @@ export function acceptBaselineRecheck(store, sessionId, receiptId) {
 export function readTaskPolicy(store, sessionId) {
   const row = store.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get(sessionId);
   if (!row) return null;
-  const policy = parseRowRecord(row, { table: 'task_policy', id: sessionId });
+  const policy = normalizeLegacyTaskBudget(parseRowRecord(row, { table: 'task_policy', id: sessionId }));
   if (!startModes.has(policy.startMode)) policy.startMode = 'materials-first';
   if (policy.budget?.unmeteredToolCalls === 0 && policy.budget.unmeteredExplicit !== true)
     policy.budget.unmeteredToolCalls = null;
@@ -587,9 +587,9 @@ export function startTaskPolicy(store, sessionId, input, now = Date.now()) {
     if (raw === null || raw === '') return null;
     return integer(raw, label, min, max);
   };
-  const defaultToolCalls = isProject ? null : 60;
-  const defaultMinutes = isProject ? null : 15;
-  const defaultModelCalls = isProject ? null : 48;
+  const defaultToolCalls = null;
+  const defaultMinutes = null;
+  const defaultModelCalls = null;
   const toolCalls = inheritedLimit('toolCalls', 1, 10000, 'budget.toolCalls', defaultToolCalls);
   const discoveryCalls = 0;
   // Optional hard cap for opaque traffic channels. null means "no extra framework cap";
@@ -868,11 +868,25 @@ export function setTaskBudget(store, sessionId, input, source) {
     next.budget.deadline = Math.max(Date.now(), policy.budget.deadline ?? 0) + minutes * 60000
   }
   if (input?.minutes !== undefined) {
-    const minutes = integer(input.minutes, 'minutes', 1, 10080)
-    next.budget.deadline = (policy.startedAt ?? Date.now()) + minutes * 60000
+    if (input.minutes === null || input.minutes === '') {
+      next.budget.minutes = null
+      next.budget.deadline = null
+    } else {
+      const minutes = integer(input.minutes, 'minutes', 1, 10080)
+      next.budget.minutes = minutes
+      next.budget.deadline = (policy.startedAt ?? Date.now()) + minutes * 60000
+    }
   }
-  if (input?.modelCalls !== undefined) next.budget.modelCalls = integer(input.modelCalls, 'modelCalls', 1, 10000)
-  if (input?.tokens !== undefined) next.budget.tokens = integer(input.tokens, 'tokens', 1, 1000000000000)
+  if (input?.modelCalls !== undefined) {
+    next.budget.modelCalls = input.modelCalls === null || input.modelCalls === ''
+      ? null : integer(input.modelCalls, 'modelCalls', 1, 10000)
+    if (next.modelBudgetBlock?.code === 'model_calls_exhausted') delete next.modelBudgetBlock
+  }
+  if (input?.tokens !== undefined) {
+    next.budget.tokens = input.tokens === null || input.tokens === ''
+      ? null : integer(input.tokens, 'tokens', 1, 1000000000000)
+    if (next.modelBudgetBlock?.code === 'tokens_exhausted') delete next.modelBudgetBlock
+  }
   return write(store, sessionId, next, 'task-budget-updated', { source: 'desktop-user' })
 }
 
@@ -1202,15 +1216,43 @@ export function takeTaskContinuation(store, sessionId) {
   try {
     const state = taskPolicyStatus(store, sessionId);
     if (!state.configured || state.stopped || state.policy.parentSession || state.policy.needsBaselineRecheck
-      || !state.policy.flow?.needsContinuation
       || hasUnreleasedWorker(store, sessionId)) {
       store.db.exec('COMMIT'); return null;
     }
-    const next = { ...state.policy, flow: { ...state.policy.flow, needsContinuation: false } };
-    write(store, sessionId, next); store.db.exec('COMMIT');
-    return { id: 'saker-flow-'+sessionId+'-'+next.startedAt+'-'+next.flow.history.length,
-      role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '[Saker 自动衔接，来自已选流程] '+interactionPrompt(next.interaction,false,reportingFor(next))+taskFlowPrompt(next)+'继续尚未完成的步骤，不重建任务、不重置预算。' }] };
+    const flowContinue = state.policy.flow?.needsContinuation === true;
+    const autoContinue = !flowContinue
+      && state.policy.flow?.kind === 'single'
+      && state.policy.scenario !== 'project'
+      && state.policy.autoContinue !== false
+      && state.policy.interaction === 'auto'
+      && !state.idle
+      && !state.policy.awaitingConfirmation
+      && !state.policy.blocker
+      && !state.policy.cancelled
+      && !state.policy.planComplete
+      && !state.policy.queueComplete;
+    if (!flowContinue && !autoContinue) { store.db.exec('COMMIT'); return null; }
+    if (flowContinue) {
+      const next = { ...state.policy, flow: { ...state.policy.flow, needsContinuation: false } };
+      write(store, sessionId, next); store.db.exec('COMMIT');
+      return { id: 'saker-flow-'+sessionId+'-'+next.startedAt+'-'+next.flow.history.length,
+        role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '[Saker 自动衔接，来自已选流程] '+interactionPrompt(next.interaction,false,reportingFor(next))+taskFlowPrompt(next)+'继续尚未完成的步骤，不重建任务、不重置预算。' }] };
+    }
+    store.db.exec('COMMIT');
+    return { id: 'saker-auto-continue-'+sessionId+'-'+Date.now(),
+      role: 'user', source: { kind: 'user' },
+      content: [{ type: 'text', text: '[Saker 自动继续] 当前任务尚未完成，继续直接执行剩余工作，复用已有结果与证据，不要重复已完成步骤、不要重建任务、不要等待用户再次输入。若目标已经真正完成并已形成最终交付，直接将最终答复以“任务已完成”开头输出并停止（不要继续调用工具）；若确实需要用户处理登录、权限、阻碍或补充关键信息，以“需要用户处理：”开头说明具体缺项并停止本轮。' }] };
   } catch (error) { store.db.exec('ROLLBACK'); throw error; }
+}
+export function autoTaskResponseDirective(text) {
+  const lines = String(text || '').split(/\r?\n/)
+    .map(line => line.trim().replace(/^[#>*·•\-\s`【】[\]（）()"“”'‘’]+/u, ''))
+    .filter(Boolean).slice(0, 8);
+  for (const clean of lines) {
+    if (/^(?:(?:结论|总结|结果)[:：]\s*)?(?:全部)?任务(?:已|已经)完成/.test(clean)) return 'complete';
+    if (/^(?:需要用户处理|等待用户处理)(?:\s*[:：]|[\s，,。]|$)/.test(clean)) return 'paused';
+  }
+  return 'continue';
 }
 /**
  * 回合已经停止、没有待续流程或未释放子代理时，记录本轮空闲。
@@ -1315,7 +1357,7 @@ function taskPromptBase(state, includeUsage = true, controlledInterface = false)
     const scopeText = taskScopePromptText(policy);
     const fullRequest = String(policy.requestText || '');
     const requestText = fullRequest.slice(0, 4000) + (fullRequest.length > 4000 ? '\n[完整用户原文已保存在任务记录；此处只显示前 4000 字，避免每轮重复占满上下文。]' : '');
-    return interactionPrompt(policy.interaction, !!policy.parentSession,reportingFor(policy))+taskFlowPrompt(policy)+'用户要求：'+requestText+'；范围：'+scopeText+'；重点='+policy.mode+'；'+usage+'方法、顺序、工具和分工由模型按用户目标决定；实际 shell/MCP 的事实由程序记录；停止规则='+policy.stop+'。'+usageHint+'不要重置预算。可在范围内改变优先级、工具和助手对象；不要为维护插件账本调用登记、领取、补录或状态查询工具。'+(state.stopped?'目标操作已停止：'+state.reason+'。'+(policy.awaitingConfirmation?'等待桌面确认并继续；不能自行解除。':policy.blocker?policy.blocker.reason+'；先向用户汇报，不能自动绕行或自行解除。':'只整理证据与交付。'):policy.needsBaselineRecheck?'用户已处理阻碍，直接用现有请求工具复查已存正常GET/HEAD请求，然后继续原问题。':'使用实际正常对照和影响证据；回执不等于漏洞。')+(controlledInterface ? CONTROLLED_INTERFACE_HINT : '');
+    return interactionPrompt(policy.interaction, !!policy.parentSession,reportingFor(policy))+taskFlowPrompt(policy)+'用户要求：'+requestText+'；范围：'+scopeText+'；重点='+policy.mode+'；'+usage+'方法、顺序、工具和分工由模型按用户目标决定；实际 shell/MCP 的事实由程序记录；停止规则='+policy.stop+'。'+usageHint+'不要重置预算。可在范围内改变优先级、工具和助手对象；不要为维护插件账本调用登记、领取、补录或状态查询工具。'+(state.stopped?'目标操作已停止：'+state.reason+'。'+(policy.awaitingConfirmation?'等待桌面确认并继续；不能自行解除。':policy.blocker?policy.blocker.reason+'；先向用户汇报，不能自动绕行或自行解除。':'只整理证据与交付。'):policy.needsBaselineRecheck?'用户已处理阻碍，直接用现有请求工具复查已存正常GET/HEAD请求，然后继续原问题。':'使用实际正常对照和影响证据；回执不等于漏洞。任务真正完成后，最终答复以“任务已完成”开头；需要用户补充或处理时，以“需要用户处理：”开头说明并停止本轮。')+(controlledInterface ? CONTROLLED_INTERFACE_HINT : '');
 }
 function taskPromptWithUsage(state, includeUsage, controlledInterface = false, selection = null) {
   const base = taskPromptBase(state, includeUsage, controlledInterface);

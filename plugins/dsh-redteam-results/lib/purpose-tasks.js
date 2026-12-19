@@ -1,5 +1,5 @@
 // 按需的复核/报告原生任务：默认继承当前会话模型；用户显式选择时只覆盖 provider/model。
-// 任务是有界的、按需创建的，不常驻三个助手；模型调用计入父任务共享预算。
+// 任务按需创建，不常驻三个助手；模型调用计入父任务共享预算，不额外施加时间或调用上限。
 import { randomUUID } from 'node:crypto';
 import { readTaskPolicy, startTaskPolicy, taskPolicyStatus } from './task-policy.js';
 import { writeTaskPolicy, ownedPurposeTasks } from './task-policy-record.js';
@@ -9,8 +9,8 @@ import { readTaskContext } from './task-context.js';
 import { resolveHostRuntime, startHostActivation, releaseHostChild } from './host-bridge.js';
 
 const PURPOSE = Object.freeze({
-  review: { label: '复核结果', question: '独立复核当前发现与证据', toolCalls: 6, modelCalls: 4, minutes: 5 },
-  report: { label: '整理报告', question: '整理当前报告草稿', toolCalls: 3, modelCalls: 3, minutes: 5 },
+  review: { label: '复核结果', question: '独立复核当前发现与证据' },
+  report: { label: '整理报告', question: '整理当前报告草稿' },
 });
 
 export function createPurposeTasks(ctx, getStore) {
@@ -24,7 +24,7 @@ export function createPurposeTasks(ctx, getStore) {
     const parentId = parentAgent?.session?.id;
     if (!parentId) throw new Error('parent session required');
     const state = taskPolicyStatus(store, parentId);
-    if (!state.configured || state.stopped) throw new Error('an active bounded task is required');
+    if (!state.configured || state.stopped) throw new Error('an active task is required');
     const limit = Math.min(state.policy.workerLimit ?? 0, hostWorkerLimit(ctx));
     const siteActive = siteWorkerView(store, parentId).active;
     const token = randomUUID();
@@ -51,7 +51,7 @@ export function createPurposeTasks(ctx, getStore) {
     const parentId = parentAgent?.session?.id;
     if (!parentId) throw new Error('parent session required');
     const state = taskPolicyStatus(store, parentId);
-    if (!state.configured || state.stopped) throw new Error('an active bounded task is required');
+    if (!state.configured || state.stopped) throw new Error('an active task is required');
     const selected = purpose === 'review' ? state.policy.reviewModel : state.policy.reportModel;
     let parentOptions;
     try {
@@ -79,7 +79,7 @@ export function createPurposeTasks(ctx, getStore) {
     startTaskPolicy(store, childId, {
       mode: state.policy.mode, question: spec.question, ...(state.policy.target ? { target: state.policy.target } : {}), stop: 'budget', parentSession: parentId,
       purposeTask: true,
-      budget: { toolCalls: spec.toolCalls, minutes: spec.minutes, workers: 0 },
+      budget: { workers: 0 },
     });
     writeTaskPolicy(store, childId, { ...readTaskPolicy(store, childId), purpose,
       ...(state.policy.sceneRootSession ? {
@@ -112,7 +112,9 @@ export function createPurposeTasks(ctx, getStore) {
     try {
       activation = await startHostActivation(host, {
         provider: 'spawn', childId, label: spec.label, name: 'saker-' + childId.slice(0, 8),
-        signal: AbortSignal.any([entry.controller.signal, AbortSignal.timeout(spec.minutes * 60 * 1000), ...(signal ? [signal] : [])]),
+        signal: signal
+          ? AbortSignal.any([entry.controller.signal, signal])
+          : entry.controller.signal,
         delivery: 'caller', parent: parentAgent, maxDepth: 1, prompt: [{ type: 'text', text: prompt }],
         ...(childAgentOptions ? { agentOptions: childAgentOptions } : {}),
       });

@@ -243,15 +243,15 @@ await test('shrinking the parent scope immediately narrows an existing child sco
   } finally { store.close() }
 })
 
-await test('new bounded defaults are visible and the UI exposes local status, assets and pending diffs', () => {
+await test('new tasks have no default caps and the UI exposes local status, assets and pending diffs', () => {
   const store = openStore(':memory:')
   try {
     const policy = startTaskPolicy(store, 'optional', { mode: 'regular', target: 'example.test' })
-    assert.equal(policy.budget.toolCalls, 60)
-    assert.equal(policy.budget.minutes, 15)
-    assert.equal(policy.budget.modelCalls, 48)
+    assert.equal(policy.budget.toolCalls, null)
+    assert.equal(policy.budget.minutes, null)
+    assert.equal(policy.budget.modelCalls, null)
     assert.equal(policy.workerLimit, 2)
-    assert(Number.isInteger(policy.budget.deadline))
+    assert.equal(policy.budget.deadline, null)
     assert.equal(policy.budget.unmeteredToolCalls, null)
   } finally { store.close() }
   const client = readFileSync(join(root, 'plugins/dsh-redteam-results/lib/client.js'), 'utf8')

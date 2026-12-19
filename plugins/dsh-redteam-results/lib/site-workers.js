@@ -461,7 +461,7 @@ export function createSiteWorkers(ctx, getStore) {
       const remaining = state.policy.budget.toolCalls === null ? null
         : state.policy.budget.toolCalls - state.policy.used.toolCalls;
       startTaskPolicy(store, row.childId, { mode: row.focus, question: text(input.message, 'continuation', 4000).slice(0,600), target: row.site, stop: 'budget', parentSession: parentId,
-        budget: { toolCalls: remaining, minutes: 15,
+        budget: { toolCalls: remaining,
           discoveryCalls: remaining === null ? 0 : Math.min(remaining, Math.max(0, state.policy.budget.discoveryCalls-state.policy.used.discoveryCalls)), workers: 0 } });
       const next = readTaskPolicy(store, row.childId);
       if (state.policy.sceneRootSession) {

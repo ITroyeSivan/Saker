@@ -7,7 +7,7 @@ import { openStore } from '../plugins/dsh-redteam-results/lib/store.js';
 import { saveTaskContext, readTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js';
 import { chooseTaskMode, chosenTaskOptions, startTaskPolicy, readTaskPolicy, updateTaskProgress,
   taskPolicyStatus, taskExecutionGuard, pauseTaskPolicy, takeTaskContinuation, finishTaskOnTurnEnd,
-  taskPrompt, checkpointTask, confirmTaskCheckpoint, archiveTaskRound } from '../plugins/dsh-redteam-results/lib/task-policy.js';
+  taskPrompt, checkpointTask, confirmTaskCheckpoint, archiveTaskRound, autoTaskResponseDirective } from '../plugins/dsh-redteam-results/lib/task-policy.js';
 import { hostWorkerLimit } from '../plugins/dsh-redteam-results/lib/site-workers.js';
 
 const results = await import('../plugins/dsh-redteam-results/lib/index.js');
@@ -124,16 +124,36 @@ try {
     assert.throws(() => startTaskPolicy(store, 'over-limit', { mode: 'regular', budget: { toolCalls: 5, workers: 17 } }), /0 and 16/);
   });
 
-  await test('new bounded tasks default to two managed workers unless the user saves a tighter preference', () => {
+  await test('new tasks have no default time, tool or model-call caps', () => {
     chooseTaskMode(store, 'default-workers', 'regular');
     assert.equal(chosenTaskOptions(store, 'default-workers').workers, 2);
     const policy = startTaskPolicy(store, 'default-workers-direct', { mode: 'regular', budget: { toolCalls: 5 } });
     assert.equal(policy.workerLimit, 2);
     const bounded = startTaskPolicy(store, 'default-bounded-budget', { mode: 'regular' });
-    assert.equal(bounded.budget.minutes, 15);
-    assert.equal(bounded.budget.toolCalls, 60);
-    assert.equal(bounded.budget.modelCalls, 48);
+    assert.equal(bounded.budget.minutes, null);
+    assert.equal(bounded.budget.toolCalls, null);
+    assert.equal(bounded.budget.modelCalls, null);
+    assert.equal(bounded.budget.deadline, null);
     assert.equal(bounded.workerLimit, 2);
+  });
+
+  await test('active single tasks auto-continue until marked complete or explicitly stopped', () => {
+    startTaskPolicy(store, 'auto-single', { mode: 'regular', interaction: 'auto', target: 'https://fixture.test' });
+    const continuation = takeTaskContinuation(store, 'auto-single');
+    assert(continuation && continuation.id.startsWith('saker-auto-continue-'));
+    assert.match(continuation.content[0].text, /任务已完成/);
+    assert.match(continuation.content[0].text, /需要用户处理/);
+    assert.equal(autoTaskResponseDirective('任务已完成。发现与证据已整理。'), 'complete');
+    assert.equal(autoTaskResponseDirective('## 任务已完成'), 'complete');
+    assert.equal(autoTaskResponseDirective('结论：任务已完成。'), 'complete');
+    assert.equal(autoTaskResponseDirective('\n\n初步结果如下。\n**全部任务已经完成**\n'), 'complete');
+    assert.equal(autoTaskResponseDirective('需要用户处理：登录已失效'), 'paused');
+    assert.equal(autoTaskResponseDirective('当前阻塞如下。\n等待用户处理，补充账号后再继续。'), 'paused');
+    assert.equal(autoTaskResponseDirective('继续检查剩余接口。'), 'continue');
+    updateTaskProgress(store, 'auto-single', { planComplete: true });
+    assert.equal(takeTaskContinuation(store, 'auto-single'), null);
+    startTaskPolicy(store, 'auto-confirm', { mode: 'regular', interaction: 'confirm-step', target: 'https://fixture.test' });
+    assert.equal(takeTaskContinuation(store, 'auto-confirm'), null);
   });
 
   await test('one task keeps one operation budget and does not reset time, question, target or materials', () => {

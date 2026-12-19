@@ -53,7 +53,7 @@ import { verifyEffect, readEffectVerification } from './effect-verifications.js'
 import { readOobConfig, issueCallbackHost, fetchOobRecords, recordInteraction, readInteractionRecord, interactionSummary } from './server-side-access.js';
 import { runBrowserExecution, recordBrowserReceipt, readBrowserReceipt } from './browser-execution.js';
 import { runEffectJob, readEffectJob } from './effect-jobs.js';
-import { startTaskPolicy, updateTaskProgress, taskPolicyStatus, readTaskPolicy, taskExecutionGuard, taskPrompt, taskPromptStable, taskOverview, chooseTaskMode, pauseTaskPolicy, resumeTaskPolicy, archiveTaskRound, takeTaskContinuation, finishTaskOnTurnEnd, checkpointTask, setTaskInteraction, setTaskWorkers, setTaskExplain, setTaskActionLimits, setTaskMode, setTaskBudget, updateTaskFromChat, applyPendingTaskChange, cancelPendingTaskChange, targetTrafficDenial, excludedPathDenial, effectivePolicy, confirmTaskCheckpoint, isHumanUserMessage, resumeTurnEndedTask } from './task-policy.js';
+import { startTaskPolicy, updateTaskProgress, taskPolicyStatus, readTaskPolicy, taskExecutionGuard, taskPrompt, taskPromptStable, taskOverview, chooseTaskMode, pauseTaskPolicy, resumeTaskPolicy, archiveTaskRound, takeTaskContinuation, finishTaskOnTurnEnd, checkpointTask, setTaskInteraction, setTaskWorkers, setTaskExplain, setTaskActionLimits, setTaskMode, setTaskBudget, updateTaskFromChat, applyPendingTaskChange, cancelPendingTaskChange, targetTrafficDenial, excludedPathDenial, effectivePolicy, confirmTaskCheckpoint, isHumanUserMessage, resumeTurnEndedTask, autoTaskResponseDirective, hasUnreleasedWorker } from './task-policy.js';
 import { projectContinuation, projectTurnDecision, markProjectContinuation, pauseProjectRun, resumeProjectRun, projectExecutableChecks, selectProjectCheck, startProjectTask, startProjectRetest, setProjectRunState, completeProjectRun, recoverInterruptedProjectRuns, synchronizeStoppedProjectRun, pauseProjectContinuation, resumeProjectContinuation, captureProjectNativeEvent } from './project-runtime.js';
 import { activeProjectRun, readProjectRun, listProjectRuns, listProjectChecks, listProjectSources, readProjectSource, listProjectActions, defineProjectChecks, recordProjectCheck, readProjectCheck, upsertProjectSource, beginProjectAction, finishProjectAction, reconcileProjectAction, saveProjectBrowserObservation, projectObservationRefs, saveProjectEvidence, reopenProjectCheck, projectDocumentKey } from './project-store.js';
 import { buildProjectDeliveryFiles, zipProjectDelivery, projectCounts, projectCheckView } from './project-delivery.js';
@@ -3848,6 +3848,23 @@ function apply(ctx) {
           pauseProjectRun(store, session.id, run.runId, { code: 'needs-user', reason: '自动衔接未能继续', evidence: String(error.message || error) });
       }
       return;
+    }
+    const latest = latestAssistantAnswer(agent.session);
+    const directive = autoTaskResponseDirective(latest?.text || '');
+    const currentState = taskPolicyStatus(store, session.id);
+    if (currentState.configured && !currentState.policy.parentSession && currentState.policy.scenario !== 'project'
+      && currentState.policy.interaction === 'auto' && !currentState.stopped
+      && !hasUnreleasedWorker(store, session.id)) {
+      if (directive === 'complete') {
+        try { updateTaskProgress(store, session.id, { planComplete: true }); }
+        catch (error) { pauseTaskPolicy(store, session.id, { code: 'needs-user', reason: '自动收口失败', evidence: String(error.message || error) }, 'host-completion-failure'); }
+        return;
+      }
+      if (directive === 'paused') {
+        try { finishTaskOnTurnEnd(store, session.id); }
+        catch (error) { pauseTaskPolicy(store, session.id, { code: 'needs-user', reason: '回合结束收口失败', evidence: String(error.message || error) }, 'host-turn-end-failure'); }
+        return;
+      }
     }
     const message = takeTaskContinuation(store, session.id);
     if (message) {

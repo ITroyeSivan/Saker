@@ -132,3 +132,53 @@ export function writeTaskPolicy(store, sessionId, record, kind = 'policy-updated
     return next;
   });
 }
+
+export function isLegacyDefaultBudget(budget) {
+  if (!budget || typeof budget !== 'object') return false;
+  const noOptionalCaps = (budget.tokens === null || budget.tokens === undefined)
+    && (budget.unmeteredToolCalls === null || budget.unmeteredToolCalls === undefined
+      || (budget.unmeteredToolCalls === 0 && budget.unmeteredExplicit !== true));
+  if (!noOptionalCaps) return false;
+  const legacyTime = budget.minutes === 15 || budget.minutes === null || budget.minutes === undefined;
+  const legacyTools = budget.toolCalls === 60;
+  const legacyModels = [24, 48, 60].includes(budget.modelCalls);
+  return legacyTime && legacyTools && legacyModels;
+}
+
+/** Previous versions silently applied 15m/60/(24|48|60) defaults to non-project tasks. */
+export function normalizeLegacyTaskBudget(policy) {
+  if (!policy || !isLegacyDefaultBudget(policy.budget)) return policy;
+  const next = {
+    ...policy,
+    budget: {
+      ...policy.budget,
+      minutes: null,
+      deadline: null,
+      toolCalls: null,
+      modelCalls: null,
+      tokens: null,
+      unmeteredToolCalls: null,
+      unmeteredExplicit: false,
+    },
+  };
+  if (next.modelBudgetBlock && ['model_calls_exhausted', 'tokens_exhausted'].includes(next.modelBudgetBlock.code))
+    delete next.modelBudgetBlock;
+  return next;
+}
+
+/** Lift the old built-in default caps once at runtime; explicit limits remain available. */
+export function clearLegacyDefaultBudgets(store) {
+  let cleared = 0;
+  const rows = store.db.prepare('SELECT session_id, record FROM task_policy').all();
+  for (const row of rows) {
+    let policy;
+    try { policy = parseRowRecord({ record: row.record }, { table: 'task_policy', id: row.session_id }); }
+    catch { continue; }
+    if (!policy || !isLegacyDefaultBudget(policy.budget)) continue;
+    const next = normalizeLegacyTaskBudget(policy);
+    if (next === policy) continue;
+    writeTaskPolicy(store, row.session_id, next, 'legacy-default-budget-cleared', { source: 'unlimited-upgrade' });
+    cleared += 1;
+  }
+  return cleared;
+}

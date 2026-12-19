@@ -11,7 +11,7 @@ const test = async (name, work) => { try { await work(); passed++; console.log('
 
 const parent = id => ({ session: { id } });
 
-await test('review uses the explicitly selected model, bounded child policy and caller delivery', async () => {
+await test('review uses the explicitly selected model, unlimited child policy and caller delivery', async () => {
   const store = openStore(':memory:');
   try {
     chooseTaskMode(store, 'parent', 'regular', { workers: 2, reviewModel: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }, reportModel: null });
@@ -28,6 +28,12 @@ await test('review uses the explicitly selected model, bounded child policy and 
     assert.equal(starts[0].delivery, 'caller');
     assert.deepEqual(starts[0].agentOptions, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' });
     assert.equal(readTaskPolicy(store, starts[0].childId).parentSession, 'parent');
+    const childPolicy = readTaskPolicy(store, starts[0].childId);
+    assert.equal(childPolicy.budget.minutes, null);
+    assert.equal(childPolicy.budget.toolCalls, null);
+    assert.equal(childPolicy.budget.modelCalls, null);
+    assert.equal(childPolicy.budget.deadline, null);
+    assert.equal(starts[0].signal.aborted, false, 'purpose activation has no built-in time limit signal');
     assert.equal(result.output, 'review ok');
     assert.equal(result.model.provider, 'opencode-go');
     assert.equal(disposed, 1);
@@ -80,7 +86,7 @@ await test('worker limit and stopped parent block new purpose tasks', async () =
     chooseTaskMode(store, 'stopped', 'regular', { workers: 2 });
     startTaskPolicy(store, 'stopped', { mode: 'regular', target: 'http://fixture.test', budget: { toolCalls: 5, workers: 2, minutes: 5 } });
     updateTaskProgress(store, 'stopped', { cancelled: true });
-    await assert.rejects(tasks.run(parent('stopped'), 'review'), /active bounded task/);
+    await assert.rejects(tasks.run(parent('stopped'), 'review'), /active task/);
   } finally { store.close(); }
 });
 

@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js';
-import { startTaskPolicy, readTaskPolicy, taskPolicyStatus, updateTaskProgress } from '../plugins/dsh-redteam-results/lib/task-policy.js';
+import { startTaskPolicy, readTaskPolicy, taskPolicyStatus, updateTaskProgress, setTaskBudget } from '../plugins/dsh-redteam-results/lib/task-policy.js';
+import { saveTaskSettings, currentSettingsExpected } from '../plugins/dsh-redteam-results/lib/task-settings.js';
 import { modelBudgetOverview, modelRequestDigest, reserveModelCall, dispatchModelCall, settleModelCall,
   cancelModelReservation, recoverModelRuntime, normalizedModelUsage, registerModelAdmission, authorizeModelWire,
   isReadOnlyExplanation } from '../plugins/dsh-redteam-results/lib/model-budget.js';
@@ -98,6 +99,84 @@ await test('shared root admission reserves before dispatch; children, retries an
     // 被拒的生成没有发出：单独记在 blocked，不能混进 unknownCalls（已发出但用量未知）。
     assert(status.blocked && status.blocked.code==='model_calls_exhausted','a refused generation is recorded distinctly from unknown usage');
     assert(taskPolicyStatus(store,'main').stopped);assert(taskPolicyStatus(store,'child').stopped);
+  }finally{store.close();}
+});
+await test('legacy 15/60/48 default budgets are lifted on load and a prior model-calls block no longer traps the task',async()=>{
+  const store=openStore(':memory:');let registration;
+  try{
+    start(store,{modelCalls:48,toolCalls:60,minutes:15});
+    const row=JSON.parse(store.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get('main').record);
+    row.modelBudgetBlock={code:'model_calls_exhausted',message:'主代理、子代理及辅助调用的共享模型调用额度已用完。',at:Date.now()};
+    row.budget.deadline=Date.now()-1;
+    store.db.prepare('UPDATE task_policy SET record=? WHERE session_id=?').run(JSON.stringify(row),'main');
+    registration=registerModelAdmission({on(){return ()=>{};}},()=>store);
+    const migrated=readTaskPolicy(store,'main');
+    assert.equal(migrated.budget.minutes,null);
+    assert.equal(migrated.budget.toolCalls,null);
+    assert.equal(migrated.budget.modelCalls,null);
+    assert.equal(migrated.budget.deadline,null);
+    assert.equal(migrated.modelBudgetBlock,undefined);
+    assert.equal(modelBudgetOverview(store,'main').limits.modelCalls,null);
+    const admitted=reserveModelCall(store,'main',options);
+    assert.equal(admitted.ok,true);
+  }finally{
+    await registration?.dispose();
+    store.close();
+  }
+});
+await test('older 15/60/24 and null/60/48 default signatures are lifted; deliberate custom limits remain',async()=>{
+  const store=openStore(':memory:');let registration;
+  try{
+    const legacyRows=[
+      {id:'legacy-24',minutes:15,toolCalls:60,modelCalls:24},
+      {id:'legacy-null-min',minutes:null,toolCalls:60,modelCalls:48},
+      {id:'legacy-60',minutes:null,toolCalls:60,modelCalls:60},
+    ];
+    for(const row of legacyRows){
+      start(store,{minutes:row.minutes,toolCalls:row.toolCalls,modelCalls:row.modelCalls},row.id);
+      const stored=JSON.parse(store.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get(row.id).record);
+      stored.modelBudgetBlock={code:'model_calls_exhausted',message:'legacy',at:Date.now()};
+      store.db.prepare('UPDATE task_policy SET record=? WHERE session_id=?').run(JSON.stringify(stored),row.id);
+    }
+    start(store,{minutes:20,toolCalls:60,modelCalls:60},'explicit-custom');
+    registration=registerModelAdmission({on(){return ()=>{};}},()=>store);
+    for(const row of legacyRows){
+      const migrated=readTaskPolicy(store,row.id);
+      assert.equal(migrated.budget.minutes,null);
+      assert.equal(migrated.budget.toolCalls,null);
+      assert.equal(migrated.budget.modelCalls,null);
+      assert.equal(migrated.modelBudgetBlock,undefined);
+    }
+    const explicit=readTaskPolicy(store,'explicit-custom');
+    assert.equal(explicit.budget.minutes,20);
+    assert.equal(explicit.budget.toolCalls,60);
+    assert.equal(explicit.budget.modelCalls,60);
+  }finally{
+    await registration?.dispose();
+    store.close();
+  }
+});
+await test('raising or clearing modelCalls removes the old block in both task budget paths',async()=>{
+  const store=openStore(':memory:');
+  try{
+    startTaskPolicy(store,'ui-clear',{mode:'regular',target:'http://127.0.0.1',budget:{toolCalls:10,modelCalls:1}});
+    const first=reserveModelCall(store,'ui-clear',options);assert(first.ok);assert(dispatchModelCall(store,first.id));
+    settleModelCall(store,first.id,{usage:{inputTokens:1,outputTokens:1},complete:true});
+    assert.equal(reserveModelCall(store,'ui-clear',options).code,'model_calls_exhausted');
+    const host={modelAdmission:true,tokens:false};
+    saveTaskSettings(store,'ui-clear',{requestId:'clear-ui-limit',expected:currentSettingsExpected(store,'ui-clear',host),patch:{budget:{modelCalls:null}}},host);
+    assert.equal(readTaskPolicy(store,'ui-clear').budget.modelCalls,null);
+    assert.equal(readTaskPolicy(store,'ui-clear').modelBudgetBlock,undefined);
+    assert.equal(reserveModelCall(store,'ui-clear',options).ok,true);
+
+    startTaskPolicy(store,'direct-clear',{mode:'regular',target:'http://127.0.0.1',budget:{toolCalls:10,modelCalls:1}});
+    const one=reserveModelCall(store,'direct-clear',options);assert(one.ok);assert(dispatchModelCall(store,one.id));
+    settleModelCall(store,one.id,{usage:{inputTokens:1,outputTokens:1},complete:true});
+    assert.equal(reserveModelCall(store,'direct-clear',options).code,'model_calls_exhausted');
+    setTaskBudget(store,'direct-clear',{modelCalls:null},'desktop-user');
+    assert.equal(readTaskPolicy(store,'direct-clear').budget.modelCalls,null);
+    assert.equal(readTaskPolicy(store,'direct-clear').modelBudgetBlock,undefined);
+    assert.equal(reserveModelCall(store,'direct-clear',options).ok,true);
   }finally{store.close();}
 });
 await test('strict token reservations include in-flight and unknown cost, release only never-dispatched work, and retain actual settlement',()=>{

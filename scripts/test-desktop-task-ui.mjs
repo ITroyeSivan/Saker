@@ -206,6 +206,25 @@ try {
     assert(liveUi.find(n=>n.props&&String(n.props.className||'').includes('dsh-chat-task-detail')),'task details panel opens');
     assert(source.includes("React.createElement(UsageRow,{key:props.sessionId+'-usage'"),'full usage is mounted in task details');
   });
+  await test('real task details expose current limits and cancel-all-limits clears them', async () => {
+    const id='chat-cancel-limits';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    await results.dispatch(ctx,store,'task.choose',{sessionId:id,mode:'regular',workers:0,interaction:'auto'});
+    await results.dispatch(ctx,store,'task.start',{sessionId:id,policy:{mode:'regular',target:'https://cancel.test',budget:{toolCalls:5,modelCalls:3,minutes:10}}});
+    const ui=harness('ChatSetup',id,{blank:false});await ui.mount();
+    ui.state[0]=await results.dispatch(ctx,store,'chat.settings',{sessionId:id});
+    ui.render();
+    const chip=ui.find(node=>node.type==='button'&&String(node.props?.className||'').includes('dsh-chat-status-chip'));
+    assert(chip,'a task with active limits must keep the details chip reachable');
+    await chip.props.onClick();
+    assert(ui.button('取消全部限制'),'task details must expose cancel-all-limits');
+    await ui.button('取消全部限制').props.onClick();
+    const cleared=readTaskPolicy(store,id);
+    assert.equal(cleared.budget.toolCalls,null);
+    assert.equal(cleared.budget.modelCalls,null);
+    assert.equal(cleared.budget.minutes,null);
+    assert.equal(cleared.budget.deadline,null);
+    assert.equal(cleared.modelBudgetBlock,undefined);
+  });
   await test('blank composers open prompt examples and settings without inheriting execution state', async () => {
     for(const scene of ['free','cases','competition']) {
       const id='blank-composer-'+scene;
@@ -521,7 +540,7 @@ try {
       usage:null,reservedTokens:null,at:Date.now()},'unknown');
     const ui=harness('TaskPanel',id);await ui.mount();
     const rendered=JSON.stringify(ui.render());
-    assert(rendered.includes('已登记模型调用 2/48'));
+    assert(rendered.includes('已登记模型调用 2/未设上限'));
     assert(rendered.includes('已观测原生发送 1 次，未观测 1 次'));
     assert(rendered.includes('会话标题'));
     assert(rendered.includes('未观测到原生 fetch 发送'));

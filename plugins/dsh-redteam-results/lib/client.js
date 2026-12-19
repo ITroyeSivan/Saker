@@ -5476,7 +5476,9 @@ function ChatSetup(props) {
     ||(policy.budget&&policy.budget.deadline!==undefined&&policy.budget.deadline!==null&&Date.now()>=policy.budget.deadline)));
   var compactRequestCount=overview&&overview.counts?Number(overview.counts.receipts||0):0;
   var compactActive=!!current&&!current.stopped&&!current.idle&&(current.agentRunning===true||Number(current.active||0)>0||['running','pausing'].includes(current.phase));
-  var showCompactStatus=compactActive||!!(policy&&(policy.awaitingConfirmation||policy.blocker));
+  var taskBudgetCaps=[['minutes','时间',' 分钟'],['toolCalls','工具调用',' 次'],['modelCalls','模型调用',' 次'],['tokens','token',''],['unmeteredToolCalls','未计量通道',' 次']].filter(function(item){return policy&&policy.budget&&policy.budget[item[0]]!==null&&policy.budget[item[0]]!==undefined;}).map(function(item){return item[1]+' '+policy.budget[item[0]]+item[2];});
+  var hasTaskBudgetCaps=taskBudgetCaps.length>0;
+  var showCompactStatus=compactActive||!!(policy&&(policy.awaitingConfirmation||policy.blocker||policy.modelBudgetBlock||hasTaskBudgetCaps));
   function loadComponents(){
     var revision=++componentReq.current;
     api('component.status',{sessionId:props.sessionId}).then(function(value){
@@ -5599,9 +5601,12 @@ function ChatSetup(props) {
         policy?React.createElement(React.Fragment,null,
           overview?React.createElement('p',{className:'dsh-chat-task-detail-scope'},'范围：'+taskScopeDisplay(overview.scope,policy.target)):null,
           overview?React.createElement('p',{className:'dsh-chat-task-detail-stats'},'资产 '+(overview.counts&&overview.counts.assets||0)+' · 请求/回执 '+(overview.counts&&overview.counts.receipts||0)+' · 并行任务 '+(overview.counts&&overview.counts.runningWorkers||0)):null,
+          React.createElement('p',{className:'dsh-chat-task-detail-stats'},'当前上限：'+(hasTaskBudgetCaps?taskBudgetCaps.join(' · '):'不限')),
+          policy.modelBudgetBlock?React.createElement('p',{role:'alert'},policy.modelBudgetBlock.message):null,
           React.createElement(ChatComponentSummary,{info:componentInfo[0],error:componentError[0]}),
           React.createElement(ChatRoleSummary,{info:roleInfo[0],error:roleError[0]}),
-          React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){inlineAssetView[1](!inlineAssetView[0]);}},'查看资产'),
+          React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0]||(!hasTaskBudgetCaps&&!policy.modelBudgetBlock),onClick:function(){return run('task.budget',{minutes:null,toolCalls:null,modelCalls:null,tokens:null,unmeteredToolCalls:null});}},'取消全部限制'),
+            React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){inlineAssetView[1](!inlineAssetView[0]);}},'查看资产'),
             policy.manualTakeover&&policy.manualTakeover.active?React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning,onClick:function(){return run('task.takeover-resume',{expectedPolicyRev:policy.policyRev});}},'继续测试'):null,
             !(policy.manualTakeover&&policy.manualTakeover.active)&&current.browserTakeover&&current.browserTakeover.open&&!takeoverTerminal?React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.takeover',{expectedPolicyRev:policy.policyRev});}},'我来操作'):null,
             current.reason==='turn_ended'&&current.stopped?React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning||(current.active||0)>0,onClick:function(){return run('task.continue-current');}},'继续当前任务'):null),
@@ -6276,7 +6281,7 @@ function TaskPanel(props) {
   var questionValue=props.questionDraft?props.questionDraft.value:question[0];
   function setQuestion(value){return props.questionDraft?props.questionDraft.set(value):question[1](value);}
   var assetView=useState(false);
-  var extraMinutes=useState(''), newToolLimit=useState('');
+  var extraMinutes=useState(''), newToolLimit=useState(''), newModelLimit=useState('');
   // 预算字段可以由设置抽屉托管（受控）；没传就用本组件自己的 state（任务页单独使用时）。
   var budgetDraft=props.budgetDraft;
   function budgetPair(key){
@@ -6335,14 +6340,16 @@ function TaskPanel(props) {
         (current.gaps||[]).length?React.createElement('details',{className:'dsh-task-gaps'},React.createElement('summary',null,'缺项（'+current.gaps.length+'）'),
           current.gaps.map(function(gap){return React.createElement('p',{key:gap.id+'|'+gap.endpoint},gap.endpoint+' · '+gap.missing.join('、'));})):null),
       current.policy.flow&&current.policy.flow.kind!=='single'?React.createElement('div',{'aria-label':'流程进度'},React.createElement('p',null,({'regular-to-nday':'收集后自动接 Nday','regular-with-nday':'常规与 Nday 同时进行'}[current.policy.flow.kind])+' · 当前：'+({regular:'信息收集',nday:'Nday检查',parallel:'共同推进',done:'已完成'}[current.policy.flow.phase])),React.createElement('p',null,'常规：'+(current.policy.flow.completed.regular?'已完成':'进行中')+' · Nday：'+(current.policy.flow.completed.nday?'已完成':current.policy.flow.phase==='regular'?'等待收集':'进行中')),React.createElement('details',null,React.createElement('summary',null,'查看衔接记录'),current.policy.flow.history.map(function(row,i){return React.createElement('p',{key:i},new Date(row.at).toLocaleString()+' · '+row.note);}))) :null,
-      current.policy.modelBudgetBlock?React.createElement('p',{role:'alert'},current.policy.modelBudgetBlock.message+(current.policy.modelBudgetBlock.priorWireAttempts>0?' 此前已有 '+current.policy.modelBudgetBlock.priorWireAttempts+' 次原生发送。':'')+' 保留已有资料后，可为下一轮设置新额度。'):null,
+      current.policy.modelBudgetBlock?React.createElement('p',{role:'alert'},current.policy.modelBudgetBlock.message+(current.policy.modelBudgetBlock.priorWireAttempts>0?' 此前已有 '+current.policy.modelBudgetBlock.priorWireAttempts+' 次原生发送。':'')+' 可在下方取消限制或调整上限后继续。'):null,
       React.createElement('details',{'aria-label':'调整本任务剩余额度'},
-        React.createElement('summary',null,'调整剩余额度（用户操作，保留已用量）'),
+        React.createElement('summary',null,'任务上限（默认不限；可调整或取消）'),
         React.createElement('div',{className:'dsh-limit-row'},
           React.createElement('label',null,'增加时间（分钟）',React.createElement('input',{'aria-label':'增加任务时间分钟',type:'number',min:1,max:10080,value:extraMinutes[0],onChange:function(e){extraMinutes[1](e.target.value);}})),
-          React.createElement('label',null,'工具调用总上限',React.createElement('input',{'aria-label':'工具调用总上限',type:'number',min:1,max:100000,value:newToolLimit[0],placeholder:current.policy.budget.toolCalls??'未设置',onChange:function(e){newToolLimit[1](e.target.value);}}))),
-        React.createElement(Btn,{disabled:busy[0]||(!extraMinutes[0]&&!newToolLimit[0]),onClick:function(){var payload={};if(extraMinutes[0])payload.extendMinutes=Number(extraMinutes[0]);if(newToolLimit[0])payload.toolCalls=Number(newToolLimit[0]);return run('task.budget',payload).then(function(){extraMinutes[1]('');newToolLimit[1]('');return load();});}},'应用额度调整'),
-        React.createElement('small',null,'提高额度不会清零已用量；累计事件仍保留。')),
+          React.createElement('label',null,'工具调用总上限',React.createElement('input',{'aria-label':'工具调用总上限',type:'number',min:1,max:100000,value:newToolLimit[0],placeholder:current.policy.budget.toolCalls??'不限制',onChange:function(e){newToolLimit[1](e.target.value);}})),
+          React.createElement('label',null,'模型调用总上限',React.createElement('input',{'aria-label':'模型调用总上限',type:'number',min:1,max:10000,value:newModelLimit[0],placeholder:current.policy.budget.modelCalls??'不限制',onChange:function(e){newModelLimit[1](e.target.value);}}))),
+        React.createElement(Btn,{disabled:busy[0]||(!extraMinutes[0]&&!newToolLimit[0]&&!newModelLimit[0]),onClick:function(){var payload={};if(extraMinutes[0])payload.extendMinutes=Number(extraMinutes[0]);if(newToolLimit[0])payload.toolCalls=Number(newToolLimit[0]);if(newModelLimit[0])payload.modelCalls=Number(newModelLimit[0]);return run('task.budget',payload).then(function(){extraMinutes[1]('');newToolLimit[1]('');newModelLimit[1]('');return load();});}},'应用额度调整'),
+        React.createElement(Btn,{disabled:busy[0],onClick:function(){return run('task.budget',{minutes:null,toolCalls:null,modelCalls:null,tokens:null,unmeteredToolCalls:null}).then(function(){return load();});}},'取消全部限制'),
+        React.createElement('small',null,'默认不限；提高或取消上限不会清零已用量，累计事件仍保留。')),
       current.policy.awaitingConfirmation?React.createElement('div',null,React.createElement('p',null,current.policy.awaitingConfirmation.note),React.createElement(Btn,{primary:true,disabled:busy[0]||current.reason!=='interaction_confirmation_required',onClick:function(){return run('task.continue');}},'确认并继续')):null,
       React.createElement('div',{className:'dsh-task-metrics'},
         React.createElement('span',null,'已用操作 '+current.policy.used.toolCalls+(current.policy.budget.toolCalls===null?' · 未设上限':' / '+current.policy.budget.toolCalls)),
@@ -6383,7 +6390,7 @@ function TaskPanel(props) {
       React.createElement('label',{className:'dsh-task-field'},React.createElement('span',null,'用户要求、范围或已有材料'),
         React.createElement('textarea',{'aria-label':'用户要求、范围或已有材料',rows:3,value:questionValue,onChange:function(e){setQuestion(e.target.value);},style:{width:'100%'}})),
       budgetDraft?null:React.createElement('details',null,React.createElement('summary',null,'限制请求和用量'),
-        React.createElement('small',null,'留空表示未设置，实际沿用宿主当前限制；未设置时不额外收紧。'),
+        React.createElement('small',null,'默认不限制；留空不设置上限，只有主动填写上限时才会停止任务。'),
         input('操作预算',budgetPair('calls'),'number'),input('模型调用上限（可选，含子代理和辅助调用）',budgetPair('modelCalls'),'number'),
         input('模型 token 上限（可选，含子代理和辅助调用）',budgetPair('tokens'),'number'),
         input('时间上限（分钟）',budgetPair('minutes'),'number'),input('未计量通道上限（可选，一次工具调用不等于一个目标请求）',budgetPair('unmetered'),'number')),
@@ -9694,7 +9701,7 @@ function SakerWorkbenchPageLegacy(props) {
 					h("div", { className: "saker-wb-kpi" }, h("b", null, (task.findings || []).filter(function (row) { return row.verificationState === "verified"; }).length), h("span", null, "已验证发现")),
 					h("div", { className: "saker-wb-kpi" }, h("b", null, counts.needsUser || 0), h("span", null, "待处理前提"))),
 				h("div", { className: "saker-wb-card" }, h("h3", null, "当前状态"), h("div", null, wbReasonLabel(task.status?.reason)),
-					h("div", { className: "saker-wb-sub" }, "工具 " + (task.cost?.toolCalls ?? task.policy?.used?.toolCalls ?? 0) + " 次 · 模型 " + (task.cost?.modelCalls ?? task.policy?.used?.modelCalls ?? 0) + " 次 · 时限 " + (task.policy?.budget?.minutes ?? "不限") + " 分钟")),
+					h("div", { className: "saker-wb-sub" }, "工具 " + (task.cost?.toolCalls ?? task.policy?.used?.toolCalls ?? 0) + " 次 · 模型 " + (task.cost?.modelCalls ?? task.policy?.used?.modelCalls ?? 0) + " 次 · " + (task.policy?.budget?.minutes == null ? "时限不限" : "时限 " + task.policy.budget.minutes + " 分钟"))),
 				(task.overview?.gaps || []).length ? h("div", { className: "saker-wb-card" }, h("h3", null, "具体缺口"),
 					h("ul", null, task.overview.gaps.map(function (gap, index) { return h("li", { key: index }, gap.endpoint + "： " + gap.missing.join("、")); }))) : null,
 				h("div", { className: "saker-wb-card" }, h("h3", null, "工作与角色"),

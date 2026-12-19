@@ -356,7 +356,7 @@ await test('U04 uncapped workers inherit no artificial ceiling, distinct questio
     })
     assert.notEqual(first.childId, second.childId)
     assert.equal(starts, 2)
-    assert.equal(readTaskPolicy(store, first.childId).budget.toolCalls, 60)
+    assert.equal(readTaskPolicy(store, first.childId).budget.toolCalls, null)
 
     start(store, 'materials', { target: 'https://app.example.test', budget: { workers: 1 } })
     saveTaskContext(store, 'materials', {

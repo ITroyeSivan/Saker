@@ -3,7 +3,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { writeTaskPolicy, childAllowedTools } from './task-policy-record.js';
+import { writeTaskPolicy, childAllowedTools, normalizeLegacyTaskBudget, clearLegacyDefaultBudgets } from './task-policy-record.js';
 import { registerModelTransport, MODEL_TRANSPORT_SUPPORT, filterProviderTools } from './model-transport.js';
 import { startCompetitionBudget } from './scene-context.js';
 import { analysisMethodSelection } from './analysis-methods.js';
@@ -43,7 +43,7 @@ export function modelRequestDigest(options) {
 }
 function policy(store, id) {
   const row=store.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get(id);
-  return row ? JSON.parse(row.record) : null;
+  return row ? normalizeLegacyTaskBudget(JSON.parse(row.record)) : null;
 }
 function competitionOwner(store, sessionId, { startBudget = false } = {}) {
   let root = String(sessionId || '')
@@ -368,8 +368,14 @@ export function reserveModelCall(store,sessionId,options,{counter,runtimeId='unk
     }
     if(stopped(owner))return stoppedResult();
     const status=overview(store,owner), p=owner.policy;
-    if(p.modelBudgetBlock)return {ok:false,...p.modelBudgetBlock};
     if(status.counterViolation)return block(store,owner,'counter_violation','实际用量超过预计数上界，停止该任务模型请求并核实计数路线。',{priorWireAttempts});
+    if(p.modelBudgetBlock){
+      const reopened = (p.modelBudgetBlock.code==='model_calls_exhausted'
+          && (status.limits.modelCalls===null || status.chargedCalls<status.limits.modelCalls))
+        || (p.modelBudgetBlock.code==='tokens_exhausted'
+          && (status.limits.tokens===null || status.knownTokens+status.heldTokens<status.limits.tokens));
+      if(!reopened)return {ok:false,...p.modelBudgetBlock};
+    }
     if(status.limits.modelCalls !== null && status.chargedCalls>=status.limits.modelCalls)
       return block(store,owner,'model_calls_exhausted','主代理、子代理及辅助调用的共享模型调用额度已用完。',{priorWireAttempts});
     let reservedTokens=null;
@@ -469,6 +475,7 @@ export function registerModelAdmission(ctx,getStore,{countInput,providerBaseUrl}
   const runtimeId=randomUUID();
   if(typeof ctx.on!=='function')return {runtimeId,available:false,dispose:async()=>{}};
   const initialStore=getStore();
+  clearLegacyDefaultBudgets(initialStore);
   recoverDeadModelRuntimes(initialStore);
   initialStore.db.prepare('INSERT INTO task_model_runtimes(id,pid) VALUES(?,?)').run(runtimeId,process.pid);
   const active=new Map();

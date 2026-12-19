@@ -510,6 +510,7 @@ function applyBudget(next, current, patch, uptime, modelCounts) {
     if (patch.modelCalls !== null && patch.modelCalls < modelCounts.used + modelCounts.reserved)
       throw new Error(`模型调用上限不能低于已用与处理中数量（${modelCounts.used + modelCounts.reserved}）`);
     budget.modelCalls = patch.modelCalls;
+    if (next.modelBudgetBlock?.code === 'model_calls_exhausted') delete next.modelBudgetBlock;
   }
   if (patch.tokens !== undefined) {
     if (patch.tokens !== null && modelCounts.unknown)
@@ -517,6 +518,7 @@ function applyBudget(next, current, patch, uptime, modelCounts) {
     if (patch.tokens !== null && patch.tokens < modelCounts.tokens)
       throw new Error(`模型 token 上限不能低于已用与预留数量（${modelCounts.tokens}）`);
     budget.tokens = patch.tokens;
+    if (next.modelBudgetBlock?.code === 'tokens_exhausted') delete next.modelBudgetBlock;
   }
   next.budget = budget;
   return next;
