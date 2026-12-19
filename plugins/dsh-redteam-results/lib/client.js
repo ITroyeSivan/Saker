@@ -5470,15 +5470,10 @@ function ChatSetup(props) {
     :methodChoice[0]===undefined?'会话模式：读取中…'
       :'会话模式：'+analysisReferenceLabel(selectionLocked[0]&&activeMethodSelection[0]||methodChoice[0],methodCatalog[0]);
   var compactStatusText=policy?taskStatusLabel(current,policy):current&&current.agentRunning?'运行中':'';
-  // 已取消/暂停接续/超过截止时间的轮次不会再发模型请求；直接继续输入只会得到
-  // TASK_MODEL_BUDGET。停止状态本身不占常驻栏，下一步放在任务详情里说明。
-  var compactBlocked=!!(policy&&!props.blank&&(policy.cancelled===true||policy.continuationPaused===true
-    ||(policy.budget&&policy.budget.deadline!==undefined&&policy.budget.deadline!==null&&Date.now()>=policy.budget.deadline)));
-  var compactRequestCount=overview&&overview.counts?Number(overview.counts.receipts||0):0;
-  var compactActive=!!current&&!current.stopped&&!current.idle&&(current.agentRunning===true||Number(current.active||0)>0||['running','pausing'].includes(current.phase));
   var taskBudgetCaps=[['minutes','时间',' 分钟'],['toolCalls','工具调用',' 次'],['modelCalls','模型调用',' 次'],['tokens','token',''],['unmeteredToolCalls','未计量通道',' 次']].filter(function(item){return policy&&policy.budget&&policy.budget[item[0]]!==null&&policy.budget[item[0]]!==undefined;}).map(function(item){return item[1]+' '+policy.budget[item[0]]+item[2];});
   var hasTaskBudgetCaps=taskBudgetCaps.length>0;
-  var showCompactStatus=compactActive||!!(policy&&(policy.awaitingConfirmation||policy.blocker||policy.modelBudgetBlock||hasTaskBudgetCaps));
+  var showTaskDetailsEntry=!!(policy&&(hasTaskBudgetCaps||policy.awaitingConfirmation||policy.blocker||policy.modelBudgetBlock));
+  var taskDetailsEntryText=hasTaskBudgetCaps?'任务上限':(policy&&policy.modelBudgetBlock?'解除模型限制':(policy&&policy.awaitingConfirmation?'等待确认':'任务详情'));
   function loadComponents(){
     var revision=++componentReq.current;
     api('component.status',{sessionId:props.sessionId}).then(function(value){
@@ -5590,9 +5585,8 @@ function ChatSetup(props) {
         notice[0]?React.createElement('small',{role:'status'},notice[0]):Object.keys(draftChanges()).length?React.createElement('small',{role:'status'},'尚未保存'):null):null));
   return React.createElement('section',{ref:overlayRoot,'aria-label':'聊天任务设置',className:'dsh-chat-setup'},
     React.createElement('div',{className:'dsh-chat-compact-bar',role:'toolbar','aria-label':'Saker 快捷操作'},
-      showCompactStatus?React.createElement('button',{ref:statusButton,type:'button',className:'dsh-chat-status-chip'+(taskDetailsOpen[0]?' is-active':''),title:compactBlocked?'本轮已停止。打开详情可新建测试。':(current&&current.currentAction?current.currentAction:'打开任务详情'),onClick:openTaskDetails},
-        React.createElement('span',{className:'dsh-chat-status-dot'}),React.createElement('span',{className:'dsh-chat-status-text'},compactStatusText||'任务详情'),compactRequestCount?React.createElement('small',{title:'已保存的结构化 HTTP 回执'},'回执 '+compactRequestCount):null):null,
-      compactActive?React.createElement('button',{type:'button',className:'dsh-chat-stop-button',disabled:busy[0],onClick:function(){return run('task.cancel');}},'停止'):null,
+      showTaskDetailsEntry?React.createElement('button',{ref:statusButton,type:'button',className:'dsh-chat-status-chip'+(taskDetailsOpen[0]?' is-active':''),title:'查看当前上限与任务信息',onClick:openTaskDetails},
+        React.createElement('span',{className:'dsh-chat-status-text'},taskDetailsEntryText)):null,
       React.createElement('button',{ref:openButton,type:'button',className:open[0]?'dsh-chat-toolbar-button saker-ui-btn is-active':'dsh-chat-toolbar-button saker-ui-btn','aria-expanded':open[0],title:'查看、编辑或插入提示词模板',onClick:openPromptPanel},React.createElement(ChatIcon,{name:'prompt'}),'提示词模板'),
       React.createElement(MaterialsEntry,{key:props.sessionId+'-materials-entry',sessionId:props.sessionId,scenario:activeScenario,hideTrigger:true,open:panel[0]==='materials',onOpenChange:function(next){setPanelOnly('materials',next);}}),
     taskDetailsOpen[0]?React.createElement('div',{className:'dsh-chat-more dsh-chat-task-detail',role:'dialog','aria-modal':'false','aria-label':'任务详情',onKeyDown:trapModalTab},

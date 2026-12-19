@@ -199,12 +199,30 @@ try {
     const liveUi=harness('ChatSetup',id,{blank:false});liveUi.state[0]=ui.state[0];liveUi.render();
     const barText=node=>(node.children||[]).map(child=>typeof child==='string'?child:(child&&typeof child==='object'?barText(child):'')).join('');
     const liveBar=liveUi.find(n=>n.props&&String(n.props.className||'').includes('dsh-chat-compact-bar'));
-    assert(barText(liveBar).includes('停止'),'active execution keeps Stop in the bar; '+barText(liveBar));
+    assert(!barText(liveBar).includes('运行中')&&!barText(liveBar).includes('停止'),
+      'active execution must not duplicate host running status or Stop; '+barText(liveBar));
+    assert(barText(liveBar).includes('任务上限'),'configured caps keep a meaningful Task Limits entry');
     assert(!barText(liveBar).includes('very-long-compact-bar.example.test'),'long URL is not rendered in the bar');
     await openChatDetails(liveUi);
     assert(liveUi.state.includes('details'),'task details state must open');
     assert(liveUi.find(n=>n.props&&String(n.props.className||'').includes('dsh-chat-task-detail')),'task details panel opens');
     assert(source.includes("React.createElement(UsageRow,{key:props.sessionId+'-usage'"),'full usage is mounted in task details');
+  });
+  await test('running task without limits adds no redundant status or stop button', async () => {
+    const id='chat-running-clean';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    await results.dispatch(ctx,store,'task.choose',{sessionId:id,mode:'regular',workers:0,interaction:'auto'});
+    await results.dispatch(ctx,store,'task.start',{sessionId:id,policy:{mode:'regular',target:'https://running.test',budget:{workers:0}}});
+    const ui=harness('ChatSetup',id,{blank:false});await ui.mount();
+    ui.state[0]=await results.dispatch(ctx,store,'chat.settings',{sessionId:id});
+    ui.state[0]={...ui.state[0],agentRunning:true,phase:'running',active:1};
+    ui.render();
+    assert(!ui.find(node=>node.type==='button'&&String(node.props?.className||'').includes('dsh-chat-status-chip')),
+      'running without limits must not render a status chip');
+    assert(!ui.find(node=>node.type==='button'&&String(node.props?.className||'').includes('dsh-chat-stop-button')),
+      'Saker must not add a duplicate Stop button');
+    const rendered=JSON.stringify(ui.render());
+    assert(!rendered.includes('运行中')&&!rendered.includes('dsh-chat-stop-button'),
+      'running task without limits must not show meaningless running/stop controls');
   });
   await test('real task details expose current limits and cancel-all-limits clears them', async () => {
     const id='chat-cancel-limits';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
@@ -1559,14 +1577,15 @@ try {
     await results.dispatch(ctx,store,'finding.retest',{sessionId:verifyId,action:'record',findingId:verifyFinding.id,verdict:'inconclusive',note:'本轮无法确认（fixture）'});
     const afterVerify=await results.dispatch(ctx,store,'findings.list',{sessionId:verifyId,mode:'pentest',page:1,pageSize:5});
     assert.equal(afterVerify.list.rows.find(r=>r.id===verifyFinding.id).verifying,false,'有复测结论后不再是复测中');
-    // 标题栏当前动作（v6 第 5.1 节）：来自真实执行回执，只在运行中显示。
+    // 显式上限保留可进入任务详情的入口，但运行中不再叠加 Saker 自己的状态和停止按钮。
     const actionId='action-ui';sessionMap.set(actionId,{id:actionId,header:{agentPreset:'pentest'}});
     store.db.prepare('INSERT OR REPLACE INTO execution_receipts(session_id,id,record) VALUES(?,?,?)').run(actionId,'exec-action',JSON.stringify({
       id:'exec-action',endpoint:'https://app.example.test/static/app.js',outcome:'response',status:200,completedAt:new Date().toISOString()}));
     await results.dispatch(ctx,store,'task.start',{sessionId:actionId,policy:{mode:'regular',budget:{toolCalls:5}}});
     const actionUi=harness('ChatSetup',actionId);await actionUi.mount();await new Promise(setImmediate);
-    assert(JSON.stringify(actionUi.render()).includes('最近动作：https://app.example.test/static/app.js'),'运行中显示当前动作');
-    assert(JSON.stringify(actionUi.render()).includes('停止'),'运行状态在对话页也显示停止按钮');
+    assert(JSON.stringify(actionUi.render()).includes('任务上限'),'有显式上限时保留任务上限入口');
+    assert(!JSON.stringify(actionUi.render()).includes('运行中'),'运行中不重复显示状态');
+    assert(!JSON.stringify(actionUi.render()).includes('dsh-chat-stop-button'),'不重复显示停止按钮');
     assert.equal(actionUi.state[0].phase,'running','运行中的任务状态是 running（v6 第 8.2 节）');
     const attentionId='attention-ui';sessionMap.set(attentionId,{id:attentionId,header:{agentPreset:'pentest'}});
     await results.dispatch(ctx,store,'account.save',{sessionId:attentionId,name:'账号 B',status:'expired'});
