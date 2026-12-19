@@ -321,6 +321,33 @@ await test('U01 ordinary turn end stays idle and any real human message resumes 
   updateTaskFromChat(store, 'hard-deadline', { target: 'https://api.example.test' })
   applyPendingTaskChange(store, 'hard-deadline', 'desktop-user')
   assert.equal(readTaskPolicy(store, 'hard-deadline').finishedAt, 123456)
+
+  start(store, 'plan-complete', { target: 'https://app.example.test', budget: { workers: 0 } })
+  updateTaskProgress(store, 'plan-complete', { planComplete: true })
+  assert.equal(taskPolicyStatus(store, 'plan-complete').reason, 'plan_complete')
+  assert.match(String(taskExecutionGuard(store, 'plan-complete', 'pwsh', Date.now(), {
+    args: { command: 'curl https://app.example.test/' },
+  })), /任务已停止/)
+  const reopened = resumeTurnEndedTask(store, 'plan-complete')
+  assert(reopened?.continued)
+  assert.equal(taskPolicyStatus(store, 'plan-complete').reason, '')
+  const reopenEvent = store.db.prepare(
+    "SELECT kind,record FROM task_policy_events WHERE session_id=? ORDER BY id DESC LIMIT 1"
+  ).get('plan-complete')
+  assert.equal(reopenEvent.kind, 'task-continued')
+  assert.equal(JSON.parse(reopenEvent.record).reason, 'plan_complete')
+  const continuedPolicy = readTaskPolicy(store, 'plan-complete')
+  assert.equal(continuedPolicy.planComplete, false)
+  assert.equal(continuedPolicy.finishedAt, undefined)
+  assert.equal(taskExecutionGuard(store, 'plan-complete', 'pwsh', Date.now(), {
+    args: { command: 'curl https://app.example.test/' },
+  }), undefined)
+
+  start(store, 'queue-complete', { target: 'https://app.example.test', stop: 'queue', budget: { workers: 0 } })
+  updateTaskProgress(store, 'queue-complete', { queueComplete: true })
+  assert.equal(taskPolicyStatus(store, 'queue-complete').reason, 'queue_complete')
+  assert(resumeTurnEndedTask(store, 'queue-complete')?.continued)
+  assert.equal(readTaskPolicy(store, 'queue-complete').queueComplete, false)
 }))
 
 await test('U04 uncapped workers inherit no artificial ceiling, distinct questions create distinct work, and selected materials copy', async () => memory(async store => {

@@ -1304,15 +1304,30 @@ export function isHumanUserMessage(message) {
 }
 
 /**
- * Lift only the ordinary end-of-turn pause. All terminal and blocked states
- * (cancel, hard limits, unknown write, takeover, confirmation, blocker) remain.
+ * A real human follow-up reopens the same task after ordinary end-of-turn or
+ * model-declared completion. Hard stops, blockers, confirmations and limits stay.
  */
 export function resumeTurnEndedTask(store, sessionId, source = 'user-message') {
   return taskTransaction(store, () => {
     const state = taskPolicyStatus(store, sessionId);
-    if (!state.configured || state.reason !== 'turn_ended') return null;
+    if (!state.configured || state.policy.parentSession) return null;
+    if (!['turn_ended', 'plan_complete', 'queue_complete'].includes(state.reason)) return null;
     const { turnEndedAt, finishedAt, ...next } = state.policy;
-    const written = write(store, sessionId, next, 'task-continued', { source, workId: sessionId });
+    if (state.reason === 'plan_complete' || state.reason === 'queue_complete') {
+      next.planComplete = false;
+      next.queueComplete = false;
+      if (next.flow?.phase === 'done') {
+        if (next.flow.kind === 'single') next.flow = normalizeTaskFlow('single', next.mode);
+        else if (next.flow.kind === 'regular-to-nday') {
+          next.flow = { ...next.flow, phase: 'nday', completed: { ...next.flow.completed, nday: false }, needsContinuation: false };
+        } else {
+          next.flow = { ...next.flow, phase: 'parallel', completed: { regular: false, nday: false }, needsContinuation: false };
+        }
+      }
+    }
+    const written = writeTaskPolicy(store, sessionId, next, 'task-continued', {
+      source, reason: state.reason, workId: sessionId,
+    });
     return { ...written, continued: true, source };
   });
 }
