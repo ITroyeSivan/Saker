@@ -308,8 +308,9 @@ await test('MCP catalog lookup works without a target task while execution remai
     for (const args of [{ server: 'yakit', tool: 'exec_codec', args: { workFlow: [{ codecType: 'CustomCodecPlugin' }] } },
       { server: 'yakit', tool: 'encode', args: { type: 'script', text: 'Saker' } },
       { server: 'yakit', tool: 'encode', args: { type: 'base64', text: 'Saker', command: 'unexpected' } }])
-      assert.match(taskExecutionGuard(store, 'catalog', 'mcp_call', Date.now(), { args }), /target_scope_missing/);
-    assert.match(taskExecutionGuard(store, 'catalog', 'mcp_call', Date.now(), { args: { server: 'burp', tool: 'send_http_request', arguments: {} } }), /target_scope_missing/);
+      assert.equal(taskExecutionGuard(store, 'catalog', 'mcp_call', Date.now(), { args }), undefined,
+        'unrestricted task allows non-offline MCP call without preconfigured target scope');
+    assert.equal(taskExecutionGuard(store, 'catalog', 'mcp_call', Date.now(), { args: { server: 'burp', tool: 'send_http_request', arguments: {} } }), undefined);
     assert.equal(readTaskPolicy(store, 'catalog').question, '按当前会话中的用户请求执行');
     setTaskActionLimits(store, 'catalog', { allowTargetNetwork: false }, 'desktop-user');
     assert.equal(taskExecutionGuard(store, 'catalog', 'mcp_search', Date.now(), { args: { server: 'burp', query: 'http://example.invalid/' } }), undefined);

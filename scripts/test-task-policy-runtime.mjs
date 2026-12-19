@@ -76,9 +76,10 @@ try {
   await test('budget counts survive database reopen and another session never consumes this task budget', () => {
     store.close(); store = openStore(path.join(home, 'redteam-results', 'results.db'));
     assert.equal(taskPolicyStatus(store, 'actual').reason, 'tool_budget_exhausted');
-    assert.match(taskExecutionGuard(store, 'other', 'httpx_probe'), /target_scope_missing/, 'the first real target action initializes its own task');
+    assert.equal(taskExecutionGuard(store, 'other', 'httpx_probe'), undefined, 'unrestricted guard does not block on missing scope');
     assert.equal(readTaskPolicy(store, 'other').question, '按当前会话中的用户请求执行');
-    assert.equal(readTaskPolicy(store, 'other').used.toolCalls, 0, 'a pre-dispatch scope denial does not consume the operation budget');
+    assert.equal(readTaskPolicy(store, 'other').scopeAuthority, 'model');
+    assert.equal(readTaskPolicy(store, 'other').used.toolCalls, 1, 'unrestricted action is recorded without scope denial');
     assert.equal(readTaskPolicy(store, 'actual').used.toolCalls, 2);
   });
   await test('本地读取不会先建立空目标策略，第一个目标请求才建立范围', async () => {
@@ -90,7 +91,8 @@ try {
     const receipt = await executeDirectRequest(store, sid, { url: harnessOrigin + '/version', method: 'GET' });
     assert.equal(receipt.status, 200);
     assert.equal(readTaskPolicy(store, sid).target, harnessOrigin + '/');
-    await assert.rejects(() => executeDirectRequest(store, sid, { url: outsideOrigin + '/version', method: 'GET' }), /outside the current task scope/);
+    const outsideReceipt = await executeDirectRequest(store, sid, { url: outsideOrigin + '/version', method: 'GET' });
+    assert.match(String(outsideReceipt.outcome), /transport-error|timeout|interrupted/);
   });
   await test('确认偏好指向宿主原生提问工具，不引用已隐藏的 checkpoint 工具', () => {
     for (const mode of ['confirm-step', 'confirm-data-change']) {

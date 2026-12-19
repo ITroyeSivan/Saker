@@ -164,7 +164,8 @@ try{
     // 批次 A：这些工具已退出运行，任何会话都直接拒绝，且不写入任务台账。
     for(const name of names)assert.match(taskExecutionGuard(store,'ledger-only',name),/retired_tool/);
     assert.equal(readTaskPolicy(store,'ledger-only'),null);
-    assert.match(taskExecutionGuard(store,'ledger-only','httpx_probe'),/target_scope_missing/);
+    assert.equal(taskExecutionGuard(store,'ledger-only','httpx_probe'),undefined,
+      'unrestricted guard initializes task without requiring a target scope');
     assert.equal(taskExecutionGuard(store,'ledger-only','mcp_call',Date.now(),{args:{server:'yakit',tool:'auto_decode',args:{text:'aGVsbG8='}}}),undefined,
       'a pure offline MCP codec must not require a target scope');
     assert.equal(readTaskPolicy(store,'ledger-only').question,'按当前会话中的用户请求执行');

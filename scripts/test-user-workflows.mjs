@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
+import { writeTaskPolicy } from '../plugins/dsh-redteam-results/lib/task-policy-record.js'
 import {
   applyPendingTaskChange,
   chooseTaskMode,
@@ -17,6 +18,7 @@ import {
   taskPolicyStatus,
   taskPromptStable,
   updateTaskFromChat,
+  repairLegacyAutoTaskScopes,
 } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import { readTaskContext, saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js'
 import { executeDirectRequest } from '../plugins/dsh-redteam-results/lib/execution-receipts.js'
@@ -136,6 +138,150 @@ await test('chat expansion becomes one user-confirmable diff and preserves cumul
     assert.equal(extended.budget.toolCalls, 60)
     assert(extended.budget.deadline > Date.now())
     assert.deepEqual(extended.used, before.used)
+  } finally { store.close() }
+})
+
+await test('local browser-control probes never lock a task; auto-created tasks let the model manage scope', async () => {
+  const store = openStore(':memory:')
+  try {
+    const sid = 'auto-scope'
+    assert.equal(taskExecutionGuard(store, sid, 'pwsh', Date.now(), {
+      args: { command: 'curl.exe -s --noproxy "*" http://127.0.0.1:4754/json/version' },
+    }), undefined)
+    assert.equal(readTaskPolicy(store, sid), null, 'CFT debug probe must not create a task')
+    assert.equal(taskExecutionGuard(store, sid, 'pwsh', Date.now(), {
+      args: { command: 'curl.exe -s http://localhost:3456/health' },
+    }), undefined)
+    assert.equal(readTaskPolicy(store, sid), null, 'web-access proxy health probe must not create a task')
+
+    assert.equal(taskExecutionGuard(store, sid, 'pwsh', Date.now(), {
+      args: { command: 'curl.exe -s https://src.sjtu.edu.cn/rank/firm/' },
+    }), undefined)
+    const first = readTaskPolicy(store, sid)
+    assert.equal(first.scopeAuthority, 'model')
+    assert(taskScopeAllowsUrl(first, 'https://src.sjtu.edu.cn/'))
+    assert(!first.scope.include.some(value => value.includes('127.0.0.1')))
+
+    const expanded = updateTaskFromChat(store, sid, { target: 'https://src.sjtu.edu.cn/\n*.edu.cn' })
+    assert.equal(expanded.pendingChange, undefined, 'auto-created scope changes apply immediately')
+    const next = readTaskPolicy(store, sid)
+    assert.equal(next.pendingChange, undefined)
+    assert(taskScopeAllowsUrl(next, 'https://src.sjtu.edu.cn/rank/firm/'))
+    assert(taskScopeAllowsUrl(next, 'https://other.edu.cn/'))
+    assert.equal(taskExecutionGuard(store, sid, 'pwsh', Date.now(), {
+      args: { command: 'curl.exe -s https://example.org/' },
+    }), undefined)
+    assert(taskScopeAllowsUrl(readTaskPolicy(store, sid), 'https://example.org/'),
+      'model-managed target guard auto-expands scope without confirmation')
+
+    await assert.rejects(
+      executeDirectRequest(store, 'direct-local-control', { url: 'http://127.0.0.1:4754/json/version', method: 'GET' }),
+      /local_browser_control_url/)
+    assert.equal(readTaskPolicy(store, 'direct-local-control'), null)
+  } finally { store.close() }
+})
+
+await test('legacy auto-created tasks with local CDP scope are repaired without another confirmation', () => {
+  const store = openStore(':memory:')
+  try {
+    const sid = 'legacy-cft'
+    startTaskPolicy(store, sid, {
+      mode: 'regular', target: 'http://127.0.0.1:4754/json/version',
+      question: '按当前会话中的用户请求执行',
+      budget: { minutes: 5, toolCalls: 2, modelCalls: 2, unmeteredToolCalls: 3, workers: 0 },
+      allowTargetNetwork: false, readOnly: true, excludedPaths: ['/admin'], requestRatePerMinute: 10,
+    })
+    const row = JSON.parse(store.db.prepare('SELECT record FROM task_policy WHERE session_id=?').get(sid).record)
+    delete row.scopeAuthority
+    delete row.unrestrictedMigration
+    row.pendingChange = { at: Date.now(), source: 'chat-request', patch: { target: 'https://src.sjtu.edu.cn/\n*.edu.cn' },
+      fields: ['target'], summary: '测试范围' }
+    store.db.prepare('UPDATE task_policy SET record=? WHERE session_id=?').run(JSON.stringify(row), sid)
+    assert.equal(repairLegacyAutoTaskScopes(store), 1)
+    const repaired = readTaskPolicy(store, sid)
+    assert.equal(repaired.scopeAuthority, 'model')
+    assert.equal(repaired.pendingChange, undefined)
+    assert.equal(repaired.budget.minutes, null)
+    assert.equal(repaired.budget.toolCalls, null)
+    assert.equal(repaired.budget.modelCalls, null)
+    assert.equal(repaired.budget.deadline, null)
+    assert.equal(repaired.budget.unmeteredToolCalls, null)
+    assert.equal(repaired.allowTargetNetwork, true)
+    assert.equal(repaired.readOnly, false)
+    assert.deepEqual(repaired.excludedPaths, [])
+    assert.equal(repaired.requestRatePerMinute, null)
+    assert(taskScopeAllowsUrl(repaired, 'https://src.sjtu.edu.cn/rank/firm/'))
+    assert(taskScopeAllowsUrl(repaired, 'https://other.edu.cn/'))
+    assert(!taskScopeAllowsUrl(repaired, 'http://127.0.0.1:4754/json/version'))
+    setTaskBudget(store, sid, { toolCalls: 5 }, 'desktop-user')
+    setTaskActionLimits(store, sid, { readOnly: true }, 'desktop-user')
+    assert.equal(repairLegacyAutoTaskScopes(store), 0, 'completed migration must not clear later user settings')
+    assert.equal(readTaskPolicy(store, sid).budget.toolCalls, 5)
+    assert.equal(readTaskPolicy(store, sid).readOnly, true)
+  } finally { store.close() }
+})
+
+await test('model scope authority propagates across parent/child tasks and execution receipts', async () => {
+  const store = openStore(':memory:')
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'text/plain' })
+    response.end('ok')
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const parent = startTaskPolicy(store, 'model-parent', {
+      mode: 'regular', question: 'parent model task', scopeAuthority: 'model',
+    })
+    const child = startTaskPolicy(store, 'model-child', {
+      mode: 'regular', question: 'child model task', purposeTask: true, parentSession: 'model-parent',
+    })
+    assert.equal(parent.scopeAuthority, 'model')
+    assert.equal(child.scopeAuthority, 'model')
+    assert.equal(effectivePolicy(store, child).scopeAuthority, 'model')
+    writeTaskPolicy(store, 'model-child', { ...child, allowedTools: ['redteam_execution', 'recorded-http-execution'] })
+    const port = server.address().port
+    const receipt = await executeDirectRequest(store, 'model-child', {
+      url: `http://127.0.0.1:${port}/ok`, method: 'GET',
+    })
+    assert.equal(receipt.outcome, 'response')
+  } finally {
+    store.close()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+await test('role-style unlimited init, explicit limits, and honest prompts stay consistent', () => {
+  const store = openStore(':memory:')
+  try {
+    const role = startTaskPolicy(store, 'role-owned', {
+      mode: 'regular', question: '按当前会话中的用户要求工作',
+      scopeAuthority: 'model', budget: { workers: 2 },
+    })
+    assert.equal(role.scopeAuthority, 'model')
+    assert.equal(taskExecutionGuard(store, 'role-owned', 'pwsh', Date.now(), {
+      args: { command: 'curl.exe -s https://role.example.test/' },
+    }), undefined)
+    assert(taskScopeAllowsUrl(readTaskPolicy(store, 'role-owned'), 'https://role.example.test/'))
+
+    startTaskPolicy(store, 'explicit', { mode: 'regular', question: 'explicit limits', scopeAuthority: 'model' })
+    setTaskBudget(store, 'explicit', { toolCalls: 3 }, 'desktop-user')
+    setTaskActionLimits(store, 'explicit', { readOnly: true, excludedPaths: ['/blocked'] }, 'desktop-user')
+    const limited = readTaskPolicy(store, 'explicit')
+    assert.equal(limited.scopeAuthority, 'model', 'action limits must not silently lock model-managed scope')
+    assert.match(taskExecutionGuard(store, 'explicit', 'pwsh', Date.now(), {
+      args: { command: 'curl.exe -s https://explicit.test/ok' },
+    }), /read_only_unverified/)
+    assert.match(taskExecutionGuard(store, 'explicit', 'pwsh', Date.now(), {
+      args: { command: 'curl.exe -s https://explicit.test/blocked' },
+    }), /excluded_path/)
+    const prompt = taskPromptStable(taskPolicyStatus(store, 'explicit'))
+    assert.match(prompt, /当前已设上限：工具调用上限 3 次/)
+    assert.doesNotMatch(prompt, /任务不设消耗上限/)
+
+    startTaskPolicy(store, 'locked', { mode: 'regular', question: 'locked scope', target: 'https://locked.test' })
+    const lockedPrompt = taskPromptStable(taskPolicyStatus(store, 'locked'))
+    assert.match(lockedPrompt, /范围由用户锁定/)
+    assert.doesNotMatch(lockedPrompt, /绝不要求用户手工确认范围/)
   } finally { store.close() }
 })
 

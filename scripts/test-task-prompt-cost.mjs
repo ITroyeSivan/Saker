@@ -56,7 +56,8 @@ try{
     // 常驻快照不能携带每次工具调用都会变的用量计数：否则宿主每个工具调用都会追加
     // 新的 runtime-context 消息，缓存整段失效。精确用量改由 redteam_task status 查询。
     const first=context.text(scope);assert(!first.includes('操作=')&&!first.includes('未计量目标流量='),'常驻快照不携带易变用量计数');
-    assert(first.includes('精确用量由程序显示，宿主守卫按最新预算拦截'),'常驻快照提示程序显示精确用量');
+    assert(first.includes('精确用量由程序显示；当前已设上限：工具调用上限 3 次、未计量通道上限 3 次，由程序守卫执行。'),
+      '常驻快照如实列出显式上限');
     const allowed=guards[0]({...scope,name:'pwsh'});assert.equal(allowed,undefined);
     assert.equal(context.text(scope),first,'工具调用计数变化不改常驻快照');assert.equal(section.text(scope),stable);
     const done=await task.execute({action:'progress',planComplete:true},scope);assert(done.stopped);assert.match(context.text(scope),/plan_complete/);assert.notEqual(context.text(scope),first,'任务状态变化会更新快照');assert.equal(section.text(scope),stable);

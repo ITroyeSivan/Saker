@@ -53,7 +53,7 @@ import { verifyEffect, readEffectVerification } from './effect-verifications.js'
 import { readOobConfig, issueCallbackHost, fetchOobRecords, recordInteraction, readInteractionRecord, interactionSummary } from './server-side-access.js';
 import { runBrowserExecution, recordBrowserReceipt, readBrowserReceipt } from './browser-execution.js';
 import { runEffectJob, readEffectJob } from './effect-jobs.js';
-import { startTaskPolicy, updateTaskProgress, taskPolicyStatus, readTaskPolicy, taskExecutionGuard, taskPrompt, taskPromptStable, taskOverview, chooseTaskMode, pauseTaskPolicy, resumeTaskPolicy, archiveTaskRound, takeTaskContinuation, finishTaskOnTurnEnd, checkpointTask, setTaskInteraction, setTaskWorkers, setTaskExplain, setTaskActionLimits, setTaskMode, setTaskBudget, updateTaskFromChat, applyPendingTaskChange, cancelPendingTaskChange, targetTrafficDenial, excludedPathDenial, effectivePolicy, confirmTaskCheckpoint, isHumanUserMessage, resumeTurnEndedTask, autoTaskResponseDirective, hasUnreleasedWorker } from './task-policy.js';
+import { startTaskPolicy, updateTaskProgress, taskPolicyStatus, readTaskPolicy, taskExecutionGuard, taskPrompt, taskPromptStable, taskOverview, chooseTaskMode, pauseTaskPolicy, resumeTaskPolicy, archiveTaskRound, takeTaskContinuation, finishTaskOnTurnEnd, checkpointTask, setTaskInteraction, setTaskWorkers, setTaskExplain, setTaskActionLimits, setTaskMode, setTaskBudget, updateTaskFromChat, applyPendingTaskChange, cancelPendingTaskChange, targetTrafficDenial, excludedPathDenial, effectivePolicy, confirmTaskCheckpoint, isHumanUserMessage, resumeTurnEndedTask, autoTaskResponseDirective, hasUnreleasedWorker, repairLegacyAutoTaskScopes } from './task-policy.js';
 import { projectContinuation, projectTurnDecision, markProjectContinuation, pauseProjectRun, resumeProjectRun, projectExecutableChecks, selectProjectCheck, startProjectTask, startProjectRetest, setProjectRunState, completeProjectRun, recoverInterruptedProjectRuns, synchronizeStoppedProjectRun, pauseProjectContinuation, resumeProjectContinuation, captureProjectNativeEvent } from './project-runtime.js';
 import { activeProjectRun, readProjectRun, listProjectRuns, listProjectChecks, listProjectSources, readProjectSource, listProjectActions, defineProjectChecks, recordProjectCheck, readProjectCheck, upsertProjectSource, beginProjectAction, finishProjectAction, reconcileProjectAction, saveProjectBrowserObservation, projectObservationRefs, saveProjectEvidence, reopenProjectCheck, projectDocumentKey } from './project-store.js';
 import { buildProjectDeliveryFiles, zipProjectDelivery, projectCounts, projectCheckView } from './project-delivery.js';
@@ -3772,6 +3772,8 @@ function apply(ctx) {
       return typeof value==='string'?value:'';
     } catch { return ''; }
   }});
+  try { repairLegacyAutoTaskScopes(theStore()); }
+  catch (error) { ctx.logger?.warn?.('legacy auto task scope repair: %s', error.message); }
   modelAdmissions.set(ctx,modelAdmission);
   ctx.on?.('session/event', (session, event) => {
     if (!isSakerPreset(presetOfSession(session, ctx)) && !siteWorkerParent(theStore(), session?.id || '')
@@ -4616,7 +4618,7 @@ function apply(ctx) {
 						startTaskPolicy(store, session.id, {
 							mode: 'regular', scenario: 'pentest',
 							question: '按当前会话中的用户要求工作',
-							allowTargetNetwork: false, readOnly: true,
+							scopeAuthority: 'model',
 							budget: { workers: 2 },
 						});
 					}
@@ -4685,6 +4687,7 @@ function apply(ctx) {
 					startTaskPolicy(store, session.id, { mode: 'regular',
 						scenario: 'pentest',
 						question: scene.sceneId === 'competition' ? '按当前比赛题目和用户消息完成解题' : '按当前会话中的用户要求工作',
+						scopeAuthority: 'model',
 						workerModel: scene.preferences?.workerModel,
 						reviewModel: scene.preferences?.reviewModel,
 						reportModel: scene.preferences?.reportModel,
@@ -4894,7 +4897,7 @@ function apply(ctx) {
 				return Promise.resolve({ ok: true, enforcementAvailable, ...state, ...(args.action === 'next' && state.configured && !state.stopped ? { next: researchNext(theStore(), session.id) } : {}) });
       } catch (error) { return Promise.resolve({ ok: false, error: error?.message ?? String(error),
         ...(args.action === 'start' ? { recovery: '使用start独立字段：mode=当前研究重点，target=完整URL/域名/IP/CIDR/资产清单，question=用户完整要求；预算均可选。已有任务不能重启或重置预算。' } : {}),
-        ...(args.action === 'update' ? { recovery: 'update 可立即应用收紧项；扩大范围、预算或权限会生成一条待用户确认的变更，不会由模型自行生效。' } : {}) }); }
+        ...(args.action === 'update' ? { recovery: 'update 可立即应用收紧项；任务范围尚未由用户锁定时，target/scope 修改会立即生效；用户已锁定范围或扩大预算/权限时仍会生成待用户确认的变更。' } : {}) }); }
 		}
 	}));
 	ctx.tools.register(defineTool({

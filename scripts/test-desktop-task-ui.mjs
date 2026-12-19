@@ -627,7 +627,7 @@ try {
       // 常驻快照不携带易变用量计数，避免每个工具调用都追加新 runtime-context 消息。
       // 精确用量由 task.status 返回，守卫仍按最新预算强制拦截。
       assert(!text.includes('操作=') && !text.includes('未计量目标流量='), '常驻快照不携带易变用量计数');
-      assert.match(text, /精确用量由程序显示，宿主守卫按最新预算拦截/);
+      assert.match(text, /精确用量由程序显示；当前已设上限：工具调用上限 30 次，由程序守卫执行。/);
       const status = await results.dispatch(ctx, store, 'task.status', { sessionId: mode });
       assert.equal(status.policy.budget.toolCalls, 30, '实际预算仍持久化在任务策略里');
       for (const other of ['nday', 'regular', '0day'].filter(other => other !== mode)) assert(!text.includes('重点=' + other));
@@ -907,7 +907,7 @@ try {
   await test('chat-driven setting updates only tighten scope and record a readable change summary',async()=>{
     const id='chat-update';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
     await results.dispatch(ctx,store,'task.choose',{sessionId:id,mode:'regular',workers:4,interaction:'auto'});
-    await results.dispatch(ctx,store,'task.start',{sessionId:id,policy:{mode:'regular',question:'Offline chat update fixture',budget:{toolCalls:10,minutes:30}}});
+    await results.dispatch(ctx,store,'task.start',{sessionId:id,policy:{mode:'regular',target:'https://fixture.test',question:'Offline chat update fixture',budget:{toolCalls:10,minutes:30}}});
     const before=readTaskPolicy(store,id);
     const execute=registeredTools.get('redteam_task').execute,exec={agent:{session:{id,header:{agentPreset:'pentest'}}}};
 

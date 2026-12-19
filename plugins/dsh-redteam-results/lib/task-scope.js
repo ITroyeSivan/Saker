@@ -7,6 +7,22 @@ function clean(value, max = 2000) {
   return String(value ?? '').trim().slice(0, max)
 }
 
+/**
+ * Local browser/CDP control endpoints are tool plumbing, not user test targets.
+ * They must never become an automatically inferred task scope or block a task.
+ */
+export function isLocalToolingUrl(raw) {
+  let url
+  try { url = new URL(String(raw || '')) } catch { return false }
+  if (!['http:', 'https:'].includes(url.protocol)) return false
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  const loopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || /^127\./.test(host)
+  if (!loopback) return false
+  const path = url.pathname.toLowerCase()
+  if (path === '/json' || path.startsWith('/json/') || path.startsWith('/devtools/')) return true
+  return /^\/(?:health|targets|info|eval|screenshot|navigate|back|forward|click|clickat|setfiles|scroll|close|new)(?:\/|$)/.test(path)
+}
+
 function splitValues(value) {
   if (value === undefined || value === null || value === '') return []
   const rows = Array.isArray(value) ? value : [value]

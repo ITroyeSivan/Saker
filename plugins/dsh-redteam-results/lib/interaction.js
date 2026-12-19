@@ -40,13 +40,15 @@ export function reportingFor(preference) {
   return normalizeReporting(preference?.interaction === 'milestone' ? 'step' : 'end');
 }
 export function requiresCheckpoint(value) { return ['confirm-data-change', 'confirm-step'].includes(normalizeInteraction(value)); }
-export function interactionPrompt(value, child = false, reporting) {
+export function interactionPrompt(value, child = false, reporting, { scopeUnrestricted = true } = {}) {
   const mode = normalizeInteraction(value);
   const text = mode === 'confirm-step'
     ? '每个检查步骤前问我：先说明本步骤要检查什么，确认后执行该步骤内必要调用；不为底层每条请求重复弹窗。步骤、范围、影响或身份有实质变化时重新确认。用 ask_user_question 提供“继续 / 停止”选项并等待用户选择；不自行进入下一步。'
     : mode === 'confirm-data-change'
       ? '改动网站数据前问我：已授权读取和分析继续；提交、修改或删除业务数据前先用 ask_user_question 说明当前操作、预计影响和“继续 / 停止”选项，等待用户选择；不自行改动数据。'
-      : '自行推进：在已确认的范围和操作权限内自行选择有依据的下一步，连续研究；缺账号或关键信息时集中询问，不要求用户反复说继续。';
+      : scopeUnrestricted
+        ? '自行推进：按用户授权目标自行选择有依据的下一步，连续研究；目标变化、范围扩大直接推进并记录，不要求用户反复确认；只在确需登录、验证码或外部人工动作时集中询问具体事项，并继续其余可做部分。'
+        : '自行推进：在用户锁定的目标范围和已设置的任务限制内连续研究，不反复确认范围内步骤；确需扩大范围或解除用户限制时，先说明具体目标或限制并等待用户确认。';
   const reports = normalizeReporting(reporting ?? reportingFor({ interaction: mode }));
   const reportText = reports === 'step' ? '进度汇报：每完成一个检查步骤时给一句进展。'
     : reports === 'notable' ? '进度汇报：发现问题、受阻或需要你补充时立即汇报；其余静默推进。'
@@ -55,5 +57,7 @@ export function interactionPrompt(value, child = false, reporting) {
     ? '子任务向主代理report，用户交互与阶段确认由主代理负责。'
     : text + reportText)
     + '沿具体入口、JS或请求建立业务假设，按证据反复核对；记录已审与未审、支持与反证，不用第一遍未发现问题推断全站安全。人的新怀疑点优先纳入下一步。'
-    + '缺关键资料、需要登录、范围不清、正常访问失败或IP被封时停下说明；询问与汇报偏好不改变范围或预算。';
+    + (scopeUnrestricted
+      ? '范围不清或通用安全顾虑不是停止理由；仅在确需用户手动登录、验证码、外部凭据或目标明确拒绝访问时说明具体事项，并继续其余可做路径；询问与汇报偏好不改变任务目标和证据要求。'
+      : '用户显式设置的范围、消耗和动作限制由程序执行；触发时说明具体限制并继续其他可做路径，用户调整后再继续；仅在确需用户手动登录、验证码或外部凭据时集中询问。');
 }

@@ -10,7 +10,7 @@ import { moduleGateFor, rootModuleSelection } from './execution-modules.js';
 import { sameEndpointPath } from './endpoint-binding.js';
 import { acquireTargetSlot } from './request-pacing.js';
 import { resolveTaskIdentity, identityDenial, identityRequestHeaders } from './identity-binding.js';
-import { taskScopeIncludesUrl } from './task-scope.js';
+import { taskScopeIncludesUrl, isLocalToolingUrl } from './task-scope.js';
 import { requestCredentialHeaders } from './request-import.js';
 import { EXECUTION_RECEIPT_INDEX_SCHEMA } from './execution-receipt-index.js';
 
@@ -65,7 +65,7 @@ function requestRow(store, sessionId, id, revision) {
   const limits = policy ? effectivePolicy(store, policy) : null;
   // Historical inScope flags are display facts, never a grant. Every read and
   // dispatch is checked against the latest user scope, including parent rules.
-  if (!limits || !taskScopeIncludesUrl(limits, endpoint))
+  if (!limits || (limits.scopeAuthority !== 'model' && !taskScopeIncludesUrl(limits, endpoint)))
     throw new Error('recorded request is outside the current task scope；请在当前用户授权范围或明确关联站点内保存请求。');
   if (!context.assets.some(asset => new URL(asset.url).origin === endpoint.origin))
     throw new Error('recorded request has no matching asset：请在 redteam_context 保存该入口资产；reachable 可由实际执行回执补充。');
@@ -107,7 +107,7 @@ export function preflightRecordedRequest(store, sessionId, input, { requireMetho
   const row = requestRow(store, sessionId, input.requestId, input.requestRevision), parsed = parseRequest(row);
   const policy = readTaskPolicy(store, sessionId);
   const limits = policy ? effectivePolicy(store, policy) : null;
-  if (!limits || !taskScopeIncludesUrl(limits, parsed.endpoint)) throw new Error('request is outside the current task scope');
+  if (!limits || (limits.scopeAuthority !== 'model' && !taskScopeIncludesUrl(limits, parsed.endpoint))) throw new Error('request is outside the current task scope');
   const pathDenial = excludedPathDenial(limits, { url: parsed.target });
   if (pathDenial) throw new Error(pathDenial);
   const method = readTaskContext(store, sessionId)?.methods.find(item => item.id === input.methodId && item.version === input.methodVersion && item.reviewed === true);
@@ -208,7 +208,7 @@ export async function executeRecordedRequest(store, sessionId, input, jobStep, s
   if (!recheck && !exploration && (!direction.current || !['active', 'supported'].includes(direction.state) || researchNext(store, sessionId).id !== direction.id))
     throw new Error('execution requires the current active direction'
       + (direction.blockedReason ? '：' + direction.blockedReason + '（方向被阻断时不要改写基线掩盖它；按提示处理或新建研究方向）' : ''));
-  if (!task || !taskScopeIncludesUrl(limits, parsed.endpoint)) throw new Error('request is outside the current task scope');
+  if (!task || (limits.scopeAuthority !== 'model' && !taskScopeIncludesUrl(limits, parsed.endpoint))) throw new Error('request is outside the current task scope');
   if (!sameEndpointPath(row.endpoint, direction.binding.endpoint) || (row.authContext !== direction.binding.authContext
     && !recordedJobDenial(store, sessionId, input, jobStep, direction, row, parsed)))
     throw new Error('recorded request must stay on the same endpoint path and identity（查询参数可变；路径、来源与身份不能变）：'
@@ -242,10 +242,11 @@ export async function executeRecordedRequest(store, sessionId, input, jobStep, s
     // reservation and never reaches the wire.
     const latestTask = readTaskPolicy(store, sessionId);
     const latestLimits = latestTask ? effectivePolicy(store, latestTask) : latestTask;
-    const lateDenial = targetTrafficDenial(latestLimits, { method: parsed.method })
-      || excludedPathDenial(latestLimits, { url: parsed.target })
-      || (!latestLimits || !taskScopeIncludesUrl(latestLimits, parsed.endpoint)
-        ? 'request is outside the current task scope（已准入、未派发；没有发出请求）' : undefined);
+    const lateDenial = !latestLimits ? 'task policy missing（已准入、未派发；没有发出请求）'
+      : targetTrafficDenial(latestLimits, { method: parsed.method })
+        || excludedPathDenial(latestLimits, { url: parsed.target })
+        || (latestLimits.scopeAuthority !== 'model' && !taskScopeIncludesUrl(latestLimits, parsed.endpoint)
+          ? 'request is outside the current task scope（已准入、未派发；没有发出请求）' : undefined);
     if (lateDenial) {
       releaseExecutionReservation(store, sessionId);
       throw new Error(lateDenial);
@@ -337,6 +338,9 @@ export async function executeDirectRequest(store, sessionId, input, signal) {
   endpoint.hash = ''
   let policy = readTaskPolicy(store, sessionId)
   if (!policy) {
+    if (isLocalToolingUrl(endpoint.href)) {
+      throw new Error('local_browser_control_url：本机浏览器调试端点不是测试目标，程序不会用它建立任务范围。')
+    }
     // First direct action in free chat is the task boundary. Use only the
     // explicit URL supplied by the caller; never infer a wider scope.
     startTaskPolicy(store, sessionId, {
@@ -344,13 +348,16 @@ export async function executeDirectRequest(store, sessionId, input, signal) {
       question: '自由会话：' + endpoint.origin,
       userRequest: '自由会话：' + endpoint.origin,
       target: endpoint.origin,
+      scopeAuthority: 'model',
       budget: {},
     })
     policy = readTaskPolicy(store, sessionId)
   }
   if (!policy) throw new Error('task policy could not be created for the direct request')
   const limits = effectivePolicy(store, policy)
-  if (!taskScopeIncludesUrl(limits, endpoint)) throw new Error('direct request is outside the current task scope')
+  if (limits.scopeAuthority !== 'model' && !taskScopeIncludesUrl(limits, endpoint)) throw new Error('direct request is outside the current task scope')
+  const directLimit = targetTrafficDenial(limits, { method })
+  if (directLimit) throw new Error(directLimit)
   const directExclusion = excludedPathDenial(limits, { url: endpoint })
   if (directExclusion) throw new Error(directExclusion)
   const headers = {}
