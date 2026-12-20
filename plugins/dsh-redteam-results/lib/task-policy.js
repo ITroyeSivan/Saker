@@ -1266,16 +1266,25 @@ export function takeTaskContinuation(store, sessionId) {
     store.db.exec('COMMIT');
     return { id: 'saker-auto-continue-'+sessionId+'-'+Date.now(),
       role: 'user', source: { kind: 'user' },
-      content: [{ type: 'text', text: '[Saker 自动继续] 当前任务尚未完成，继续直接执行剩余工作，复用已有结果与证据，不要重复已完成步骤、不要重建任务、不要等待用户再次输入。若目标已经真正完成并已形成最终交付，直接将最终答复以“任务已完成”开头输出并停止（不要继续调用工具）；若确实需要用户处理登录、权限、阻碍或补充关键信息，以“需要用户处理：”开头说明具体缺项并停止本轮。' }] };
+      content: [{ type: 'text', text: '[Saker 自动继续] 当前任务尚未完成，继续直接执行剩余工作，复用已有结果与证据，不要重复已完成步骤、不要重建任务、不要等待用户再次输入。不要因为当前可达目标少、0 个确认成果、FOFA/子域/目录搜索暂时无结果、需要换关键词或换路径而停下并向用户要目标；自行轮换检索词、资产来源、历史入口、JS/API 线索与验证路径继续推进。只有确需用户手动登录、验证码或外部凭据时，才以“需要用户处理：”开头说明这一项具体人工动作并停止本轮；若目标已经真正完成并形成最终交付，直接以“任务已完成”开头输出并停止。' }] };
   } catch (error) { store.db.exec('ROLLBACK'); throw error; }
 }
 export function autoTaskResponseDirective(text) {
   const lines = String(text || '').split(/\r?\n/)
     .map(line => line.trim().replace(/^[#>*·•\-\s`【】[\]（）()"“”'‘’]+/u, ''))
     .filter(Boolean).slice(0, 8);
+  const manual = (value) => {
+    const cleaned = String(value || '').replace(
+      /(?:无需|不需要|不用|不必|没有|并未|并非|不存在).{0,12}(?:登录|登陆|验证码|人机验证|二次验证|双因素|2FA|MFA|OTP|动态码|短信验证|邮箱验证|扫码|外部凭据|访问令牌|API\s*Key|私钥|密钥|密码|手动接管|人工接管)/gi,
+      '',
+    );
+    return /(?:登录|登陆|验证码|人机验证|二次验证|双因素|2FA|MFA|OTP|动态码|短信验证|邮箱验证|扫码(?:登录|验证)?|外部凭据|访问令牌|API\s*Key|私钥|密钥|密码|手动接管|人工接管)/i.test(cleaned);
+  };
   for (const clean of lines) {
     if (/^(?:(?:结论|总结|结果)[:：]\s*)?(?:全部)?任务(?:已|已经)完成/.test(clean)) return 'complete';
-    if (/^(?:需要用户处理|等待用户处理)(?:\s*[:：]|[\s，,。]|$)/.test(clean)) return 'paused';
+    if (/^(?:需要用户处理|等待用户处理)(?:\s*[:：]|[\s，,。]|$)/.test(clean)) {
+      return manual(clean) ? 'paused' : 'continue';
+    }
   }
   return 'continue';
 }

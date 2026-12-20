@@ -9,7 +9,7 @@ import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
 import {
   startTaskPolicy, readTaskPolicy, effectivePolicy, taskExecutionGuard, taskPolicyStatus,
   chooseTaskMode, chosenTaskOptions, setTaskActionLimits, updateTaskFromChat, applyPendingTaskChange,
-  finishTaskOnTurnEnd, resumeTurnEndedTask, isHumanUserMessage,
+  finishTaskOnTurnEnd, resumeTurnEndedTask, isHumanUserMessage, autoTaskResponseDirective,
   normalizeExcludedPaths, updateTaskProgress, taskPromptStable, taskOverview,
 } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import {
@@ -349,6 +349,17 @@ await test('U01 ordinary turn end stays idle and any real human message resumes 
   assert(resumeTurnEndedTask(store, 'queue-complete')?.continued)
   assert.equal(readTaskPolicy(store, 'queue-complete').queueComplete, false)
 }))
+
+await test('U01 generic blocked/no-result messages continue while real manual gates pause', () => {
+  assert.equal(autoTaskResponseDirective('任务已完成。本轮结论如下。'), 'complete')
+  assert.equal(autoTaskResponseDirective('需要用户处理：当前目标处于受阻状态，缺少新的实时可达目标。'), 'continue')
+  assert.equal(autoTaskResponseDirective('需要用户处理：确认成果仍为 0/5，当前没有新的目标线索。'), 'continue')
+  assert.equal(autoTaskResponseDirective('需要用户处理：请提供新的授权范围或目标。'), 'continue')
+  assert.equal(autoTaskResponseDirective('需要用户处理：请先登录目标后台后继续。'), 'paused')
+  assert.equal(autoTaskResponseDirective('需要用户处理：请输入登录短信验证码。'), 'paused')
+  assert.equal(autoTaskResponseDirective('需要用户处理：请提供外部 API Key。'), 'paused')
+  assert.equal(autoTaskResponseDirective('需要用户处理：当前目标受阻，无需登录，只需要继续搜索。'), 'continue')
+})
 
 await test('U04 uncapped workers inherit no artificial ceiling, distinct questions create distinct work, and selected materials copy', async () => memory(async store => {
   let starts = 0
