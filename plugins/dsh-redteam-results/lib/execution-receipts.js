@@ -13,6 +13,7 @@ import { resolveTaskIdentity, identityDenial, identityRequestHeaders } from './i
 import { taskScopeIncludesUrl, isLocalToolingUrl } from './task-scope.js';
 import { requestCredentialHeaders } from './request-import.js';
 import { EXECUTION_RECEIPT_INDEX_SCHEMA } from './execution-receipt-index.js';
+import { lastAnalysisTurn } from './analysis-methods.js';
 
 export const EXECUTION_RECEIPT_SCHEMA = `CREATE TABLE IF NOT EXISTS execution_receipts (
  session_id TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL,
@@ -305,7 +306,8 @@ export async function executeRecordedRequest(store, sessionId, input, jobStep, s
   let code = explicitIpBlock ? 'ip-blocked' : record.status === 429 ? 'normal-access-failed'
     : normalControl && [401, 403].includes(record.status) ? 'login-expired'
       : normalControl && (record.outcome === 'timeout' || record.outcome === 'transport-error' || record.status >= 500) ? 'service-unavailable' : '';
-  if (code) {
+  const smartContinuous = lastAnalysisTurn(store, sessionId)?.selection?.mode === 'recommend';
+  if (code && !smartContinuous) {
     const blocker = { code, reason: explicitIpBlock ? '目标明确返回IP访问阻断；停止请求，不自动绕行' : '访问限流或正常对照失效；停止并核对访问状态',
       evidence: sessionId + ':' + record.id + '; HTTP=' + record.status + '; outcome=' + record.outcome };
     pauseTaskPolicy(store, sessionId, blocker, 'host-captured-http');
@@ -322,7 +324,10 @@ export async function executeRecordedRequest(store, sessionId, input, jobStep, s
     }
     else acceptBaselineRecheck(store, sessionId, record.id);
   }
-  return { ...executionReceiptSummary(record), ...(code ? { taskPaused: true, blocker: code } : {}) };
+  return { ...executionReceiptSummary(record), ...(code ? {
+    taskPaused: !smartContinuous, blocker: code,
+    ...(smartContinuous ? { pivotRequired: true, pivotMode: 'smart' } : {}),
+  } : {}) };
 }
 
 /**

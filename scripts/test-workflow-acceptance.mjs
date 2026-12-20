@@ -9,7 +9,7 @@ import { openStore } from '../plugins/dsh-redteam-results/lib/store.js'
 import {
   startTaskPolicy, readTaskPolicy, effectivePolicy, taskExecutionGuard, taskPolicyStatus,
   chooseTaskMode, chosenTaskOptions, setTaskActionLimits, updateTaskFromChat, applyPendingTaskChange,
-  finishTaskOnTurnEnd, resumeTurnEndedTask, isHumanUserMessage, autoTaskResponseDirective,
+  finishTaskOnTurnEnd, resumeTurnEndedTask, isHumanUserMessage, autoTaskResponseDirective, takeTaskContinuation,
   normalizeExcludedPaths, updateTaskProgress, taskPromptStable, taskOverview,
 } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import {
@@ -20,6 +20,7 @@ import { executeDirectRequest, executeRecordedRequest } from '../plugins/dsh-red
 import { executeProjectHttp } from '../plugins/dsh-redteam-results/lib/project-execution.js'
 import { createProjectRun, transitionProjectRun, defineProjectChecks } from '../plugins/dsh-redteam-results/lib/project-store.js'
 import { createSiteWorkers } from '../plugins/dsh-redteam-results/lib/site-workers.js'
+import { analysisMethodPrompt, lockAnalysisSelection, selectAnalysisMethod } from '../plugins/dsh-redteam-results/lib/analysis-methods.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tmpRoot = path.resolve(root, '..', '_ref', 'tmp')
@@ -360,6 +361,18 @@ await test('U01 generic blocked/no-result messages continue while real manual ga
   assert.equal(autoTaskResponseDirective('需要用户处理：请提供外部 API Key。'), 'paused')
   assert.equal(autoTaskResponseDirective('需要用户处理：当前目标受阻，无需登录，只需要继续搜索。'), 'continue')
 })
+
+await test('U01 smart mode prompt and continuation are perpetual with target pivoting', () => memory(store => {
+  start(store, 'smart-mode')
+  selectAnalysisMethod(store, 'smart-mode', { mode: 'recommend' })
+  lockAnalysisSelection(store, 'smart-mode', { messageId: 'smart-human-1' })
+  const prompt = analysisMethodPrompt(store, 'smart-mode')
+  assert.match(prompt, /持续漏洞发现循环/)
+  assert.match(prompt, /目标不限、手段不限/)
+  assert.match(prompt, /记录该目标受限.*立即换.*其他目标/)
+  const continuation = takeTaskContinuation(store, 'smart-mode', { smart: true })
+  assert.match(continuation.content[0].text, /只有用户手动停止才结束/)
+}))
 
 await test('U04 uncapped workers inherit no artificial ceiling, distinct questions create distinct work, and selected materials copy', async () => memory(async store => {
   let starts = 0

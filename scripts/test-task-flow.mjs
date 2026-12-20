@@ -154,6 +154,11 @@ try {
     assert.equal(takeTaskContinuation(store, 'auto-single'), null);
     startTaskPolicy(store, 'auto-confirm', { mode: 'regular', interaction: 'confirm-step', target: 'https://fixture.test' });
     assert.equal(takeTaskContinuation(store, 'auto-confirm'), null);
+    startTaskPolicy(store, 'smart-auto', { mode: 'regular', interaction: 'auto', target: 'https://fixture.test' });
+    const smartContinuation = takeTaskContinuation(store, 'smart-auto', { smart: true });
+    assert.match(smartContinuation.content[0].text, /智能判断持续循环/);
+    assert.match(smartContinuation.content[0].text, /目标不限、手段不限/);
+    assert.match(smartContinuation.content[0].text, /只有用户手动停止才结束/);
   });
 
   await test('one task keeps one operation budget and does not reset time, question, target or materials', () => {

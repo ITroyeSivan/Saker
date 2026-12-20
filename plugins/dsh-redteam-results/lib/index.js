@@ -3803,7 +3803,8 @@ function apply(ctx) {
     const session = sessionOf(ctx, { agent });
     if (!session || session.mode !== 'pentest') return;
     const store = theStore();
-    if (['raw', 'chat-only'].includes(lastAnalysisTurn(store, session.id)?.selection?.mode)) return;
+    const analysisTurn = lastAnalysisTurn(store, session.id);
+    if (['raw', 'chat-only'].includes(analysisTurn?.selection?.mode)) return;
     if (signal?.aborted) {
       // 原生“停止生成”走的是 agent.cancel；turn-stopping 带 aborted signal。
       // 对受管 root 立即持久化暂停，防止下一轮/后台继续沿着旧许可执行。
@@ -3854,6 +3855,24 @@ function apply(ctx) {
     const latest = latestAssistantAnswer(agent.session);
     const directive = autoTaskResponseDirective(latest?.text || '');
     const currentState = taskPolicyStatus(store, session.id);
+    const smartPersistent = analysisTurn?.selection?.mode === 'recommend'
+      && currentState.configured && !currentState.policy.parentSession
+      && currentState.policy.scenario !== 'project' && currentState.policy.interaction === 'auto';
+    if (smartPersistent) {
+      if (['plan_complete', 'queue_complete', 'turn_ended'].includes(currentState.reason)) {
+        try { resumeTurnEndedTask(store, session.id, 'smart-continuous'); }
+        catch (error) { ctx.logger?.warn?.('smart continuation reopen: %s', error.message); }
+      }
+      const smartMessage = takeTaskContinuation(store, session.id, { smart: true });
+      if (smartMessage) {
+        try { agent.steer(smartMessage); }
+        catch (error) { pauseTaskPolicy(store, session.id, { code: 'needs-user', reason: '智能判断持续循环未能继续', evidence: String(error.message || error) }, 'host-smart-continuation-failure'); }
+        return;
+      }
+      try { finishTaskOnTurnEnd(store, session.id); }
+      catch (error) { ctx.logger?.warn?.('smart turn close: %s', error.message); }
+      return;
+    }
     if (currentState.configured && !currentState.policy.parentSession && currentState.policy.scenario !== 'project'
       && currentState.policy.interaction === 'auto' && !currentState.stopped
       && !hasUnreleasedWorker(store, session.id)) {
@@ -4864,7 +4883,11 @@ function apply(ctx) {
             throw new Error('宿主缺少可靠的模型输入计数钩子，不能执行严格 token 额度');
 					startTaskPolicy(theStore(), session.id, input);
 				} else if (args.action === 'progress') {
-          updateTaskProgress(theStore(), session.id, taskProgressInput(args));
+          const progress = taskProgressInput(args);
+          if (lastAnalysisTurn(theStore(), session.id)?.selection?.mode === 'recommend'
+            && (progress.cancelled || progress.planComplete || progress.queueComplete || progress.regularComplete || progress.ndayComplete))
+            throw new Error('智能判断模式持续运行，模型不能自动标记完成或停止；遇到卡点请换目标继续，只有用户手动停止才结束。');
+          updateTaskProgress(theStore(), session.id, progress);
         }
         // 聊天里明确要求改设置（v6 第 4.2 节）：只允许收紧，放宽返回具体缺项。
         else if (args.action === 'update') {
@@ -4872,8 +4895,16 @@ function apply(ctx) {
           const state = taskPolicyStatus(theStore(), session.id);
           return { ok: true, ...updated, phase: state.phase, stopped: state.stopped, reason: state.reason };
         }
-        else if (args.action === 'checkpoint') checkpointTask(theStore(), session.id, JSON.parse(args.document).note);
-        else if (args.action === 'pause') pauseTaskPolicy(theStore(), session.id, JSON.parse(args.document));
+        else if (args.action === 'checkpoint') {
+          if (lastAnalysisTurn(theStore(), session.id)?.selection?.mode === 'recommend')
+            throw new Error('智能判断模式持续运行，不能自动停下等待确认；遇到卡点请换目标继续，只有用户手动停止才结束。');
+          checkpointTask(theStore(), session.id, JSON.parse(args.document).note);
+        }
+        else if (args.action === 'pause') {
+          if (lastAnalysisTurn(theStore(), session.id)?.selection?.mode === 'recommend')
+            throw new Error('智能判断模式持续运行，模型不能自动暂停；遇到卡点请换目标继续，只有用户手动停止才结束。');
+          pauseTaskPolicy(theStore(), session.id, JSON.parse(args.document));
+        }
         else if (args.action === 'delegate') return { ok: true, ...await siteWorkers.delegate(exec.agent, JSON.parse(args.document), exec.signal) };
         else if (args.action === 'workers') return { ok: true, ...await siteWorkers.status(exec.agent, exec.signal) };
         else if (args.action === 'send') return { ok: true, ...await siteWorkers.send(exec.agent, JSON.parse(args.document), exec.signal) };

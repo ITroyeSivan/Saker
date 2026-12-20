@@ -1,6 +1,6 @@
 {
   "name": "dsh-saker",
-  "version": "0.9.114",
+  "version": "0.9.115",
   "description": "DeepSeek Harness Desktop 的安全测试工作台：攻击图、资产图、自由角色、方法/模块和知识库。",
   "type": "module",
   "main": "./lib/preset-root.js",

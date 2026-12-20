@@ -12,6 +12,7 @@ import { executeDirectRequest, executeRecordedRequest, readExecutionReceipt } fr
 import { stageMethodClassification } from '../plugins/dsh-redteam-results/lib/method-classification.js';
 import { saveAccount } from '../plugins/dsh-redteam-results/lib/accounts.js';
 import { listTaskEvents } from '../plugins/dsh-redteam-results/lib/task-policy-record.js';
+import { lockAnalysisSelection, selectAnalysisMethod } from '../plugins/dsh-redteam-results/lib/analysis-methods.js';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'execution-receipts-'));
 process.env.DSH_HOME = home;
 const results = await import('../plugins/dsh-redteam-results/lib/index.js');
@@ -252,6 +253,19 @@ try {
     assert.equal(readTaskPolicy(store, sid).blocker.code, 'normal-access-failed');
     // 已暂停的任务不再派发新的目标操作
     await assert.rejects(executeRecordedRequest(store, sid, input('probe')), /任务已停止|baseline_recheck_required|active direction/);
+    assert.equal(received.length, before + 1);
+  });
+  await test('智能判断模式下 429 只标记目标受限与换目标，不暂停全局任务', async () => {
+    const sid = 'result-rate-smart';
+    setup(sid, { ...normal, id: 'probe', request: packet('?mode=rate'), valid: false });
+    selectAnalysisMethod(store, sid, { mode: 'recommend' });
+    lockAnalysisSelection(store, sid, { messageId: 'smart-rate-1' });
+    const before = received.length;
+    const result = await executeRecordedRequest(store, sid, input('probe', { timeoutMs: 500, maxBytes: 256 }));
+    assert.equal(result.status, 429);
+    assert.equal(result.taskPaused, false);
+    assert.equal(result.pivotRequired, true);
+    assert.equal(readTaskPolicy(store, sid).blocker, undefined);
     assert.equal(received.length, before + 1);
   });
   await test('身份失效（login-expired）沿任务树传播到父任务，父任务一并暂停', async () => {
