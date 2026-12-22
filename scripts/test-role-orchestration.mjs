@@ -38,6 +38,7 @@ function fixture(store, rootId = 'role-root', workers = 2) {
     on(name, fn) { hooks.set(name, fn) },
     logger: { warn() {}, info() {}, error() {} },
     subagents: {
+      config: { maxActiveSubagents: { get: () => 8 } },
       async startActivation(spec) {
         starts.push(spec)
         const child = { session: { id: spec.childId, header: { agentPreset: 'pentest' } } }

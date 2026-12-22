@@ -1,0 +1,7 @@
+{
+  "name": "stop-race",
+  "executionMode": "collaborative",
+  "target": "https://stop.example.test",
+  "assets": [{"id": "stop-main", "url": "https://stop.example.test", "inScope": true, "reachable": true}],
+  "stopBeforeSettlement": true
+}

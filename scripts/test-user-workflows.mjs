@@ -320,6 +320,7 @@ await test('a worker can investigate another authorized asset with a different r
   const starts = []
   const services = {
     subagents: {
+      config: { maxActiveSubagents: { get: () => 8 } },
       async listDescendants() { return [] },
       async startActivation(input) {
         starts.push(input)

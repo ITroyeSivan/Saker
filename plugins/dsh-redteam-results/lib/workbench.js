@@ -20,6 +20,7 @@ import { siteWorkerRows, siteWorkerView } from './site-workers.js'
 import { componentStatus } from './component-research.js'
 import { moduleCapabilityResolver } from './module-capabilities.js'
 import { projectSnapshot } from './artifact-files.js'
+import { plannerRoleSummary } from './planner.js'
 import { redactValue } from './redaction.js'
 import { materialsDetail } from './materials-view.js'
 import { buildEvidenceIndex, resolveEvidenceRef } from './evidence-resolve.js'
@@ -2147,7 +2148,7 @@ function queryCapabilities(store, ctx, query) {
   return pageResult(tools, query, digest(tools.map(tool => tool.name)))
 }
 
-function queryProjectFiles(ctx, query) {
+function queryProjectFiles(ctx, query, store = null) {
   const sessionId = String(query.context?.sessionId || query.context?.rootId || '')
   const agent = ctx.agents?.get?.(sessionId) || null
   const session = agent?.session || null
@@ -2158,7 +2159,8 @@ function queryProjectFiles(ctx, query) {
   }
   if (!workspace || !existsSync(workspace) || !statSync(workspace).isDirectory())
     throw Object.assign(new Error('会话工作区不存在或不是目录'), { code: 'WORKSPACE_UNAVAILABLE' })
-  const snapshot = projectSnapshot(workspace)
+  const roleSnapshot = store && sessionId ? plannerRoleSummary(store, sessionId) : null
+  const snapshot = projectSnapshot(workspace, { roleSnapshot })
   return {
     ok: true, data: snapshot,
     sourceRevision: digest([workspace, snapshot.workspace, snapshot.artifacts]),
@@ -4072,7 +4074,7 @@ export function workbenchQuery(ctx, store, payload = {}) {
       revisionVector: { saker: String(found.revision) }, updatedAt: nowIso(), stale: false,
       page: { nextCursor: null, hasMore: false, total: 1, totalKnown: true }, capabilities: {}, notices: [] }
   }
-  if (kind === 'project.files') return queryProjectFiles(ctx, query)
+  if (kind === 'project.files') return queryProjectFiles(ctx, query, store)
   if (kind === 'execution.records') return queryExecution(store, query)
   if (kind === 'execution.detail') {
     const data = executionDetail(store, query.context.rootId || '', query.context.executionId || payload.executionId,

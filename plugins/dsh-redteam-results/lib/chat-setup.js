@@ -1,6 +1,6 @@
 // Desktop-only preferences and prompt drafts. Drafts never enter model context
 // until the user places one in the native composer and sends it.
-import { normalizeInteraction, reportingFor, MAX_SITE_WORKERS } from './interaction.js';
+import { normalizeInteraction, normalizeExecutionMode, plannerModeFor, reportingFor, MAX_SITE_WORKERS } from './interaction.js';
 import { normalizeTestContent } from './test-catalog.js';
 import { normalizeModelChoice } from './model-choice.js';
 
@@ -14,14 +14,34 @@ export function chatDefaults(store) {
   return row ? JSON.parse(row.record) : null;
 }
 export function saveChatDefaults(store, input) {
-  if (!Number.isInteger(input.workers) || input.workers < 0 || input.workers > MAX_SITE_WORKERS) throw Error('子代理上限应为0–'+MAX_SITE_WORKERS+'的整数');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('默认偏好必须是对象');
   const previous = chatDefaults(store) || {};
-  const record = { interaction: normalizeInteraction(input.interaction), reporting: reportingFor(input), workers: input.workers, workersExplicit: true, explain: input.explain === true };
+  const record = { ...previous };
+  if (input.workers !== undefined) {
+    if (!Number.isInteger(input.workers) || input.workers < 0 || input.workers > MAX_SITE_WORKERS)
+      throw Error('子代理上限应为0–'+MAX_SITE_WORKERS+'的整数');
+    record.workers = input.workers;
+    record.workersExplicit = true;
+  }
+  if (input.interaction !== undefined) record.interaction = normalizeInteraction(input.interaction);
+  if (input.reporting !== undefined) {
+    record.reporting = reportingFor({ interaction: record.interaction, reporting: input.reporting });
+  }
+  if (input.explain !== undefined) record.explain = input.explain === true;
+  if (input.executionMode !== undefined || input.plannerMode !== undefined) {
+    const executionMode = normalizeExecutionMode(input.executionMode ?? input.plannerMode ?? record.executionMode);
+    record.executionMode = executionMode;
+    record.plannerMode = plannerModeFor(executionMode);
+    if (executionMode === 'collaborative' && input.workers === undefined && record.workers !== 0) {
+      record.workers = record.workersExplicit === true && record.workers === 0 ? 0 : 1;
+    }
+  }
+  if (record.reviewer === undefined) record.reviewer = 'on-demand';
+  if (record.roleVisibility === undefined) record.roleVisibility = 'summary-only';
   // v6 5.5：存为默认偏好也保存测试内容偏好；空数组表示“只分析已添加内容，不再访问网站”。
   if (input.content !== undefined) record.content = normalizeTestContent(input.content);
   for (const [key, label] of [['workerModel', '协作模型'], ['reviewModel', '独立复核模型'], ['reportModel', '明确写报告时使用']]) {
-    const value = input[key] === undefined ? previous[key] : input[key];
-    if (value !== undefined) record[key] = normalizeModelChoice(value, label);
+    if (input[key] !== undefined) record[key] = normalizeModelChoice(input[key], label);
   }
   store.db.prepare('INSERT INTO chat_defaults(id,record) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record').run(JSON.stringify(record));
   return record;

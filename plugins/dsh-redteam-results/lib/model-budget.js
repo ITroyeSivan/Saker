@@ -134,26 +134,60 @@ function read(store,id) {
   const row=store.db.prepare('SELECT record FROM task_model_calls WHERE id=?').get(id);
   if(!row)throw new Error('model_budget_call_missing');return JSON.parse(row.record);
 }
+function plannerAccounting(store, root) {
+  try {
+    const tasks = store.db.prepare('SELECT record FROM planner_tasks WHERE session_id=?').all(root)
+      .map(row => JSON.parse(row.record));
+    const receipts = store.db.prepare('SELECT record FROM worker_receipts WHERE session_id=?').all(root)
+      .map(row => JSON.parse(row.record));
+    const duplicates = new Map();
+    for (const task of tasks) if (task.duplicateKey) duplicates.set(task.duplicateKey, (duplicates.get(task.duplicateKey) || 0) + 1);
+    return {
+      noGainSteps: receipts.filter(receipt => !receipt.evidenceGain?.newEvidence || receipt.status === 'settled-with-gap').length,
+      repeatedTaskCount: [...duplicates.values()].filter(count => count > 1).reduce((sum, count) => sum + count - 1, 0),
+    };
+  } catch {
+    return { noGainSteps: 0, repeatedTaskCount: 0 };
+  }
+}
 function overview(store,owner) {
   for(const key of ['modelCalls','tokens']){
     const value=owner.policy.budget[key];
     if(value!==undefined && value!==null && (!integer(value)||value<1))throw new Error('model_budget_invalid_limits');
   }
   const rows=store.db.prepare('SELECT record FROM task_model_calls WHERE root_session=? AND round_at=? ORDER BY rowid').all(owner.root,owner.round).map(r=>JSON.parse(r.record));
-  let knownTokens=0,heldTokens=0,unknownCalls=0,unresolvedCalls=0,chargedCalls=0,unboundedUnknownCalls=0;
+  let knownTokens=0,knownInputTokens=0,knownOutputTokens=0,knownCacheReadTokens=0,knownCacheWriteTokens=0,
+    knownUsageCalls=0,heldTokens=0,unknownCalls=0,unresolvedCalls=0,chargedCalls=0,unboundedUnknownCalls=0,plannerCalls=0,workerCalls=0;
+  const workerSessions = new Set(store.db.prepare('SELECT child_id FROM site_workers WHERE parent_session=?').all(owner.root).map(row => row.child_id));
   for(const row of rows){
     if(row.state==='cancelled')continue;
     if(!['reserved','dispatched','unknown','settled'].includes(row.state) || (row.reservedTokens!==null&&!integer(row.reservedTokens)))throw new Error('model_budget_corrupt_call');
     if(row.readOnly===true)continue;
     chargedCalls++;
+    if (row.purpose === 'planner') plannerCalls++;
+    else if (workerSessions.has(row.sessionId)) workerCalls++;
     if(row.state==='settled'){
-      const usage=normalizedModelUsage(row.usage);if(!usage)throw new Error('model_budget_corrupt_usage');knownTokens+=usage.totalTokens;
+      const usage=normalizedModelUsage(row.usage);if(!usage)throw new Error('model_budget_corrupt_usage');
+      knownTokens+=usage.totalTokens;knownInputTokens+=usage.inputTokens;knownOutputTokens+=usage.outputTokens;
+      knownCacheReadTokens+=usage.cacheReadTokens;knownCacheWriteTokens+=usage.cacheWriteTokens;knownUsageCalls++;
     }else { heldTokens+=row.reservedTokens ?? 0; if(row.reservedTokens===null)unboundedUnknownCalls++; if(row.state==='unknown')unknownCalls++; else unresolvedCalls++; }
   }
   if(!integer(knownTokens)||!integer(heldTokens)||!integer(knownTokens+heldTokens))throw new Error('model_budget_accounting_overflow');
+  const planner = plannerAccounting(store, owner.root);
   return {rootSession:owner.root,round:owner.round,limits:{modelCalls:owner.policy.budget.modelCalls ?? null,tokens:owner.policy.budget.tokens ?? null},
-    chargedCalls,knownTokens,heldTokens,unknownCalls,unresolvedCalls,unboundedUnknownCalls,
+    chargedCalls,knownTokens,heldTokens,unknownCalls,unresolvedCalls,unboundedUnknownCalls,plannerCalls,workerCalls,...planner,
     totalTokens:unknownCalls||unresolvedCalls ? null : knownTokens,
+    usageBreakdown: {
+      inputTokens: knownUsageCalls ? knownInputTokens : null,
+      outputTokens: knownUsageCalls ? knownOutputTokens : null,
+      cacheReadTokens: knownUsageCalls ? knownCacheReadTokens : null,
+      cacheWriteTokens: knownUsageCalls ? knownCacheWriteTokens : null,
+      totalTokens: knownUsageCalls && !unknownCalls && !unresolvedCalls ? knownTokens : null,
+      knownUsageCalls, unknownUsageCalls: unknownCalls + unresolvedCalls,
+      basis: 'recorded-usage-fields', providerInclusionVerified: false,
+    },
+    billing: { status: 'unknown', currency: null, estimate: null, bill: null, difference: null,
+      reason: '金额未核实：缺少供应商计价包含关系、单价、币种及账单样本；不推断已扣费。' },
     // 被拒的生成没有发出：与“已发出但用量未知”分开显示，不能都算 unknown。
     blocked: owner.policy.modelBudgetBlock ? { code: owner.policy.modelBudgetBlock.code, message: owner.policy.modelBudgetBlock.message, at: owner.policy.modelBudgetBlock.at ?? null } : null,
     counterViolation:rows.some(r=>r.counterViolation===true),

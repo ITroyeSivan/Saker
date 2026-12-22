@@ -23,6 +23,7 @@ function fixture(store, rootId, { failDispose = false } = {}) {
   })
   const live = new Map(), starts = [], hooks = new Map()
   const subagents = {
+    config: { maxActiveSubagents: { get: () => 8 } },
     async startActivation(spec) {
       starts.push(spec)
       const child = { session: { id: spec.childId, header: { agentPreset: 'pentest', parentSession: spec.parent.session.id } } }

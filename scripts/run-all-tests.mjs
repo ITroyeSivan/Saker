@@ -16,7 +16,7 @@ if (result.blocked) {
   process.exit(1)
 }
 
-const { suites, suiteRuns, failures, flakySuites, ok, fail, skip } = result
+let { suites, suiteRuns, failures, flakySuites, ok, fail, skip } = result
 const suiteNames = new Set(suites.map((suite) => suite.name))
 const alignmentError = suites.length !== suiteRuns.length || suiteNames.size !== suites.length
 const completenessError = suites.length !== required.length || required.some((name) => !suiteNames.has(name))

@@ -903,7 +903,9 @@ try {
       assert.equal(typeof message, 'object', '宿主 inbox 持久化要求消息对象，字符串会导致重启后历史损坏');
       assert(message.id.startsWith('saker-project-continue-'));
       assert.equal(message.role, 'user');
-      assert.equal(message.source.kind, 'user');
+      assert.notEqual(message.source.kind, 'user');
+      assert.equal(message.source.kind, 'Saker 任务状态');
+      assert.equal(message.source.form, 'notice');
       assert.match(message.content[0].text, /继续按清单检查/);
       assert.deepEqual(JSON.parse(JSON.stringify(message)), message);
     }

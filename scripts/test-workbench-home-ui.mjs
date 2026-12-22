@@ -860,9 +860,9 @@ await test('ChatSetup only loads per session and never observes the whole body f
     'a new session object must not retrigger the load effect on every render')
   assert.ok(!source.includes('observer.observe(document.body,{subtree:true,childList:true,characterData:true})'),
     'placeholder rewriting must not observe and mutate the entire body')
-  assert.ok(source.includes('var retry=setTimeout(apply,500)'),
-    'placeholder rewrite gets one bounded retry instead of an observer loop')
-  assert.ok(source.includes('return function(){clearTimeout(retry);};'))
+  assert.ok(!source.includes('data-composer-placeholder'),
+    'native composer placeholder is owned by the host and never rewritten by Saker')
+  assert.ok(!source.includes('var retry=setTimeout(apply,500)'))
 })
 
 await test('delayed workbench restore never overrides a newer navigation, scope or reopen', async () => {

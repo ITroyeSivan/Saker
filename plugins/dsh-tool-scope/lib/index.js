@@ -63,7 +63,9 @@ export function apply(ctx, config = {}) {
   const knownTools = () => {
     try {
       // 无参 = 全局视图；插件的工具都注册在全局，正是 restrict 能过滤的那批。
-      return ctx.tools.schemas().map((s) => s.name)
+      const tools = typeof ctx.tools.schemas === 'function' ? ctx.tools.schemas()
+        : typeof ctx.tools.getAll === 'function' ? ctx.tools.getAll() : []
+      return tools.map((s) => s.name)
     } catch (error) {
       const msg = `读取工具清单失败，跳过本轮收窄: ${String(error?.message ?? error)}`
       ctx.logger?.warn?.('dsh-tool-scope: %s', msg)
@@ -89,7 +91,11 @@ export function apply(ctx, config = {}) {
   // 不一定出现在插件上下文的全局 schemas() 里；全局清单仍用于原有模式规则。
   const visibleTools = (agent) => {
     try {
-      const schemas = agent?.ctx?.tools?.schemas?.(agent)
+      const scoped = agent?.ctx?.tools
+      const service = scoped && (typeof scoped.schemas === 'function' || typeof scoped.getAll === 'function')
+        ? scoped : ctx.tools
+      const schemas = typeof service?.schemas === 'function' ? service.schemas(agent)
+        : typeof service?.getAll === 'function' ? service.getAll(agent) : null
       if (Array.isArray(schemas)) return schemas.map((s) => s.name)
       return knownTools()
     } catch (error) {

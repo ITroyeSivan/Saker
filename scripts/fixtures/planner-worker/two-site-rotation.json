@@ -1,0 +1,11 @@
+{
+  "name": "two-site-rotation",
+  "executionMode": "collaborative",
+  "target": "https://a.example.test\nhttps://b.example.test",
+  "assets": [
+    {"id": "target-a", "url": "https://a.example.test", "inScope": true, "reachable": true},
+    {"id": "target-b", "url": "https://b.example.test", "inScope": true, "reachable": true}
+  ],
+  "blockedTarget": "target-a",
+  "expectedTarget": "target-b"
+}

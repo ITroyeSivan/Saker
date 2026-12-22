@@ -1,0 +1,20 @@
+{
+  "name": "evidence-gap",
+  "executionMode": "collaborative",
+  "target": "https://gap.example.test",
+  "assets": [{"id": "gap-main", "url": "https://gap.example.test", "inScope": true, "reachable": true}],
+  "finding": {
+    "id": "pentest-gap",
+    "title": "Synthetic evidence gap",
+    "severity": "high",
+    "status": "pending",
+    "proof_kind": "access",
+    "target": "https://gap.example.test/app",
+    "impact": "",
+    "evidence": "",
+    "second_rating": "",
+    "request_pkt": "",
+    "response_pkt": "",
+    "reproduction": ""
+  }
+}

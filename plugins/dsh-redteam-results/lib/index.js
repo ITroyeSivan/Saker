@@ -53,7 +53,7 @@ import { verifyEffect, readEffectVerification } from './effect-verifications.js'
 import { readOobConfig, issueCallbackHost, fetchOobRecords, recordInteraction, readInteractionRecord, interactionSummary } from './server-side-access.js';
 import { runBrowserExecution, recordBrowserReceipt, readBrowserReceipt } from './browser-execution.js';
 import { runEffectJob, readEffectJob } from './effect-jobs.js';
-import { startTaskPolicy, updateTaskProgress, taskPolicyStatus, readTaskPolicy, taskExecutionGuard, taskPrompt, taskPromptStable, taskOverview, chooseTaskMode, pauseTaskPolicy, resumeTaskPolicy, archiveTaskRound, takeTaskContinuation, finishTaskOnTurnEnd, checkpointTask, setTaskInteraction, setTaskWorkers, setTaskExplain, setTaskActionLimits, setTaskMode, setTaskBudget, updateTaskFromChat, applyPendingTaskChange, cancelPendingTaskChange, targetTrafficDenial, excludedPathDenial, effectivePolicy, confirmTaskCheckpoint, isHumanUserMessage, resumeTurnEndedTask, autoTaskResponseDirective, hasUnreleasedWorker, repairLegacyAutoTaskScopes } from './task-policy.js';
+import { startTaskPolicy, updateTaskProgress, taskPolicyStatus, readTaskPolicy, taskExecutionGuard, taskPrompt, taskPromptStable, taskOverview, chooseTaskMode, pauseTaskPolicy, resumeTaskPolicy, archiveTaskRound, takeTaskContinuation, finishTaskOnTurnEnd, checkpointTask, setTaskInteraction, setTaskWorkers, setTaskExplain, setTaskActionLimits, setTaskMode, setTaskBudget, updateTaskFromChat, applyPendingTaskChange, cancelPendingTaskChange, targetTrafficDenial, excludedPathDenial, effectivePolicy, confirmTaskCheckpoint, isHumanUserMessage, sakerNoticeSource, resumeTurnEndedTask, autoTaskResponseDirective, hasUnreleasedWorker, repairLegacyAutoTaskScopes } from './task-policy.js';
 import { projectContinuation, projectTurnDecision, markProjectContinuation, pauseProjectRun, resumeProjectRun, projectExecutableChecks, selectProjectCheck, startProjectTask, startProjectRetest, setProjectRunState, completeProjectRun, recoverInterruptedProjectRuns, synchronizeStoppedProjectRun, pauseProjectContinuation, resumeProjectContinuation, captureProjectNativeEvent } from './project-runtime.js';
 import { activeProjectRun, readProjectRun, listProjectRuns, listProjectChecks, listProjectSources, readProjectSource, listProjectActions, defineProjectChecks, recordProjectCheck, readProjectCheck, upsertProjectSource, beginProjectAction, finishProjectAction, reconcileProjectAction, saveProjectBrowserObservation, projectObservationRefs, saveProjectEvidence, reopenProjectCheck, projectDocumentKey } from './project-store.js';
 import { buildProjectDeliveryFiles, zipProjectDelivery, projectCounts, projectCheckView } from './project-delivery.js';
@@ -85,7 +85,8 @@ import { recordMaterialRead, recordMaterialView, materialReadKey } from './mater
 import { captureTaskCost, taskCostOverview, listOrdinaryReports } from './task-cost.js';
 import { registerModelAdmission, recoverModelRuntime, modelBudgetOverview, normalizedModelUsage } from './model-budget.js';
 import { readSettingsSection } from 'dsh-saker/settings-compat';
-import { createSiteWorkers, siteWorkerView, siteWorkerRows, siteWorkerParent, hostWorkerLimit, reconcileOrphanedSiteWorkers } from './site-workers.js';
+import { createSiteWorkers, siteWorkerView, siteWorkerRows, siteWorkerParent, hostWorkerLimit, hostWorkerLimitInfo, reconcileOrphanedSiteWorkers } from './site-workers.js';
+import { buildPlannerSnapshot, createPlannedTask, markPlannerTaskStatus, plannerRoleSummary, rotateTarget, setTaskExecutionMode, OPEN_TASK_STATUSES } from './planner.js';
 import { indexBusinessMaterials, businessMaterialView } from './business-materials.js';
 import { runComparisonJob, readComparisonJob, comparisonFindingInput } from './comparison-jobs.js';
 import { recordImpactReview } from './impact-reviews.js';
@@ -98,7 +99,8 @@ import { deleteWorkflowDefinition, latestWorkflowRun, listWorkflowDefinitions,
   selectedWorkflowPrompt } from './workflow/store.js';
 import { writeTaskPolicy, listTaskEvents, taskTransaction } from './task-policy-record.js';
 import { taskScopeAllowsUrl, taskScopeAllowsAsset, isPassiveBrowserDependency } from './task-scope.js';
-import { settingsView, saveTaskSettings, readSettingsRequest, legacySaveTaskSettings } from './task-settings.js';
+import { settingsView, saveTaskSettings, readSettingsRequest, legacySaveTaskSettings,
+  recordKnowledgeAccess, knowledgeAccessSummary } from './task-settings.js';
 import { SAKER_SCENES, isSakerPreset, normalizeScene, scenePreset } from 'dsh-saker/scene-context';
 import {
   analysisMethodPrompt, analysisMethodSelection, finishAnalysisTurn,
@@ -172,6 +174,13 @@ const workerManagers = new WeakMap();
 const purposeManagers = new WeakMap();
 const roleManagers = new WeakMap();
 const modelAdmissions = new WeakMap();
+const collaborationControls = new WeakMap();
+function scheduleCollaborationFor(ctx, sessionId, delay = 0) {
+  return collaborationControls.get(ctx)?.schedule(sessionId, delay);
+}
+function clearCollaborationFor(ctx, sessionId) {
+  return collaborationControls.get(ctx)?.clear(sessionId);
+}
 const projectBrowsers = new Map();
 function modelTokenBudgetAvailable(ctx) {
   const admission = modelAdmissions.get(ctx);
@@ -745,6 +754,7 @@ function requestDiagnosticsView(session, sessionId) {
   const breakdown = breakdownFromEvents(events);
   let rawPath = '';
   let previous = null, history = [];
+  const capturedAt = new Date().toISOString();
   try {
     const dir = path.join(DSH_HOME, 'saker-diagnostics');
     fs.mkdirSync(dir, { recursive: true });
@@ -756,20 +766,73 @@ function requestDiagnosticsView(session, sessionId) {
       else if (existing && Array.isArray(existing.history) && existing.history.length) previous = existing.history[existing.history.length - 1].breakdown;
       if (existing && Array.isArray(existing.history)) history = existing.history.slice(-19);
     } catch { /* 首次诊断或旧文件损坏：没有上一次基线，不编造 */ }
-    const at = new Date().toISOString();
-    history.push({ at, breakdown });
-    fs.writeFileSync(rawPath, JSON.stringify({ sessionId, at, breakdown, history, events: maskedRecord(events) }, null, 1), 'utf8');
+    history.push({ at: capturedAt, breakdown });
+    fs.writeFileSync(rawPath, JSON.stringify({ sessionId, at: capturedAt, breakdown, history, events: maskedRecord(events) }, null, 1), 'utf8');
   } catch { rawPath = ''; }
-  return { ...breakdown, previous, delta: diagnosticsDelta(previous, breakdown), rawPath,
+  return { ...breakdown, at: capturedAt, previous, delta: diagnosticsDelta(previous, breakdown), rawPath,
     note: '按实际装配的事件分项计量；单位是 UTF-8 字节（当前没有可用的 token 计量器，不冒充精确 token）。'
       + '敏感字段已遮蔽，原始记录在私有目录。' };
 }
 
 function settingsHost(ctx) {
+  const workers = hostWorkerLimitInfo(ctx);
   return {
-    maxWorkers: hostWorkerLimit(ctx),
+    maxWorkers: workers.limit,
+    workersKnown: workers.known,
+    workersReason: workers.reason,
+    maxWorkersRaw: workers.raw,
     modelAdmission: modelAdmissions.get(ctx)?.available !== false,
     tokens: modelTokenBudgetAvailable(ctx),
+  };
+}
+
+const STOP_SOURCE_LABELS = Object.freeze({
+  'host-user-stop': '官方停止',
+  'native-user-stop': '官方停止',
+  'desktop-user-stop': '用户停止',
+  'desktop-user': '用户停止',
+  'plugin-stop': '插件停止',
+  'host-rejected': '宿主拒绝',
+  'restart-reconcile': '插件停止',
+  'manual-takeover': '插件停止',
+  'host-turn-end-failure': '插件停止',
+});
+const STOP_BLOCK_SOURCES = new Set(['host-user-stop', 'native-user-stop', 'host-rejected', 'plugin-stop',
+  'restart-reconcile', 'manual-takeover', 'host-turn-end-failure']);
+function taskStopState(policy, { agent, workers, now = Date.now() } = {}) {
+  if (!policy) return { requested: false, pending: false, confirmed: false, state: 'none', label: '', source: '', sourceLabel: '' };
+  const blockerSource = String(policy.blocker?.source || '');
+  const officialStop = blockerSource === 'host-user-stop' || blockerSource === 'native-user-stop';
+  const request = policy.stopRequest && typeof policy.stopRequest === 'object' ? policy.stopRequest : null;
+  const requested = policy.cancelled === true || officialStop || STOP_BLOCK_SOURCES.has(blockerSource);
+  if (!requested) return { requested: false, pending: false, confirmed: false, state: 'none', label: '', source: '', sourceLabel: '' };
+  const agentRunning = agent?.status === 'running';
+  const activeWorkers = Math.max(0, Number(workers?.active || 0));
+  const cancelUnconfirmed = request?.agentCancel === 'unavailable' || request?.agentCancel === 'failed'
+    || policy.stopUnconfirmed === true;
+  const busy = agentRunning || activeWorkers > 0;
+  const requestedAt = Number(request?.at || policy.blocker?.recordedAt || policy.finishedAt
+    || policy.startedAt || 0) || null;
+  const waited = requestedAt === null ? 0 : Math.max(0, now - requestedAt);
+  const confirmed = !busy;
+  const unconfirmed = busy && (cancelUnconfirmed || waited >= 5000);
+  const source = officialStop ? 'host-user-stop'
+    : (request?.source || (STOP_BLOCK_SOURCES.has(blockerSource) ? blockerSource
+      : (policy.cancelled ? 'desktop-user-stop' : 'plugin-stop')));
+  const confirmedAt = Number(policy.stopConfirmedAt) || null;
+  return {
+    requested: true,
+    pending: !confirmed,
+    confirmed,
+    state: confirmed ? 'stopped' : unconfirmed ? 'unconfirmed' : 'stopping',
+    label: confirmed ? '已停止' : unconfirmed ? '停止待确认' : '正在停止…',
+    source,
+    sourceLabel: STOP_SOURCE_LABELS[source] || '停止',
+    requestedAt,
+    confirmedAt: confirmed ? confirmedAt : null,
+    agentRunning,
+    activeWorkers,
+    lastActivityAt: confirmed ? confirmedAt : null,
   };
 }
 
@@ -1005,49 +1068,82 @@ function referenceAdapters(ctx, store, sessionId) {
 }
 export async function referenceSearchForSession(ctx, store, sessionId, input, signal) {
   const knowledge = referenceKnowledgeState(store, sessionId);
-  if (knowledge.enabled !== true)
+  if (knowledge.enabled !== true) {
+    recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'search', outcome: 'blocked',
+      detail: knowledge.corrupt ? 'corrupt' : knowledge.needsConfirmation ? 'unconfirmed' : 'knowledge_disabled' });
     return { ok: false, code: 'knowledge_disabled', status: 'disabled',
       error: '本会话知识查询已关闭', text: JSON.stringify({ ok: false, code: 'knowledge_disabled', error: '本会话知识查询已关闭' }) };
+  }
   const adapters = referenceAdapters(ctx, store, sessionId);
-  const result = await runReferenceSearch(adapters, {
-    projectKey: adapters.projectKey,
-    strategy: knowledge.strategy,
-    query: input.query,
-    limit: input.limit,
-    cursor: input.cursor,
-    product: input.product,
-    version: input.version,
-    fallbackReason: input.fallbackReason,
-  }, signal);
+  let result;
+  try {
+    result = await runReferenceSearch(adapters, {
+      projectKey: adapters.projectKey,
+      strategy: knowledge.strategy,
+      query: input.query,
+      limit: input.limit,
+      cursor: input.cursor,
+      product: input.product,
+      version: input.version,
+      fallbackReason: input.fallbackReason,
+    }, signal);
+  } catch (error) {
+    recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'search',
+      outcome: signal?.aborted ? 'cancelled' : 'error', detail: 'search-failed' });
+    throw error;
+  }
   const latest = referenceKnowledgeState(store, sessionId);
-  if (latest.enabled !== true || latest.revision !== knowledge.revision)
+  if (latest.enabled !== true || latest.revision !== knowledge.revision) {
+    recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'search', outcome: 'cancelled',
+      detail: 'permission-changed' });
     return { ok: false, code: 'cancelled', status: 'cancelled',
       error: '知识查询已在执行中关闭或改变；迟到结果未交付',
       text: JSON.stringify({ ok: false, code: 'cancelled', error: '知识查询已在执行中关闭或改变；迟到结果未交付' }) };
+  }
+  recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'search', outcome: 'returned',
+    detail: 'search' });
   return { ...result, text: JSON.stringify(result) };
 }
 export async function referenceReadForSession(ctx, store, sessionId, input, signal) {
   const knowledge = referenceKnowledgeState(store, sessionId);
-  if (knowledge.enabled !== true)
+  if (knowledge.enabled !== true) {
+    recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'read', outcome: 'blocked',
+      detail: knowledge.corrupt ? 'corrupt' : knowledge.needsConfirmation ? 'unconfirmed' : 'knowledge_disabled' });
     return { ok: false, code: 'knowledge_disabled', status: 'disabled',
       error: '本会话知识查询已关闭', text: JSON.stringify({ ok: false, code: 'knowledge_disabled', error: '本会话知识查询已关闭' }) };
+  }
   const adapters = referenceAdapters(ctx, store, sessionId);
   const webRef = decodeWebRef(input.ref);
-  if (webRef && knowledge.strategy === 'knowledge-only')
+  if (webRef && knowledge.strategy === 'knowledge-only') {
+    recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'read', outcome: 'blocked',
+      detail: 'knowledge_only_web_read_denied' });
     return { ok: false, code: 'knowledge_only_web_read_denied', status: 'error',
       error: '当前策略只查本地资料，不能读取网页正文', text: JSON.stringify({ ok: false,
         code: 'knowledge_only_web_read_denied', error: '当前策略只查本地资料，不能读取网页正文' }) };
-  const result = webRef
-    ? await readWebReference(input.ref, { ...input, requireAuthorized: true, projectKey: adapters.projectKey,
-      strategy: knowledge.strategy }, adapters, signal)
-    : String(input.ref || '').startsWith('legacy:')
-      ? readLegacyKnowledgeRef(input.ref, input)
-      : readKnowledgeIndexRef(input.ref, input, { projectKey: adapters.projectKey });
+  }
+  let result;
+  try {
+    result = webRef
+      ? await readWebReference(input.ref, { ...input, requireAuthorized: true, projectKey: adapters.projectKey,
+        strategy: knowledge.strategy }, adapters, signal)
+      : String(input.ref || '').startsWith('legacy:')
+        ? readLegacyKnowledgeRef(input.ref, input)
+        : readKnowledgeIndexRef(input.ref, input, { projectKey: adapters.projectKey });
+  } catch (error) {
+    recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'read',
+      outcome: signal?.aborted ? 'cancelled' : 'error', detail: 'read-failed' });
+    throw error;
+  }
   const latest = referenceKnowledgeState(store, sessionId);
-  if (latest.enabled !== true || latest.revision !== knowledge.revision)
+  if (latest.enabled !== true || latest.revision !== knowledge.revision) {
+    recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'read', outcome: 'cancelled',
+      detail: 'permission-changed' });
     return { ok: false, code: 'cancelled', status: 'cancelled',
       error: '知识查询已在读取中关闭或改变；迟到内容未交付',
       text: JSON.stringify({ ok: false, code: 'cancelled', error: '知识查询已在读取中关闭或改变；迟到内容未交付' }) };
+  }
+  recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'read', outcome: 'returned',
+    detail: 'read' });
   return { ...result, text: JSON.stringify(result) };
 }
 function assistantTextOfEvent(event) {
@@ -1144,7 +1240,7 @@ function curationGenerate(ctx) {
 function legacySettingsPatch(endpoint, payload) {
   const p = payload || {};
   const patch = {};
-  for (const key of ['interaction', 'reporting', 'explain', 'workers', 'workerModel', 'reviewModel',
+  for (const key of ['interaction', 'reporting', 'explain', 'workers', 'executionMode', 'workerModel', 'reviewModel',
     'reportModel', 'target', 'scope', 'allowedOrigins', 'allowTargetNetwork', 'readOnly',
     'excludedPaths', 'requestRatePerMinute', 'requestConcurrency', 'modelConcurrency', 'knowledge']) {
     if (p[key] !== undefined) patch[key] = p[key];
@@ -1648,20 +1744,24 @@ export async function dispatch(ctx, st, endpoint, payload) {
         { strategy: 'management' });
       let legacy = null;
       try { legacy = searchLegacyKnowledge(p.query, p); } catch { legacy = null; }
-      return { ok: true, ...mergeKnowledgeSearch(current, legacy, 3072, p.limit) };
+      const value = mergeKnowledgeSearch(current, legacy, 3072, p.limit);
+      if (sessionId) recordKnowledgeAccess(st, sessionId, { channel: 'ui', kind: 'search', outcome: 'returned', detail: 'management' });
+      return { ok: true, ...value };
     }
     if (endpoint === 'knowledge.read') {
       const projectKey = scope.projectKey;
+      let value;
       if (!p.ref && p.sourceId) {
         try {
-          return { ok: true, ...readKnowledgeSource(projectKey, p.sourceId, p, { projectKey }) };
+          value = readKnowledgeSource(projectKey, p.sourceId, p, { projectKey });
         } catch (error) {
           if (!['source_not_found', 'source_empty'].includes(error?.code)) throw error;
-          return { ok: true, ...readKnowledge(st, sessionId, p) };
+          value = readKnowledge(st, sessionId, p);
         }
-      }
-      if (String(p.ref || '').startsWith('legacy:')) return { ok: true, ...readLegacyKnowledgeRef(p.ref, p) };
-      return { ok: true, ...readKnowledgeIndexRef(p.ref, p, { projectKey }) };
+      } else if (String(p.ref || '').startsWith('legacy:')) value = readLegacyKnowledgeRef(p.ref, p);
+      else value = readKnowledgeIndexRef(p.ref, p, { projectKey });
+      if (sessionId) recordKnowledgeAccess(st, sessionId, { channel: 'ui', kind: 'read', outcome: 'returned', detail: 'management' });
+      return { ok: true, ...value };
     }
     if (endpoint === 'knowledge.delete') {
       const publicScope = p.scope === 'public' || p.visibility === 'global';
@@ -1907,15 +2007,24 @@ export async function dispatch(ctx, st, endpoint, payload) {
         updatedAt: latestRun.updated_at,
       } : null,
     };
-    return { ok: true, ...state, scene, ...(competitionPreferences ? { options: competitionPreferences, policy: null } : {}), overview: taskOverview(st, sessionId), active: workers.active, hostWorkerLimit: hostWorkerLimit(ctx), defaults: chatDefaults(st),
+    const fallbackExecutionMode = state.policy?.executionMode || state.options?.executionMode || chatDefaults(st)?.executionMode || 'normal';
+    const planner = plannerRoleSummary(st, sessionId, { executionMode: fallbackExecutionMode });
+    const hostWorkers = hostWorkerLimitInfo(ctx);
+    const agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId);
+    const stopState = taskStopState(state.policy, { agent, workers });
+    const host = settingsHost(ctx);
+    return { ok: true, ...state, scene, ...(competitionPreferences ? { options: competitionPreferences, policy: null } : {}), overview: taskOverview(st, sessionId), active: workers.active,
+      hostWorkerLimit: hostWorkers.limit, hostWorkerInfo: hostWorkers, defaults: chatDefaults(st),
+      executionMode: planner.executionMode, planner,
+      stopState,
       workerRows: workers.workers || [],
       browserTakeover: browserTakeoverView(projectBrowsers.get(sessionId)),
       attention: taskAttention(st, sessionId),
       currentAction: taskCurrentAction(st, sessionId),
       // 「暂停中」：已请求停止但代理还在收尾（v6 第 8.2 节）；收尾结束才是「已暂停」。
-      phase: state.phase === 'paused' && (ctx.agents || ctx.get?.('agents'))?.get(sessionId)?.status === 'running' ? 'pausing' : state.phase,
-      agentRunning: (ctx.agents || ctx.get?.('agents'))?.get(sessionId)?.status === 'running',
-      settingsView: settingsView(st, sessionId, { sceneId: scene?.sceneId, phase: state.phase, host: settingsHost(ctx) }),
+      phase: state.phase === 'paused' && agent?.status === 'running' ? 'pausing' : state.phase,
+      agentRunning: agent?.status === 'running',
+      settingsView: settingsView(st, sessionId, { sceneId: scene?.sceneId, phase: state.phase, host }),
       modelBudget: state.policy ? modelBudgetOverview(st, sessionId) : null,
       workflowStatus };
   }
@@ -2140,9 +2249,50 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
       return { ok: true, configured: false, unavailable: '当前场景不提供渗透测试用量' };
     await readPentestSession(ctx, sessionId);
     synchronizeStoppedProjectRun(st, sessionId);
-    const overview = taskOverview(st, sessionId), cost = taskCostOverview(ctx, st, sessionId);
+    const overview = taskOverview(st, sessionId);
+    const sessionCost = taskCostOverview(ctx, st, sessionId);
     const policy = overview.policy;
-    return { ok: true, configured: overview.configured, elapsedSeconds: policy
+    const roundCost = policy?.startedAt ? taskCostOverview(ctx, st, sessionId, policy.startedAt) : null;
+    const view = settingsView(st, sessionId, { host: settingsHost(ctx) });
+    const knowledge = view.effective.knowledge;
+    const access = knowledgeAccessSummary(st, sessionId);
+    const compactCost = value => value ? {
+      modelCalls: value.modelCalls, attemptCalls: value.attemptCalls, auxiliaryCalls: value.auxiliaryCalls,
+      toolCalls: value.toolCalls, unknownUsageCalls: value.unknownUsageCalls,
+      totalTokens: value.totalTokens, inputTokens: value.inputTokens, outputTokens: value.outputTokens,
+      cacheReadTokens: value.cacheReadTokens, cacheWriteTokens: value.cacheWriteTokens,
+      elapsedModelMs: value.elapsedModelMs, unavailableSessions: value.unavailableSessions,
+      dataUpdatedAt: value.dataUpdatedAt, unattributedCalls: value.unattributedCalls,
+      usageBreakdown: value.usageBreakdown, billing: value.billing,
+      sessions: value.sessions.map(row => ({ sessionId: row.sessionId, role: row.role, available: row.available,
+        modelCalls: row.modelCalls, toolCalls: row.toolCalls, unknownUsageCalls: row.unknownUsageCalls,
+        totalTokens: row.totalTokens })),
+    } : null;
+    const agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId);
+    const workers = siteWorkerView(st, sessionId);
+    const mcpServers = (sessionCost.toolUsage?.mcpServers || []).map(item => ({
+      server: item.server, status: 'unknown', called: item.called, returned: item.returned,
+    }));
+    const layers = {
+      knowledge: {
+        allowed: knowledge.enabled === true,
+        available: knowledge.available === true,
+        explicit: knowledge.explicit === true,
+        provided: access.model.returned,
+        called: access.model.searches + access.model.reads,
+        returned: access.model.returned,
+        blocked: access.model.blocked,
+        referenced: null, referencedStatus: 'unknown',
+        state: access.model.status,
+      },
+      tools: { allowed: null, provided: null, called: sessionCost.toolUsage?.called ?? null,
+        returned: sessionCost.toolUsage?.returned ?? null, referenced: null, referencedStatus: 'unknown' },
+      mcp: mcpServers.length ? { status: 'unknown', servers: mcpServers } : { status: 'unknown', servers: [] },
+      note: '已调用与已返回来自只读事件计数；“已引用”没有可靠关联时保持未知，不把返回结果自动当成被答复采用。',
+    };
+    const snapshotAt = Math.max(Number(sessionCost.dataUpdatedAt) || 0, Number(access.lastAt) || 0) || null;
+    return { ok: true, configured: overview.configured, roundId: view.roundId, roundApplicable: !!roundCost,
+      dataUpdatedAt: snapshotAt, snapshotAt, elapsedSeconds: policy
         ? Math.max(0, Math.floor((Math.min(Date.now(), policy.finishedAt ?? Infinity, policy.budget.deadline ?? Infinity) - policy.startedAt) / 1000)) : 0,
       operations: policy ? { used: policy.used.toolCalls, budget: policy.budget.toolCalls } : null,
       unmetered: policy ? { used: policy.used.unmeteredToolCalls ?? 0, budget: policy.budget.unmeteredToolCalls ?? null } : null,
@@ -2153,12 +2303,10 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
       localTools: { used: policy?.used?.localToolCalls ?? 0 },
       modelBudget: modelBudgetOverview(st, sessionId),
       refused: modelBudgetOverview(st, sessionId)?.blocked ?? null,
-      cost: { modelCalls: cost.modelCalls, attemptCalls: cost.attemptCalls, auxiliaryCalls: cost.auxiliaryCalls,
-        toolCalls: cost.toolCalls, unknownUsageCalls: cost.unknownUsageCalls,
-        totalTokens: cost.totalTokens, inputTokens: cost.inputTokens, outputTokens: cost.outputTokens, cacheReadTokens: cost.cacheReadTokens,
-        elapsedModelMs: cost.elapsedModelMs, unavailableSessions: cost.unavailableSessions,
-        sessions: cost.sessions.map(row => ({ sessionId: row.sessionId, role: row.role, available: row.available, modelCalls: row.modelCalls,
-          toolCalls: row.toolCalls, unknownUsageCalls: row.unknownUsageCalls, totalTokens: row.totalTokens })) } };
+      cost: compactCost(roundCost || sessionCost),
+      roundCost: compactCost(roundCost), sessionCost: compactCost(sessionCost),
+      costBasis: roundCost ? 'current-round-and-session' : 'session-only',
+      layers, stopState: taskStopState(policy, { agent, workers }) };
   }
   if (endpoint.startsWith('knowledge.'))
     return { ok: false, code: 'feature_removed', error: '知识库功能已移除；项目文档和用户材料仍可按需读取。' };
@@ -2211,7 +2359,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
     if (manager && agent) return manager.status(agent);
     return { ok: true, rootId, ...readRoleStatus(st, rootId), workers: siteWorkerView(st, rootId) };
   }
-  if (['task.status', 'task.choose', 'task.settings', 'task.settings-result', 'task.start', 'task.cancel', 'task.resume', 'task.cleanup', 'task.new-round', 'task.interaction', 'task.workers', 'task.explain', 'task.limits', 'task.mode', 'task.budget', 'task.pending-apply', 'task.pending-cancel', 'task.continue', 'task.continue-current', 'task.takeover', 'task.takeover-resume', 'task.review'].includes(endpoint)) {
+  if (['task.status', 'task.choose', 'task.settings', 'task.settings-result', 'task.start', 'task.cancel', 'task.resume', 'task.cleanup', 'task.new-round', 'task.interaction', 'task.workers', 'task.explain', 'task.limits', 'task.mode', 'task.budget', 'task.execution-mode', 'task.pending-apply', 'task.pending-cancel', 'task.continue', 'task.continue-current', 'task.takeover', 'task.takeover-resume', 'task.review'].includes(endpoint)) {
     const sessionId = String(p.sessionId || '');
     if (!sessionId) throw new Error('sessionId required');
     let sessions;
@@ -2219,8 +2367,9 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
     const session = sessions?.get(sessionId);
     if (endpoint === 'task.status' && presetOfSession(session, ctx) === 'ctf-solver') {
       const scene = readSceneContext(st, sessionId, 'ctf-solver')
+      const hostWorkers = hostWorkerLimitInfo(ctx);
       return { ok: true, configured: true, phase: 'ready', policy: null, options: scene?.preferences || {},
-        scene, overview: null, active: false, hostWorkerLimit: hostWorkerLimit(ctx),
+        scene, overview: null, active: false, hostWorkerLimit: hostWorkers.limit, hostWorkerInfo: hostWorkers,
         settingsView: settingsView(st, sessionId, { sceneId: 'competition', phase: 'ready', host: settingsHost(ctx) }) }
     }
     if (endpoint !== 'task.status') {
@@ -2320,7 +2469,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
             : `继续当前自由会话。人工接管已结束，程序已重新观察${target}，观察引用 ${observationRef}。先核对最新页面和身份状态，再继续原任务；不要重放人工已完成的业务动作，不重置额度。`;
           // 注入安全：由同源 Desktop RPC 在人工接管结束后恢复空闲代理，不在 Session.append 临界区。
           await agent.followup({ id: `saker-takeover-resume-${sessionId}-${policy.policyRev}`,
-            role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
+            role: 'user', source: sakerNoticeSource('人工接管后恢复'), content: [{ type: 'text', text }] });
         } catch (error) {
           if (policy.scenario === 'project') {
             const currentRun = readProjectRun(st, sessionId, policy.manualTakeover.runId);
@@ -2346,7 +2495,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
         };
       }
       if (endpoint === 'task.settings-result')
-        return readSettingsRequest(st, sessionId, p.requestId);
+        return readSettingsRequest(st, sessionId, p.requestId, settingsHost(ctx));
       if (endpoint === 'task.review') {
         const agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId);
         const manager = purposeManagers.get(ctx);
@@ -2376,6 +2525,25 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
       }
       else if (endpoint === 'task.pending-apply') applyPendingTaskChange(st, sessionId, 'desktop-user');
       else if (endpoint === 'task.pending-cancel') cancelPendingTaskChange(st, sessionId, 'desktop-user');
+      else if (endpoint === 'task.execution-mode') {
+        const currentPolicy = readTaskPolicy(st, sessionId);
+        const hostWorkers = hostWorkerLimitInfo(ctx);
+        if (p.expectedPolicyRev !== undefined && Number(p.expectedPolicyRev) !== Number(currentPolicy?.policyRev))
+          throw Object.assign(new Error('执行模式已被其他窗口修改，请刷新后重试'), { code: 'settings-conflict' });
+        const currentView = settingsView(st, sessionId, { host: settingsHost(ctx) });
+        if (p.expectedSettingsRevision !== undefined
+          && Number(p.expectedSettingsRevision) !== Number(currentView.settingsRevision))
+          throw Object.assign(new Error('执行模式已被其他窗口修改，请刷新后重试'), { code: 'settings-conflict' });
+        const saved = setTaskExecutionMode(st, sessionId, p.executionMode ?? p.mode, 'desktop-user', {
+          hostWorkerKnown: hostWorkers.known, hostWorkerLimit: hostWorkers.limit,
+          preserveZeroWorkers: !currentPolicy && Number(currentView.effective.workers) === 0,
+        });
+        if (saved.executionMode === 'collaborative') scheduleCollaborationFor(ctx, sessionId, 0);
+        else clearCollaborationFor(ctx, sessionId);
+        const view = settingsView(st, sessionId, { host: settingsHost(ctx) });
+        return { ok: true, ...saved, settingsView: view, settingsRevision: view.settingsRevision,
+          planner: plannerRoleSummary(st, sessionId, { executionMode: saved.executionMode }) };
+      }
       else if (endpoint === 'task.continue' || endpoint === 'task.continue-current') {
         if (readTaskPolicy(st, sessionId)?.manualTakeover?.active)
           throw new Error('人工接管进行中，请在状态行点击“继续测试”');
@@ -2393,7 +2561,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
         if (!policy) throw new Error('当前任务不能按普通回合继续');
         try {
           // 注入安全：桌面确认 RPC 在空闲代理上追加，不在 Session.append 临界区内。
-          await agent.followup({ id: `saker-continue-${sessionId}-${policy.policyRev}`, role: 'user', source: { kind: 'user' },
+          await agent.followup({ id: `saker-continue-${sessionId}-${policy.policyRev}`, role: 'user', source: sakerNoticeSource('用户确认继续'),
             content: [{ type: 'text', text: `[Saker 用户确认${ordinaryContinuation ? '继续当前任务' : '继续'}] `+taskPrompt(taskPolicyStatus(st, sessionId))+(p.note?.trim()?'\n用户补充思路：'+p.note.trim()+'\n':'')+'沿用户指定的思路继续，保留原任务编号、预算、证据与未完成项。' }] });
         } catch (error) {
           if (ordinaryContinuation)
@@ -2415,16 +2583,43 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
         if (typeof agent?.followup !== 'function') throw new Error('当前代理不可用，任务尚未开始；请打开该会话后重试');
         if (agent.status === 'running') throw new Error('当前模型仍在运行，请先停止或等待完成');
         const policyInput = { ...(p.policy || {}) };
-        if (policyInput.budget && policyInput.budget.workers !== undefined && Number(policyInput.budget.workers) > hostWorkerLimit(ctx))
-          throw new Error(`worker limit exceeds host maxActiveSubagents (${hostWorkerLimit(ctx)}); allowed 0 and ${hostWorkerLimit(ctx)}`);
+        const hostWorkers = hostWorkerLimitInfo(ctx);
+        const explicitWorkers = policyInput.budget && Object.prototype.hasOwnProperty.call(policyInput.budget, 'workers');
+        const draftHost = settingsHost(ctx);
+        const draftWorkers = Number(settingsView(st, sessionId, { host: draftHost }).effective.workers) || 0;
+        const requestedWorkers = explicitWorkers ? Number(policyInput.budget.workers) : draftWorkers;
+        if (!hostWorkers.known || hostWorkers.limit === 0) {
+          if (requestedWorkers > 0)
+            throw new Error(hostWorkers.known
+              ? `宿主子代理上限为 0，不能按 ${requestedWorkers} 启动；请先调整宿主上限`
+              : `宿主子代理上限未读取到（${hostWorkers.reason}），不能按 ${requestedWorkers} 启动`);
+          policyInput.budget = { ...(policyInput.budget || {}), workers: 0 };
+        } else if (requestedWorkers > hostWorkers.limit) {
+          throw new Error(`worker limit exceeds host maxActiveSubagents (${hostWorkers.limit}); allowed 0 and ${hostWorkers.limit}`);
+        } else if (!explicitWorkers) {
+          policyInput.budget = { ...(policyInput.budget || {}), workers: Math.min(hostWorkers.limit, requestedWorkers) };
+        }
         const policy = startTaskPolicy(st, sessionId, policyInput);
         reconcileSceneFromTask(st, sessionId, 'free', 'pentest')
         try {
           // 注入安全：由桌面 task.start RPC 在空闲代理上触发，不在 Session.append 临界区内。
+          const startText = policy.plannerMode === 'internal-deterministic'
+            ? `协作执行已开启：当前任务为“${policy.requestText || policy.question || policy.target}”。系统会自动拆分下一步、执行单次验证并核对回执；你只负责用户沟通和最终汇总，不要自行执行目标测试或重复创建任务。除非确需用户登录、验证码或外部凭据，否则继续推进。`
+            : `请开始用户已经设置的任务：${policy.requestText || policy.question}。用户决定目标、范围、重点和硬限制；模型自行选择方法、工具与顺序，直接复用已有资料并执行范围内工作；不要重复开始任务或重置预算。缺少关键条件、遇到阻碍或当前路径结束时再向用户说明。`;
           agent.followup({ id: `saker-task-${sessionId}-${policy.startedAt}`, role: 'user',
-            content: [{ type: 'text', text: `请开始用户已经设置的任务：${policy.requestText || policy.question}。用户决定目标、范围、重点和硬限制；模型自行选择方法、工具与顺序，直接复用已有资料并执行范围内工作；不要重复开始任务或重置预算。缺少关键条件、遇到阻碍或当前路径结束时再向用户说明。` }], source: { kind: 'user' } });
+            content: [{ type: 'text', text: startText }], source: sakerNoticeSource('任务开始') });
+          if (policy.plannerMode === 'internal-deterministic') scheduleCollaborationFor(ctx, sessionId, 50);
         } catch (error) {
           updateTaskProgress(st, sessionId, { cancelled: true });
+          try {
+            const latest = readTaskPolicy(st, sessionId);
+            if (latest) writeTaskPolicy(st, sessionId, {
+              ...latest,
+              stopRequest: { at: Date.now(), source: 'host-rejected', agentCancel: 'failed',
+                reason: String(error?.message || error).slice(0, 200) },
+              stopUnconfirmed: true,
+            }, 'task-stop-requested', { source: 'host-rejected' });
+          } catch { /* the failure remains visible as the cancelled policy */ }
           throw new Error(`模型未能开始，已停止本轮，请保留资料后重新选择问题：${error.message}`);
         }
       }
@@ -2435,9 +2630,34 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
       }
       else if (endpoint === 'task.cancel') {
         const agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId);
-        if (typeof agent?.cancel !== 'function') throw new Error('当前代理不可用，尚未确认模型停止；请打开该会话后重试');
+        const current = readTaskPolicy(st, sessionId);
+        if (!current) throw new Error('当前没有可停止的任务');
+        const at = Date.now();
         updateTaskProgress(st, sessionId, { cancelled: true });
-        agent.cancel({ kind: 'user' });
+        const mark = (agentCancel, extra = {}) => {
+          const latest = readTaskPolicy(st, sessionId);
+          if (!latest) return null;
+          return writeTaskPolicy(st, sessionId, {
+            ...latest,
+            stopRequest: { at, source: 'desktop-user-stop', agentCancel },
+            ...(agentCancel === 'failed' || agentCancel === 'unavailable' ? { stopUnconfirmed: true } : {}),
+            ...extra,
+          }, 'task-stop-requested', { source: 'desktop-user' });
+        };
+        if (typeof agent?.cancel !== 'function') {
+          mark('unavailable');
+          throw new Error('当前代理不可用，尚未确认模型停止；停止待确认，请打开该会话后重试');
+        }
+        try {
+          const cancelled = agent.cancel({ kind: 'user' });
+          mark('requested');
+          if (cancelled && typeof cancelled.catch === 'function') {
+            cancelled.catch(() => { try { mark('failed'); } catch { /* keep the visible unconfirmed stop */ } });
+          }
+        } catch (error) {
+          mark('failed');
+          throw new Error('停止请求未确认，停止待确认：' + (error?.message || error));
+        }
       }
       else if (endpoint === 'task.new-round') {
         const agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId);
@@ -2466,9 +2686,29 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
     const manager = workerManagers.get(ctx), agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId);
     if (manager && agent && workers.workers.length) workers = await manager.status(agent);
     synchronizeStoppedProjectRun(st, sessionId);
-    const overview = taskOverview(st, sessionId), cost = taskCostOverview(ctx, st, sessionId);
+    let overview = taskOverview(st, sessionId), cost = taskCostOverview(ctx, st, sessionId);
+    let stopState = taskStopState(overview.policy, { agent, workers });
+    if (stopState.requested && stopState.confirmed && overview.policy && !overview.policy.stopConfirmedAt) {
+      try {
+        const confirmed = writeTaskPolicy(st, sessionId, {
+          ...overview.policy,
+          stopConfirmedAt: Date.now(),
+          stopRequest: { ...(overview.policy.stopRequest || {}), agentCancel: 'confirmed' },
+        }, 'task-stop-confirmed', { source: 'host-observation' });
+        overview = { ...taskOverview(st, sessionId), policy: confirmed };
+        stopState = taskStopState(overview.policy, { agent, workers });
+      } catch { /* status still reports the observation if persistence fails */ }
+    }
     const takeoverBrowser = projectBrowsers.get(sessionId);
-    return { ok: true, isPentest: presetOfSession(session, ctx) === 'pentest', hostWorkerLimit: hostWorkerLimit(ctx), ...overview, ...workers, cost,
+    const planner = plannerRoleSummary(st, sessionId, {
+      executionMode: overview.policy?.executionMode || overview.options?.executionMode
+        || chatDefaults(st)?.executionMode || 'normal',
+    });
+    const hostWorkers = hostWorkerLimitInfo(ctx);
+    return { ok: true, isPentest: presetOfSession(session, ctx) === 'pentest',
+      hostWorkerLimit: hostWorkers.limit, hostWorkerInfo: hostWorkers, ...overview, ...workers, cost,
+      stopState,
+      executionMode: planner.executionMode, planner,
       browserTakeover: browserTakeoverView(takeoverBrowser),
       attention: taskAttention(st, sessionId),
       // 「暂停中」：已请求停止但代理还在收尾（v6 第 8.2 节）。
@@ -2841,7 +3081,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
         try {
           const firstCheck = projectExecutableChecks(st, sessionId, run.runId)[0];
           // 注入安全：由同源 Desktop RPC 触发，不在 Session.append 发布临界区内。
-          await agent.followup({ id: `saker-project-${sessionId}-${run.runId}`, role: 'user', source: { kind: 'user' },
+          await agent.followup({ id: `saker-project-${sessionId}-${run.runId}`, role: 'user', source: sakerNoticeSource('项目清单开始'),
             content: [{ type: 'text', text: '请开始按清单检查：'
               + (firstCheck ? '当前检查「' + firstCheck.requirement + '」。只完成这一项列出的实际读取或执行，在正常答复中说明观察、结论和缺口，不要提前处理后续检查。' : '直接读取当前项并执行。')
               + '不要为登记、领取或补录另调用管理工具；缺条件的项写清原因并继续独立项。不要重复开始任务或重置预算。' }] });
@@ -2884,7 +3124,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
       try { selectProjectCheck(st, sessionId, resumed.runId); } catch { /* 无检查时保持原状 */ }
       try {
         // 注入安全：由同源 Desktop RPC 恢复空闲代理，不在 Session.append 临界区内。
-        await agent.followup({ id: `saker-project-resume-${resumed.runId}-${resumed.controlRev}`, role: 'user', source: { kind: 'user' },
+        await agent.followup({ id: `saker-project-resume-${resumed.runId}-${resumed.controlRev}`, role: 'user', source: sakerNoticeSource('项目继续'),
           content: [{ type: 'text', text: '继续当前文档测试。先核对影响当前项的环境和身份，读取已保存的要求、进度与缺口，继续未完成项；不重建运行、不重置额度、不重复已完成检查。' }] });
       } catch (error) {
         pauseProjectRun(st, sessionId, run.runId, { code: 'needs-user', reason: '模型未能恢复', evidence: String(error.message || error) });
@@ -2939,7 +3179,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
       }
       try {
         // 注入安全：由同源 Desktop RPC 启动新重测，并已确认代理空闲，不在 Session.append 临界区。
-        await agent.followup({ id: `saker-project-retest-${value.run.runId}-${Date.now()}`, role: 'user', source: { kind: 'user' },
+        await agent.followup({ id: `saker-project-retest-${value.run.runId}-${Date.now()}`, role: 'user', source: sakerNoticeSource('项目重测'),
           content: [{ type: 'text', text: '请只重测用户刚选择的检查项：' + value.checks.map(check => check.checkId).join('、')
             + '。使用当前活动尝试的新 attemptId，重新读取所需事实并执行；旧依据只能作为参考，不能冒充本次观察。不要重建或改写父运行的其他检查。' }] });
       } catch (error) {
@@ -3008,7 +3248,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 		const agent = agents?.get?.(sessionId);
 		if (!agent || typeof agent.followup !== "function") return { ok: false, unreachable: true, error: "原会话不可达（会话可能已删除或代理未运行）——可人工复核后使用「标记验证结果」兜底" };
 		// 注入安全：本调用在 RPC 端点处理器内（UI 点「复核」触发），不在 Session.append 临界区里。
-		agent.followup({ id: `rtr-${Date.now()}-${finding.seq}`, role: "user", content: [{ type: "text", text: verifyMessage(finding) }], source: { kind: "user" } });
+		agent.followup({ id: `rtr-${Date.now()}-${finding.seq}`, role: "user", content: [{ type: "text", text: verifyMessage(finding) }], source: sakerNoticeSource('复核请求') });
 		// 登记「复测中」（v6 第 5.3 节）：详情据此显示状态和运行记录入口；
 		// 写入复测结论或人工标记后由 clearVerifyStarted 清掉。
 		markVerifyStarted(st, sessionId, finding.id);
@@ -3086,7 +3326,7 @@ function wakeWorkersForMaterial(ctx, store, sessionId, materialId) {
       // 注入安全：资料更新由同源 RPC 处理，不在 Session.append 发布临界区内。
       child.followup({ id: 'saker-material-wake-' + work.workKey + '-' + Date.now(), role: 'user',
         content: [{ type: 'text', text: '[Saker 资料更新] 你依赖的资料 ' + materialId + ' 有新版本；请重新读取后再下结论，不要沿用旧版本。' }],
-        source: { kind: 'user' } });
+        source: sakerNoticeSource('资料更新') });
       woken.push({ workKey: work.workKey, worker: work.worker });
     } catch { /* 投递失败的工作保持原状，不假装已唤醒 */ }
   }
@@ -3628,7 +3868,11 @@ function apply(ctx) {
     store: theStore,
     defineTool,
     liveTools: () => {
-      try { return ctx.tools.schemas().map(item => item.name) } catch { return [] }
+      try {
+        const tools = typeof ctx.tools.schemas === 'function' ? ctx.tools.schemas()
+          : typeof ctx.tools.getAll === 'function' ? ctx.tools.getAll() : [];
+        return tools.map(item => item.name)
+      } catch { return [] }
     },
   });
   ctx.tools.register(defineTool({
@@ -3812,8 +4056,9 @@ function apply(ctx) {
       catch (error) { ctx.logger?.warn?.('native stop persistence: %s', error.message); }
       return;
     }
-    if (typeof agent.steer !== 'function') return;
-    if (readTaskPolicy(store, session.id)?.scenario === 'project') {
+    const currentPolicy = readTaskPolicy(store, session.id);
+    if (currentPolicy?.scenario === 'project') {
+      if (typeof agent.steer !== 'function') return;
       try {
         const latestUserText = latestExplicitUserText(agent);
         if (/只回复|只解释|不要使用工具|不要调用工具|查看状态|状态如何|停止|暂停/.test(latestUserText)) {
@@ -3828,7 +4073,7 @@ function apply(ctx) {
           if (current?.state === decision.run.state && current.controlRev === decision.run.controlRev && !signal?.aborted
             && !taskPolicyStatus(store, session.id).stopped) {
             // 注入安全：turn-stopping 在 Session.append 临界区外派发；投递前重核本次控制版本。
-            agent.steer({ id: 'saker-project-continue-' + crypto.randomUUID(), role: 'user', source: { kind: 'user' },
+            agent.steer({ id: 'saker-project-continue-' + crypto.randomUUID(), role: 'user', source: sakerNoticeSource('项目自动衔接'),
               content: [{ type: 'text', text: continuation.text }] });
             markProjectContinuation(store, session.id, decision.run.runId, continuation.fingerprint, continuation.attempts, continuation.controlRev);
           }
@@ -3852,27 +4097,17 @@ function apply(ctx) {
       }
       return;
     }
+    const isWorkerSession = Boolean(siteWorkerParent(store, session.id));
+    if (!isWorkerSession && currentPolicy?.plannerMode === 'internal-deterministic' && !currentPolicy.parentSession) {
+      // A Supervisor turn ending is not a task stop. Keep the policy running so
+      // the next Worker remains admissible and the collaboration scheduler can
+      // immediately propose another TypedTask.
+      scheduleCollaboration(session.id, 0);
+      return;
+    }
     const latest = latestAssistantAnswer(agent.session);
     const directive = autoTaskResponseDirective(latest?.text || '');
     const currentState = taskPolicyStatus(store, session.id);
-    const smartPersistent = analysisTurn?.selection?.mode === 'recommend'
-      && currentState.configured && !currentState.policy.parentSession
-      && currentState.policy.scenario !== 'project' && currentState.policy.interaction === 'auto';
-    if (smartPersistent) {
-      if (['plan_complete', 'queue_complete', 'turn_ended'].includes(currentState.reason)) {
-        try { resumeTurnEndedTask(store, session.id, 'smart-continuous'); }
-        catch (error) { ctx.logger?.warn?.('smart continuation reopen: %s', error.message); }
-      }
-      const smartMessage = takeTaskContinuation(store, session.id, { smart: true });
-      if (smartMessage) {
-        try { agent.steer(smartMessage); }
-        catch (error) { pauseTaskPolicy(store, session.id, { code: 'needs-user', reason: '智能判断持续循环未能继续', evidence: String(error.message || error) }, 'host-smart-continuation-failure'); }
-        return;
-      }
-      try { finishTaskOnTurnEnd(store, session.id); }
-      catch (error) { ctx.logger?.warn?.('smart turn close: %s', error.message); }
-      return;
-    }
     if (currentState.configured && !currentState.policy.parentSession && currentState.policy.scenario !== 'project'
       && currentState.policy.interaction === 'auto' && !currentState.stopped
       && !hasUnreleasedWorker(store, session.id)) {
@@ -3886,13 +4121,6 @@ function apply(ctx) {
         catch (error) { pauseTaskPolicy(store, session.id, { code: 'needs-user', reason: '回合结束收口失败', evidence: String(error.message || error) }, 'host-turn-end-failure'); }
         return;
       }
-    }
-    const message = takeTaskContinuation(store, session.id);
-    if (message) {
-      // 注入安全：agent/turn-stopping 在回合停止检查中派发，不在 Session.append 发布临界区内；steer 使宿主继续当前回合。
-      try { agent.steer(message); }
-      catch (error) { pauseTaskPolicy(store, session.id, { code: 'needs-user', reason: '自动衔接未能继续', evidence: String(error.message || error) }, 'host-continuation-failure'); }
-      return;
     }
     try { finishTaskOnTurnEnd(store, session.id); }
     catch (error) { pauseTaskPolicy(store, session.id, { code: 'needs-user', reason: '回合结束收口失败', evidence: String(error.message || error) }, 'host-turn-end-failure'); }
@@ -3924,7 +4152,92 @@ function apply(ctx) {
     siteParent: siteWorkerParent,
   });
   roleManagers.set(ctx, roleRuntime);
-  siteWorkers.setSettledHandler((row, workerState) => roleRuntime.settleWorker(row, workerState));
+  const collaborationAdvancing = new Set();
+  const collaborationTimers = new Map();
+  const collaborationFailures = new Map();
+  const clearCollaboration = sessionId => {
+    clearTimeout(collaborationTimers.get(sessionId));
+    collaborationTimers.delete(sessionId);
+    collaborationFailures.delete(sessionId);
+  };
+  function scheduleCollaboration(sessionId, delay = 0) {
+    const id = String(sessionId || '');
+    if (!id) return;
+    const previous = collaborationTimers.get(id);
+    if (previous) clearTimeout(previous);
+    const timer = setTimeout(() => {
+      collaborationTimers.delete(id);
+      void advanceCollaboration(id);
+    }, Math.max(0, Number(delay) || 0));
+    timer.unref?.();
+    collaborationTimers.set(id, timer);
+  }
+  collaborationControls.set(ctx, {
+    schedule: scheduleCollaboration,
+    clear: clearCollaboration,
+    dispose() {
+      for (const timer of collaborationTimers.values()) clearTimeout(timer);
+      collaborationTimers.clear();
+      collaborationFailures.clear();
+      collaborationAdvancing.clear();
+    },
+  });
+  async function advanceCollaboration(sessionId) {
+    if (collaborationAdvancing.has(sessionId)) return;
+    collaborationAdvancing.add(sessionId);
+    try {
+      const store = theStore();
+      const agent = (ctx.agents || ctx.get?.('agents'))?.get?.(sessionId);
+      if (!agent) return;
+      let state = taskPolicyStatus(store, sessionId);
+      if (state.configured && state.reason === 'turn_ended') {
+        resumeTurnEndedTask(store, sessionId, 'collaboration-scheduler');
+        state = taskPolicyStatus(store, sessionId);
+      }
+      const policy = state.policy;
+      if (!state.configured || state.stopped || !policy || policy.parentSession || policy.plannerMode !== 'internal-deterministic') return;
+      const workerView = siteWorkerView(store, sessionId);
+      if (workerView.workers.some(worker => ['starting', 'running', 'idle', 'closing'].includes(worker.state))) return;
+      let snapshot = buildPlannerSnapshot(store, sessionId);
+      let task = snapshot.activeTask;
+      if (task && !OPEN_TASK_STATUSES.includes(task.status)) task = null;
+      if (!task) {
+        const planned = createPlannedTask(store, sessionId);
+        if (!planned.planned) {
+          if (planned.reason === 'execution-mode-normal' || planned.reason === 'task-not-configured') return;
+          const failures = Number(collaborationFailures.get(sessionId) || 0) + 1;
+          collaborationFailures.set(sessionId, failures);
+          scheduleCollaboration(sessionId, Math.min(30000, 500 * 2 ** Math.min(6, failures - 1)));
+          return;
+        }
+        task = planned.task;
+      } else if (task.status !== 'planned') return;
+      try {
+        const admission = new AbortController();
+        await siteWorkers.startTypedWorker(agent, task, admission.signal);
+        collaborationFailures.set(sessionId, 0);
+      } catch (error) {
+        const reason = String(error?.message || error);
+        try { markPlannerTaskStatus(store, sessionId, task.taskId, 'failed', { error: reason }); }
+        catch { /* task may already be settled by a concurrent cleanup */ }
+        if (/scope|target|no saved asset|typed_task_rejected/i.test(reason)) {
+          try { rotateTarget(store, sessionId, reason.slice(0, 500), 'blocked'); } catch { /* next Planner round will choose another target */ }
+        }
+        const failures = Number(collaborationFailures.get(sessionId) || 0) + 1;
+        collaborationFailures.set(sessionId, failures);
+        scheduleCollaboration(sessionId, Math.min(30000, 500 * 2 ** Math.min(6, failures - 1)));
+      }
+    } catch (error) {
+      ctx.logger?.warn?.('collaboration planner: %s', error?.message || error);
+    } finally {
+      collaborationAdvancing.delete(sessionId);
+    }
+  }
+  siteWorkers.setSettledHandler((row, workerState) => {
+    try { roleRuntime.settleWorker(row, workerState); }
+    catch (error) { ctx.logger?.warn?.('role settle: %s', error?.message || error); }
+    if (row?.taskId && row?.parentId) scheduleCollaboration(row.parentId, 0);
+  });
   // A Desktop restart drops the in-memory Host agents before the durable
   // role/worker ledger is settled. Reconcile after the root agent has had a
   // moment to restore its child sessions. A child that is genuinely running is
@@ -3965,11 +4278,13 @@ function apply(ctx) {
       return names.has('exercise_request') && !names.has('redteam_context');
     } catch { return false; }
   };
-  const materialIndexPrompt = (store, sessionId, limit = 6) => {
+  const materialIndexPrompt = (store, sessionId, limit = 6, { includeKnowledge = false } = {}) => {
+    const wanted = Math.max(1, Math.min(20, limit));
     const rows = store.db.prepare('SELECT id,digest,record FROM business_materials WHERE session_id=? ORDER BY rowid DESC LIMIT ?')
-      .all(sessionId, Math.max(1, Math.min(20, limit))).map(row => {
+      .all(sessionId, 80).map(row => {
         try {
           const record = JSON.parse(row.record);
+          if (!includeKnowledge && record.source === 'local-knowledge-snapshot') return null;
           return {
             id: String(row.id),
             name: String(record.name || record.displayName || row.id).slice(0, 120),
@@ -3977,7 +4292,7 @@ function apply(ctx) {
             bytes: Number(record.bytes) || 0,
           };
         } catch { return null; }
-      }).filter(Boolean);
+      }).filter(Boolean).slice(0, wanted);
     if (!rows.length) return '';
     return '\n可用本地资料（只读索引，不含秘密）：'
       + rows.map(row => '[' + row.id + '] ' + row.name + ' / ' + row.format + ' / ' + row.bytes + 'B').join('；')
@@ -3993,7 +4308,7 @@ function apply(ctx) {
         const knowledge = referenceKnowledgeState(store, session.id);
         const sceneId = readSceneContext(store, session.id, session.mode)?.sceneId || 'free';
         return taskPromptStable(state, { controlledInterface: controlledInterface(assembly?.agent) })
-          + materialIndexPrompt(store, session.id)
+          + materialIndexPrompt(store, session.id, 6, { includeKnowledge: knowledge.enabled === true })
           + '\n' + (sceneId === 'free'
             ? analysisMethodPrompt(store, session.id)
             : selectedWorkflowPrompt(store, session.id, 'pentest'))
@@ -4016,7 +4331,7 @@ function apply(ctx) {
           + state.promptLine
           + state.instanceLine
           + state.attachmentLine
-          + (knowledge.enabled ? materialIndexPrompt(store, session.id) : '')
+          + (knowledge.enabled ? materialIndexPrompt(store, session.id, 6, { includeKnowledge: true }) : '')
           + '\n' + selectedWorkflowPrompt(store, session.id, 'ctf-solver')
           + '候选答案只保存原文和来源，不等于判题通过；实例变化时增加版本；恢复会话先核对遗留进程。';
       } catch { return '比赛状态无法读取；停止派发新动作并报告原因。'; }
@@ -4030,9 +4345,10 @@ function apply(ctx) {
       const session = sessionOf(ctx, { agent: assembly?.agent });
       if (!session || session.mode !== 'code-audit') return '';
       try {
-        const store = theStore();
+      const store = theStore();
+        const knowledge = referenceKnowledgeState(store, session.id);
         return taskPromptStable(taskPolicyStatus(store, session.id), { controlledInterface: controlledInterface(assembly?.agent) })
-          + materialIndexPrompt(store, session.id)
+          + materialIndexPrompt(store, session.id, 6, { includeKnowledge: knowledge.enabled === true })
           + '\n' + selectedWorkflowPrompt(store, session.id, 'code-audit')
           + '；先读真实源码和版本，再决定复现或验证。';
       } catch { return '本会话任务状态无法读取，停止目标操作并报告原因；不要重建或重置历史。'; }
@@ -4106,6 +4422,8 @@ function apply(ctx) {
 	// 对照 campaign-memory：它一直有这条 ctx.effect，其余插件此前都缺，
 	// 插件重载/HMR 会因此留下永不回收的句柄（实测同进程二次 openStore 会 EBUSY）。
   async function disposeTaskRuntime() {
+    collaborationControls.get(ctx)?.dispose?.();
+    collaborationControls.delete(ctx);
     if (store) {
       for (const recovered of recoverInterruptedProjectRuns(store, { runtimeId: modelAdmission.runtimeId, shutdown: true })) {
       const browser = projectBrowsers.get(recovered.sessionId);
@@ -4874,6 +5192,10 @@ function apply(ctx) {
 			const session = sessionOf(ctx, exec);
 			if (!session || session.mode !== 'pentest') return Promise.resolve({ ok: false, error: '仅当前Saker 会话可管理任务策略' });
 			try {
+        const collaborativeRoot = () => {
+          const current = readTaskPolicy(theStore(), session.id);
+          return current?.plannerMode === 'internal-deterministic' && !current.parentSession;
+        };
 				if (args.action === 'start') {
 					if (!enforcementAvailable) throw new Error('宿主缺少tools.guard，不能启动有预算保证的任务；请使用受支持桌面版本');
           const input=taskStartInput(args);
@@ -4884,6 +5206,9 @@ function apply(ctx) {
 					startTaskPolicy(theStore(), session.id, input);
 				} else if (args.action === 'progress') {
           const progress = taskProgressInput(args);
+          if (collaborativeRoot()
+            && (progress.cancelled || progress.planComplete || progress.queueComplete || progress.regularComplete || progress.ndayComplete))
+            throw new Error('协作执行由 Planner/Reconciler 持续推进，主会话不能自动标记完成或停止；只有用户手动停止才结束。');
           if (lastAnalysisTurn(theStore(), session.id)?.selection?.mode === 'recommend'
             && (progress.cancelled || progress.planComplete || progress.queueComplete || progress.regularComplete || progress.ndayComplete))
             throw new Error('智能判断模式持续运行，模型不能自动标记完成或停止；遇到卡点请换目标继续，只有用户手动停止才结束。');
@@ -4896,11 +5221,15 @@ function apply(ctx) {
           return { ok: true, ...updated, phase: state.phase, stopped: state.stopped, reason: state.reason };
         }
         else if (args.action === 'checkpoint') {
+          if (collaborativeRoot())
+            throw new Error('协作执行由 Planner/Reconciler 持续推进，不能自动停下等待确认。');
           if (lastAnalysisTurn(theStore(), session.id)?.selection?.mode === 'recommend')
             throw new Error('智能判断模式持续运行，不能自动停下等待确认；遇到卡点请换目标继续，只有用户手动停止才结束。');
           checkpointTask(theStore(), session.id, JSON.parse(args.document).note);
         }
         else if (args.action === 'pause') {
+          if (collaborativeRoot())
+            throw new Error('协作执行由 Planner/Reconciler 持续推进，模型不能自动暂停；只有用户手动停止才结束。');
           if (lastAnalysisTurn(theStore(), session.id)?.selection?.mode === 'recommend')
             throw new Error('智能判断模式持续运行，模型不能自动暂停；遇到卡点请换目标继续，只有用户手动停止才结束。');
           pauseTaskPolicy(theStore(), session.id, JSON.parse(args.document));
@@ -4919,6 +5248,8 @@ function apply(ctx) {
             ...(!purpose ? await siteWorkers.cleanup(exec.agent, input.childId, input.reason || 'task ended') : {}) };
         }
 				else if (args.action === 'cancel') {
+          if (collaborativeRoot())
+            throw new Error('协作执行只能由用户手动停止，模型不能自行取消任务。');
           updateTaskProgress(theStore(), session.id, { cancelled: true });
           if (siteWorkerParent(theStore(), session.id)) await siteWorkers.report(exec.agent, { state: 'blocked', summary: '子任务已取消；保留实际证据并释放子代理。' }, exec.signal);
           else { await purposeTasks.cleanup(exec.agent); await roleRuntime.stop(exec.agent, { all: true, reason: 'cancelled' }, exec.signal); await siteWorkers.cleanup(exec.agent, undefined, 'cancelled'); }

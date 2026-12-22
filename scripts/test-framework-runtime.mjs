@@ -19,7 +19,7 @@ import { recordImpactReview } from '../plugins/dsh-redteam-results/lib/impact-re
 import { saveChecks, readChecks, checkedKey } from '../plugins/dsh-redteam-results/lib/checked.js';
 const home=process.env.DSH_HOME, store=openStore(path.join(home,'results.db')), live=new Map(), hooks=new Map(), messages=[], starts=[];
 let failed=0, failCleanup=false, delegateManager;
-const ctx={agents:{get:id=>live.get(id)},on:(name,fn)=>hooks.set(name,fn),logger:{warn(){}},subagents:{
+const ctx={agents:{get:id=>live.get(id)},on:(name,fn)=>hooks.set(name,fn),logger:{warn(){}},subagents:{config:{maxActiveSubagents:{get:()=>8}},
   async listDescendants(id){return [...live.values()].filter(agent=>agent.session.header.parentSession===id).map(agent=>({kind:'child',id:agent.session.id}));},
   async startActivation(spec){starts.push(spec);const agent={session:{id:spec.childId,header:{parentSession:spec.request.parent.session.id,agentPreset:'pentest',cwd:home},events:[]},inbox:{hasPending:false}};live.set(spec.childId,agent);return{childId:spec.childId,messageId:'accepted',result:new Promise(()=>{}),dispose:()=>ctx.subagents.drainChildren(spec.request.parent,[spec.childId])};},
   async sendMessage(sender,id,content){messages.push({sender:sender.session.id,id,content});if(!live.has(id))live.set(id,{session:{id,header:{parentSession:sender.session.id,agentPreset:'pentest',cwd:home},events:[]},inbox:{hasPending:false}});return 'message-'+messages.length;},

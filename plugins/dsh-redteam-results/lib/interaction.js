@@ -11,6 +11,8 @@ export const INTERACTION_LABELS = {
 };
 export const REPORTING_VALUES = Object.freeze(['end', 'notable', 'step']);
 export const REPORTING_LABELS = { end: '任务结束时', notable: '发现问题或需要帮助时', step: '每完成一个检查步骤时' };
+export const EXECUTION_MODES = Object.freeze(['normal', 'collaborative']);
+export const EXECUTION_MODE_LABELS = Object.freeze({ normal: '普通', collaborative: '协作' });
 const LEGACY_INTERACTION = { continuous: 'auto', milestone: 'auto', confirm: 'confirm-step', guided: 'confirm-step' };
 const LEGACY_REPORTING = { summary: 'end', milestone: 'step' };
 // 反查表：界面和系统提示词里给模型看到的是中文标签（`自行推进` 等），
@@ -32,6 +34,16 @@ export function normalizeReporting(value = 'end') {
   if (!REPORTING_VALUES.includes(canonical)) throw Error('invalid progress reporting：可选 '
     + REPORTING_VALUES.map((item) => `${item}（${REPORTING_LABELS[item]}）`).join('、'));
   return canonical;
+}
+export function normalizeExecutionMode(value = 'normal') {
+  const raw = value === undefined || value === null || value === '' ? 'normal' : (typeof value === 'string' ? value.trim() : value);
+  const canonical = raw === 'off' || raw === 'single' ? 'normal'
+    : raw === 'internal-deterministic' || raw === 'plan' ? 'collaborative' : raw;
+  if (!EXECUTION_MODES.includes(canonical)) throw Error('invalid execution mode：可选 normal（普通）、collaborative（协作）');
+  return canonical;
+}
+export function plannerModeFor(executionMode) {
+  return normalizeExecutionMode(executionMode) === 'collaborative' ? 'internal-deterministic' : 'off';
 }
 export function reportingFor(preference) {
   const explicit = preference?.reporting;

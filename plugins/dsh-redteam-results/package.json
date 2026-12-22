@@ -1,6 +1,6 @@
 {
   "name": "@dsh-external/dsh-redteam-results",
-  "version": "1.4.115",
+  "version": "1.4.116",
   "description": "管理 Web 安全测试与通用对话、方法、模块、流程、按需知识、执行证据、发现与交付。",
   "files": [
     "lib",

@@ -1,0 +1,7 @@
+{
+  "name": "stale-worker",
+  "executionMode": "collaborative",
+  "target": "https://stale.example.test",
+  "assets": [{"id": "stale-main", "url": "https://stale.example.test", "inScope": true, "reachable": true}],
+  "staleReceiptRevision": 0
+}

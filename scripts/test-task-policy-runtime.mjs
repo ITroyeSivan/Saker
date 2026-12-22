@@ -157,6 +157,19 @@ try {
     assert.equal((await oldTools.get('redteam_task').execute({ action: 'start', policy: JSON.stringify({ mode: 'regular', budget: { toolCalls: 10 } }) }, exec('old-host'))).ok, false);
     assert.equal(readTaskPolicy(store, 'old-host'), null);
   });
+  await test('collaborative Planner mode rejects model-triggered completion, pause and cancel', async () => {
+    const started = await call('collab-stop', { action: 'start', policy: JSON.stringify({
+      mode: 'regular', executionMode: 'collaborative', target: 'https://fixture.test',
+    }) });
+    assert.equal(started.ok, true, started.error);
+    assert.match((await call('collab-stop', { action: 'progress', progress: JSON.stringify({ planComplete: true }) })).error,
+      /协作执行.*Planner.*Reconciler/);
+    assert.match((await call('collab-stop', { action: 'pause', document: JSON.stringify({ code: 'needs-user', reason: 'fixture' }) })).error,
+      /协作执行.*Planner.*Reconciler/);
+    assert.match((await call('collab-stop', { action: 'cancel' })).error, /用户手动停止/);
+    assert.equal(readTaskPolicy(store, 'collab-stop').cancelled, false);
+    assert.equal(taskPolicyStatus(store, 'collab-stop').stopped, false);
+  });
 } finally {
   for (const dispose of disposers.reverse()) await dispose();
   await new Promise(resolve => harnessServer.close(resolve));

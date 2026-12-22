@@ -8,7 +8,7 @@ import { parseRowRecord } from './row-record.js';
 import { ensureRoundScope } from './round-attribution.js';
 import { readChecks } from './checked.js';
 import { normalizeTaskFlow, advanceTaskFlow, taskFlowPrompt } from './task-flow.js';
-import { normalizeInteraction, interactionPrompt, reportingFor, requiresCheckpoint, MAX_SITE_WORKERS } from './interaction.js';
+import { normalizeInteraction, normalizeExecutionMode, plannerModeFor, interactionPrompt, reportingFor, requiresCheckpoint, MAX_SITE_WORKERS } from './interaction.js';
 import { chatDefaults } from './chat-setup.js';
 import { normalizeModelChoice } from './model-choice.js';
 import path from 'node:path';
@@ -186,6 +186,14 @@ const meteredRequestTools = new Set(['exercise_request', 'recorded-http-executio
   'saker_browser', 'web_fetch', 'web-access']);
 // 会改动业务数据的 HTTP 方法；“不改动网站数据”只放行 GET/HEAD 这类读取请求。
 const writeHttpMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+function plannerSupervisorDenied(name, args) {
+  if (offlineToolCall(name, args)) return false;
+  if (opaqueTrafficTools.has(name) || referenceFetchTools.has(name)
+    || unmeteredTrafficTools.has(name) || name === 'run_code' || name === 'exercise_request') return true;
+  if (name === 'redteam_execution') return targetTrafficExecutionActions.has(executionActionOf(args));
+  if (name === 'saker_browser') return projectBrowserTargetActions.has(String(args?.action || '').trim());
+  return false;
+}
 function executionActionOf(args) {
   try { const doc = typeof args === 'string' ? JSON.parse(args) : args; return typeof doc?.action === 'string' ? doc.action : undefined; }
   catch { return undefined; }
@@ -457,6 +465,7 @@ export function chooseTaskMode(store, sessionId, mode, options) {
   if (readTaskPolicy(store, sessionId)) throw new Error('任务已开始，不能切换流程或重置预算');
   const previous = chosenTaskOptions(store, sessionId);
   const interaction = normalizeInteraction(options?.interaction ?? previous?.interaction);
+  const executionMode = normalizeExecutionMode(options?.executionMode ?? previous?.executionMode);
   const replacesScope = options && (options.target !== undefined || options.scope !== undefined)
   const scopeData = normalizeTaskScope({
     target: replacesScope ? options?.target : previous?.target,
@@ -470,11 +479,15 @@ export function chooseTaskMode(store, sessionId, mode, options) {
     || previous?.workersExplicit === true;
   const workers = workersExplicit
     ? integer(options?.workers ?? previous?.workers ?? 0, 'workers', 0, MAX_SITE_WORKERS)
-    : 2;
+    : (executionMode === 'collaborative' ? 1 : 2);
   const choice = { workflow: 'single',
     scenario: previous?.scenario || 'pentest',
     startMode: normalizeStartMode(options?.startMode ?? previous?.startMode),
     interaction,
+    executionMode,
+    plannerMode: plannerModeFor(executionMode),
+    reviewer: 'on-demand',
+    roleVisibility: previous?.roleVisibility || 'summary-only',
     reporting: reportingFor({ interaction, reporting: options?.reporting ?? previous?.reporting }),
     explain: options?.explain === undefined ? (previous?.explain ?? false) : options.explain === true,
     workerModel: normalizeModelChoice(options?.workerModel === undefined ? previous?.workerModel : options.workerModel, '协作模型'),
@@ -497,7 +510,7 @@ export function chooseTaskMode(store, sessionId, mode, options) {
     // exists. Re-selecting a focus or mode must not erase them.
     budget: { ...(previous?.budget || {}), ...(options?.budget || {}) },
     // 新任务默认允许两个活动子实例；用户明确选择的 0 仍会保留。
-    workers, workersExplicit };
+    workers, workersExplicit: workersExplicit || executionMode === 'collaborative' };
   normalizeTaskFlow('single', mode);
   store.db.exec('BEGIN IMMEDIATE');
   try {
@@ -538,8 +551,9 @@ export function archiveTaskRound(store, sessionId, source, now = Date.now()) {
     store.db.prepare('DELETE FROM task_choice WHERE session_id=?').run(sessionId);
     store.db.prepare('DELETE FROM task_flow_choice WHERE session_id=?').run(sessionId);
     store.db.prepare(`INSERT INTO task_settings_meta
-      (session_id,root_session_id,revision,round_sequence,knowledge_revision,knowledge_enabled,reference_strategy,schema_version,updated_at)
-      VALUES(?,?,0,1,0,0,'web-first',1,?)
+      (session_id,root_session_id,revision,round_sequence,knowledge_revision,knowledge_enabled,reference_strategy,
+       knowledge_state,knowledge_source,knowledge_schema_version,schema_version,updated_at)
+      VALUES(?,?,0,1,0,0,'web-first','unset','none',2,1,?)
       ON CONFLICT(session_id) DO UPDATE SET round_sequence=round_sequence+1,updated_at=excluded.updated_at`)
       .run(sessionId, sessionId, new Date(now).toISOString());
     return { archived: true, previousStartedAt: current.startedAt };
@@ -616,8 +630,14 @@ export function startTaskPolicy(store, sessionId, input, now = Date.now()) {
     return [key, inherited];
   }));
   const question = input.question === undefined ? '' : boundedText(input.question, 'question', 64000);
-  const workerFallback = parentId || isProject ? 0 : 2;
-  const workerLimit = integer(input.budget?.workers ?? choice?.workers ?? workerFallback, 'budget.workers', 0, MAX_SITE_WORKERS);
+  const executionMode = normalizeExecutionMode(input.executionMode
+    ?? (!parentId && !isProject ? choice?.executionMode : undefined)
+    ?? (parentId ? 'normal' : 'normal'));
+  const plannerMode = parentId || isProject ? 'off' : plannerModeFor(executionMode);
+  const workerFallback = parentId || isProject ? 0 : (executionMode === 'collaborative' ? 1 : 2);
+  const requestedWorkerLimit = integer(input.budget?.workers ?? choice?.workers ?? workerFallback, 'budget.workers', 0, MAX_SITE_WORKERS);
+  const workerLimit = parentId || isProject ? requestedWorkerLimit
+    : (plannerMode === 'internal-deterministic' ? Math.min(1, requestedWorkerLimit) : requestedWorkerLimit);
   if (parentId && workerLimit !== 0) throw Error('子代理不能再派子代理');
   if (choice && workerLimit > choice.workers) throw new Error('不能提高桌面已选择的子代理上限');
   const recordedParent = store.db.prepare('SELECT parent_session FROM site_workers WHERE child_id=?').get(sessionId)?.parent_session;
@@ -678,6 +698,8 @@ export function startTaskPolicy(store, sessionId, input, now = Date.now()) {
         : (input.target !== undefined || input.scope !== undefined || input.allowedOrigins !== undefined
           || choice?.target || choice?.scope?.include?.length || choice?.allowedOrigins?.length) ? 'user' : 'model';
   return write(store, sessionId, { scenario, mode, flow, startMode, interaction, reporting, explain: explain === true, stop, question,
+    executionMode, plannerMode, roleVisibility: input.roleVisibility || choice?.roleVisibility || 'summary-only',
+    activeTaskId: null, goalRevision: 1, plannerRevision: 0, workerRevision: 0, taskRevision: 0,
     scopeAuthority, unrestrictedMigration: UNRESTRICTED_MIGRATION,
     requestText: input.userRequest ?? input.requestText ?? question, target, primaryTarget: scopeData.primaryTarget,
     scope: scopeData.scope, scopeTerms: scopeData.terms, entrypoints: scopeData.entrypoints, workerLimit,
@@ -1182,6 +1204,40 @@ export function updateTaskFromChat(store, sessionId, input, source = 'model-chat
   }).join('；');
   return { changed, summary };
 }
+
+/**
+ * Record a newly discovered target on a model-managed task without treating
+ * automatic discovery as a user goal change. The planner task revisions and
+ * user stop state stay intact; explicit user-scoped tasks are never expanded.
+ */
+export function ensureModelManagedTarget(store, sessionId, target, source = 'model-target-discovery') {
+  const policy = readTaskPolicy(store, sessionId);
+  if (!policy || policy.parentSession || policy.scopeAuthority !== 'model') return policy;
+  const raw = String(target || '').trim();
+  if (!raw || isLocalToolingUrl(raw) || taskTermInPolicy(policy, raw)) return policy;
+  let requested;
+  try {
+    requested = normalizeTaskScope({ target: raw });
+    assertScopeErrors(requested);
+  } catch { return policy; }
+  if (requested.scope.include.length !== 1 || isLocalToolingUrl(requested.scope.include[0])) return policy;
+  const merged = normalizeTaskScope({
+    target: [...(policy.scope?.include || []), requested.scope.include[0]].join('\n'),
+    excluded: policy.scope?.exclude || [],
+    requestText: policy.requestText,
+  });
+  if (merged.errors?.length || !merged.scope.include.length) return policy;
+  const next = {
+    ...policy,
+    target: merged.target, primaryTarget: merged.primaryTarget,
+    scope: merged.scope, scopeTerms: merged.terms,
+    entrypoints: merged.entrypoints, allowedOrigins: merged.scope.include,
+    scopeAuthority: 'model',
+  };
+  return writeTaskPolicy(store, sessionId, next, 'scope/auto-expanded', {
+    preserveGoalRevision: true, source, target: requested.scope.include[0],
+  });
+}
 export function confirmTaskCheckpoint(store, sessionId, source) {
   if (source !== 'desktop-user') throw new Error('checkpoint requires Desktop user confirmation');
   const policy = readTaskPolicy(store, sessionId);
@@ -1261,14 +1317,14 @@ export function takeTaskContinuation(store, sessionId, { smart = false } = {}) {
       const next = { ...state.policy, flow: { ...state.policy.flow, needsContinuation: false } };
       write(store, sessionId, next); store.db.exec('COMMIT');
       return { id: 'saker-flow-'+sessionId+'-'+next.startedAt+'-'+next.flow.history.length,
-        role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '[Saker 自动衔接，来自已选流程] '+interactionPrompt(next.interaction,false,reportingFor(next), { scopeUnrestricted: next.scopeAuthority === 'model' })+taskFlowPrompt(next)+'继续尚未完成的步骤，不重建任务、不重置预算。' }] };
+        role: 'user', source: sakerNoticeSource('自动衔接已选流程'), content: [{ type: 'text', text: '[Saker 自动衔接，来自已选流程] '+interactionPrompt(next.interaction,false,reportingFor(next), { scopeUnrestricted: next.scopeAuthority === 'model' })+taskFlowPrompt(next)+'继续尚未完成的步骤，不重建任务、不重置预算。' }] };
     }
     store.db.exec('COMMIT');
     const text = smart
       ? '[Saker 智能判断持续循环] 当前是智能判断模式：目标不限、手段不限，必须持续发现并验证漏洞，只有用户手动停止才结束。不要向用户提问、不要等待确认、不要以“需要用户处理”“目标受阻”“0 个成果”“任务已完成”结束本轮。当前目标遇到登录、验证码、外部凭据、401/403、WAF、限流、无响应、无入口或连续无结果时，记录该目标受限并立即换到其他资产、子域、站点、历史接口、JS/API 线索或自行搜索扩展的新目标，继续执行侦察、验证和利用验证。每轮至少推进一个真实动作并保存请求、响应、发现和下一步；不能原地打转或只写计划。'
       : '[Saker 自动继续] 当前任务尚未完成，继续直接执行剩余工作，复用已有结果与证据，不要重复已完成步骤、不要重建任务、不要等待用户再次输入。不要因为当前可达目标少、0 个确认成果、FOFA/子域/目录搜索暂时无结果、需要换关键词或换路径而停下并向用户要目标；自行轮换检索词、资产来源、历史入口、JS/API 线索与验证路径继续推进。只有确需用户手动登录、验证码或外部凭据时，才以“需要用户处理：”开头说明这一项具体人工动作并停止本轮；若目标已经真正完成并形成最终交付，直接以“任务已完成”开头输出并停止。';
     return { id: 'saker-auto-continue-'+sessionId+'-'+Date.now(),
-      role: 'user', source: { kind: 'user' },
+      role: 'user', source: sakerNoticeSource('自动继续当前任务'),
       content: [{ type: 'text', text }] };
   } catch (error) { store.db.exec('ROLLBACK'); throw error; }
 }
@@ -1313,6 +1369,9 @@ export function finishTaskOnTurnEnd(store, sessionId, now = Date.now()) {
 /** A real human message, not a plugin/system-generated continuation. */
 export function isHumanUserMessage(message) {
   return !!message && message.source?.kind === 'user' && !/^saker-/i.test(String(message.id || ''));
+}
+export function sakerNoticeSource(summary = 'Saker 任务状态') {
+  return { kind: 'Saker 任务状态', form: 'notice', summary: String(summary || 'Saker 任务状态').slice(0, 120) };
 }
 
 /**
@@ -1527,6 +1586,12 @@ export function taskExecutionGuard(store, sessionId, name, now = Date.now(), { o
     || (!allowed.includes(permissionName) && !allowed.includes(name))))
     return 'worker_tool_not_allowed：当前助手未获准使用 ' + name;
   const earlyPolicy = readTaskPolicy(store, sessionId);
+  if (earlyPolicy?.scenario !== 'project'
+    && earlyPolicy?.plannerMode === 'internal-deterministic'
+    && !earlyPolicy?.parentSession
+    && plannerSupervisorDenied(name, args)) {
+    return 'planner_supervisor_readonly：协作模式只由 Planner 生成的单 Worker 执行目标操作，主会话负责监督与汇总。';
+  }
   // A reference fetch is passive unless its concrete URL belongs to the active
   // target scope or an exclusion. If it does, it must pass the same network,
   // stopped-state, scope and exclusion checks as any other target access.
@@ -1649,6 +1714,9 @@ export function taskExecutionGuard(store, sessionId, name, now = Date.now(), { o
       if (!state.configured) reason = 'task_policy_missing：当前没有可执行的任务状态；请从桌面重新开始本次场景，程序不会要求模型调用登记工具。';
       else if (state.policy.parentSession && workerReportedFinished(store, sessionId))
         reason = 'worker_reported_finished：子任务已报告结束；只能整理最终回复，不能继续目标操作。';
+    else if (!isProject && state.policy.plannerMode === 'internal-deterministic'
+      && !state.policy.parentSession && plannerSupervisorDenied(name, args))
+      reason = 'planner_supervisor_readonly：协作模式只由 Planner 生成的单 Worker 执行目标操作，主会话负责监督与汇总。';
     else if (state.stopped && !(admitted && state.reason === 'tool_budget_exhausted'))
       reason = '任务已停止：' + state.reason + '；仅继续证据整理与交付，不能重置预算或继续目标操作。';
     else if (isProject && store.db.prepare("SELECT 1 FROM project_actions a JOIN project_runs r ON r.session_id=a.session_id AND r.run_id=a.run_id WHERE a.session_id=? AND r.state IN ('preparing','running','waiting','paused') AND json_extract(a.record,'$.sideEffectUnknown')=1 LIMIT 1").get(sessionId))

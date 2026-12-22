@@ -3761,56 +3761,142 @@ function usageDuration(seconds) {
   if (seconds < 60) return seconds + ' 秒';
   return Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒';
 }
+function usageKnown(value) { return typeof value === 'number' && Number.isFinite(value); }
+function usageCount(value) { return usageKnown(value) ? String(value) : '未知'; }
+function usageAt(value) {
+  if (!value) return '';
+  try {
+    var date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '时间未知' : date.toLocaleString();
+  } catch (_error) { return '时间未知'; }
+}
+function usageCostLine(cost) {
+  if (!cost) return '用量未知';
+  var calls = usageKnown(cost.modelCalls) ? '模型调用 ' + cost.modelCalls : '模型调用未知';
+  var unknown = usageKnown(cost.unknownUsageCalls) && cost.unknownUsageCalls > 0
+    ? '（' + cost.unknownUsageCalls + ' 次用量未知）' : '';
+  var tokens = usageKnown(cost.totalTokens)
+    ? (usageKnown(cost.unknownUsageCalls) && cost.unknownUsageCalls > 0 ? '已知 ' : '') + cost.totalTokens + ' tokens'
+    : 'tokens 未知';
+  return calls + unknown + ' · ' + tokens;
+}
 function UsageRow(props) {
-  var data = useState(null), error = useState(''), open = useState(false);
-  var diag = useState(null), diagError = useState('');
-  var request = useRef(0), diagRequest = useRef(0);
+  var data = useState(null), error = useState(''), loading = useState(true), open = useState(false);
+  var diag = useState(null), diagError = useState(''), diagLoading = useState(false), diagFor = useState(null);
+  var request = useRef(0), diagRequest = useRef(0), mounted = useRef(true), lastDiagKey = useRef(null);
+  useEffect(function () { mounted.current = true; return function () { mounted.current = false; request.current++; diagRequest.current++; }; }, []);
   function load() {
     var revision = ++request.current;
     if (!props.sessionId) return Promise.resolve();
+    loading[1](true);
     return api('usage.get', { sessionId: props.sessionId })
-      .then(function (result) { if (!result.ok) throw Error(result.error || '读取用量失败'); if (revision !== request.current) return; data[1](result); error[1](''); })
-      .catch(function (failure) { if (revision === request.current) error[1](failure.message); });
+      .then(function (result) {
+        if (revision !== request.current) return;
+        if (!result || result.ok === false) throw Error((result && result.error) || '读取用量失败');
+        data[1](result); error[1]('');
+      })
+      .catch(function (failure) {
+        if (revision === request.current) error[1]((failure && failure.message) || String(failure));
+      })
+      .finally(function () { if (revision === request.current) loading[1](false); });
   }
-  useEffect(function () { var active = true; load(); var timer = setInterval(function () { if (active) load(); }, 10000); return function () { active = false; request.current++; clearInterval(timer); }; }, [props.sessionId]);
-  // 本次模型输入分项（v6 第 6.3 节）：只在用户展开明细时读一次，不参与轮询。
+  useEffect(function () { load(); var timer = setInterval(function () { if (mounted.current && !open[0]) load(); }, 10000); return function () { request.current++; clearInterval(timer); }; }, [props.sessionId]);
+  // 本次模型输入分项：只在用户展开明细时读，不参与轮询；切换或收起后迟到回包按请求标识忽略。
   function loadDiag() {
     var revision = ++diagRequest.current;
+    diagLoading[1](true); diagError[1]('');
+    var snapshot = data[0] && (data[0].snapshotAt || data[0].dataUpdatedAt) || null;
     return api('diagnostics.request', { sessionId: props.sessionId })
-      .then(function (result) { if (!result.ok) throw Error(result.error || '读取模型输入分项失败'); if (revision !== diagRequest.current) return; diag[1](result); diagError[1](''); })
-      .catch(function (failure) { if (revision === diagRequest.current) diagError[1](failure.message); });
+      .then(function (result) {
+        if (revision !== diagRequest.current) return;
+        if (!result || result.ok === false) throw Error((result && result.error) || '读取模型输入分项失败');
+        diag[1](result); diagFor[1](snapshot); diagError[1]('');
+      })
+      .catch(function (failure) {
+        if (revision === diagRequest.current) diagError[1]((failure && failure.message) || String(failure));
+      })
+      .finally(function () { if (revision === diagRequest.current) diagLoading[1](false); });
   }
   var current = data[0];
-  if (!current || !current.configured) return null;
-  var ops = current.operations || { used: 0, budget: 0 }, un = current.unmetered || { used: 0, budget: 0 }, cost = current.cost || {};
-  var receipts = current.receipts || { total: 0 };
-  var local = current.localTools || { used: 0 };
-  var model = '模型调用 ' + (cost.modelCalls ?? 0) + (cost.unknownUsageCalls ? '（' + cost.unknownUsageCalls + ' 次用量未知）' : '') + (cost.totalTokens != null ? ' · ' + cost.totalTokens + ' tokens' : '');
-  var sessions = cost.sessions || [];
+  var snapshotKey = current ? String(current.snapshotAt || current.dataUpdatedAt || '') : '';
+  useEffect(function () {
+    if (!open[0] || !props.sessionId) return undefined;
+    if (lastDiagKey.current !== snapshotKey) { lastDiagKey.current = snapshotKey; loadDiag(); }
+    return function () { diagRequest.current++; };
+  }, [open[0], props.sessionId, snapshotKey]);
+  if (!current && loading[0] && !error[0]) return React.createElement('div', { className: 'dsh-usage-row', 'aria-label': '本任务用量', 'data-usage-state': 'loading' },
+    React.createElement('span', { role: 'status' }, '正在读取用量…'));
+  if (!current && error[0]) return React.createElement('div', { className: 'dsh-usage-row', 'aria-label': '本任务用量', 'data-usage-state': 'error' },
+    React.createElement('span', { role: 'alert' }, '读取用量失败：' + error[0]),
+    React.createElement('button', { type: 'button', className: 'dsh-usage-retry', onClick: load }, '重试'));
+  if (!current) return React.createElement('div', { className: 'dsh-usage-row', 'aria-label': '本任务用量', 'data-usage-state': 'empty' },
+    React.createElement('span', null, '暂无用量的读取结果'));
+  if (current.configured === false) return React.createElement('div', { className: 'dsh-usage-row', 'aria-label': '本任务用量', 'data-usage-state': 'not-applicable' },
+    React.createElement('span', null, '本轮用量：不适用（当前场景不提供）'));
+  var roundCost = current.roundApplicable === true ? current.roundCost : null;
+  var sessionCost = current.sessionCost || current.cost || {};
+  var ops = current.operations, un = current.unmetered;
+  var toolText = ops && usageKnown(ops.used)
+    ? '工具调用 ' + ops.used + (ops.budget === 0 ? '/0' : usageKnown(ops.budget) ? '/' + ops.budget : ops.budget === null ? ' · 上限不限' : ' · 上限未知')
+    : '工具调用未知';
+  if (un && usageKnown(un.used)) {
+    toolText += ' · 未计量 ' + un.used + (un.budget === 0 ? '/0' : usageKnown(un.budget) ? '/' + un.budget : un.budget === null ? '/不限' : '/上限未知');
+  } else toolText += ' · 未计量未知';
+  if (current.receipts && usageKnown(current.receipts.total)) toolText += ' · 网站回执 ' + current.receipts.total;
+  else toolText += ' · 网站回执未知';
+  if (current.localTools && usageKnown(current.localTools.used)) toolText += ' · 本地工具 ' + current.localTools.used;
+  else toolText += ' · 本地工具未知';
+  var roundLine = roundCost ? '本轮用量：' + usageCostLine(roundCost) : null;
+  var sessionLine = (roundCost ? '会话累计：' : '会话累计（旧记录无法按轮拆分）：') + usageCostLine(sessionCost);
+  var sessions = sessionCost.sessions || [];
+  var breakdown = sessionCost.usageBreakdown || current.usageBreakdown || {};
+  var billing = sessionCost.billing || current.billing || { status: 'unknown' };
+  var layers = current.layers || {};
+  var kLayer = layers.knowledge || {};
+  var toolLayer = layers.tools || {};
+  var mcpLayer = layers.mcp || { servers: [] };
+  var diagMatches = diag[0] && diagFor[0] === (current.snapshotAt || current.dataUpdatedAt || null) && !diagLoading[0] && !diagError[0];
+  var diagTitle = diagMatches ? '本次模型输入' : '上次读取';
+  var diagWhen = diag[0] && diag[0].at ? ' · ' + usageAt(diag[0].at) : '';
+  var layerCount = function (value) { return value === null || value === undefined ? '未知' : String(value); };
   return React.createElement('div', { className: 'dsh-usage-row', 'aria-label': '本任务用量' },
-    // 工具调用与网站回执分开显示：工具调用数是预算计数，回执数才是真落库的目标请求；
-    // 用宿主 shell 发出去的请求不进回执，这一列让差异看得见（第 8.2 节）。
-    React.createElement('span', null, '工具调用 ' + ops.used + (ops.budget == null ? ' · 未设上限' : '/' + ops.budget) + (un.budget ? '（未计量 ' + un.used + '/' + un.budget + '）' : '') + ' · 网站回执 ' + receipts.total + ' · 本地工具 ' + local.used),
-    React.createElement('span', null, model),
+    React.createElement('span', null, toolText),
+    roundLine ? React.createElement('span', { 'data-usage-scope': 'round' }, roundLine) : null,
+    React.createElement('span', { 'data-usage-scope': 'session' }, sessionLine),
     React.createElement('span', null, '用时 ' + usageDuration(current.elapsedSeconds)),
     current.refused ? React.createElement('span', { role: 'status', title: current.refused.message || '' }, '上次生成未发出（' + (current.refused.code || '已拒绝') + '）') : null,
-    React.createElement('button', { type: 'button', 'aria-expanded': open[0], onClick: function () { var next = !open[0]; open[1](next); if (next && !diag[0]) loadDiag(); } }, open[0] ? '收起明细' : '明细'),
-    error[0] ? React.createElement('span', { role: 'alert' }, error[0]) : null,
+    error[0] ? React.createElement('span', { role: 'alert' }, '刷新失败（保留上次成功数据）：' + error[0], React.createElement('button', { type: 'button', className: 'dsh-usage-retry', onClick: load }, '重试')) : null,
+    React.createElement('button', { type: 'button', 'aria-expanded': open[0], onClick: function () { var next = !open[0]; open[1](next); if (next) { lastDiagKey.current = snapshotKey; loadDiag(); } } }, open[0] ? '收起明细' : '明细'),
     open[0] ? React.createElement('div', { className: 'dsh-usage-detail' },
-      React.createElement('div', null, '输入 ' + (cost.inputTokens ?? '未知') + ' · 输出 ' + (cost.outputTokens ?? '未知') + ' · 缓存读 ' + (cost.cacheReadTokens ?? '未知')),
+      React.createElement('div', null, '输入 ' + usageCount(breakdown.inputTokens ?? sessionCost.inputTokens) + ' · 输出 ' + usageCount(breakdown.outputTokens ?? sessionCost.outputTokens) +
+        ' · 缓存读 ' + usageCount(breakdown.cacheReadTokens ?? sessionCost.cacheReadTokens) + ' · 缓存写 ' + usageCount(breakdown.cacheWriteTokens ?? sessionCost.cacheWriteTokens)),
+      React.createElement('div', null, '费用：' + (billing.status === 'known' && billing.estimate != null ? billing.estimate : '未知') + ' · ' + (billing.reason || '金额未核实；没有供应商账单或单价样本，不显示已扣费或零')),
+      current.costBasis === 'session-only' ? React.createElement('div', null, '这是一条无法按轮拆分的旧记录，只显示会话累计。') : null,
+      current.unattributedCalls > 0 ? React.createElement('div', null, '跨轮无法归属的调用：' + current.unattributedCalls + ' 条') : null,
+      React.createElement('div', null, '资料：允许 ' + (kLayer.allowed === true ? '是' : kLayer.allowed === false ? '否' : '未知') +
+        ' · 可用 ' + (kLayer.available === true ? '是' : kLayer.available === false ? '否' : '未知') +
+        ' · 已提供 ' + layerCount(kLayer.provided) + ' · 已调用 ' + layerCount(kLayer.called) +
+        ' · 已返回 ' + layerCount(kLayer.returned) + ' · 已引用 ' + (kLayer.referenced == null ? '未知' : layerCount(kLayer.referenced))),
+      React.createElement('div', null, '通用工具：允许 未知 · 已提供 未知 · 已调用 ' + layerCount(toolLayer.called) +
+        ' · 已返回 ' + layerCount(toolLayer.returned) + ' · 已引用 未知'),
+      (mcpLayer.servers || []).length ? React.createElement('div', null, (mcpLayer.servers || []).map(function (server) {
+        return server.server + '：状态未知 · 调用 ' + layerCount(server.called) + ' · 返回 ' + layerCount(server.returned);
+      }).join('；')) : React.createElement('div', null, 'MCP：状态未知（未记录到服务）'),
       sessions.length ? React.createElement('div', null, sessions.map(function (row) {
-        return (row.role === 'main' ? '主任务' : '子任务 ' + String(row.sessionId).slice(0, 8)) + '：调用 ' + row.modelCalls + '，工具 ' + row.toolCalls + (row.totalTokens != null ? '，' + row.totalTokens + ' tokens' : '，用量未知');
+        return (row.role === 'main' ? '主任务' : '子任务 ' + String(row.sessionId).slice(0, 8)) + '：调用 ' + usageCount(row.modelCalls) + '，工具 ' + usageCount(row.toolCalls) + (row.totalTokens != null ? '，' + row.totalTokens + ' tokens' : '，用量未知');
       }).join('；')) : null,
-      cost.unavailableSessions ? React.createElement('div', null, '有 ' + cost.unavailableSessions + ' 个会话的用量暂不可读') : null,
-      // 高级诊断「本次模型输入」：分项列出固定说明、工具定义、任务事实、用户消息和历史。
+      usageKnown(sessionCost.unavailableSessions) && sessionCost.unavailableSessions > 0 ? React.createElement('div', null, '有 ' + sessionCost.unavailableSessions + ' 个会话的用量暂不可读') : null,
       React.createElement('div', { className: 'dsh-usage-diagnostics', 'aria-label': '本次模型输入' },
-        React.createElement('strong', null, '本次模型输入'),
+        React.createElement('strong', null, diagTitle + diagWhen),
         diag[0] ? React.createElement('div', { className: 'dsh-usage-diag-items' }, (diag[0].items || []).map(function (item) {
           return React.createElement('span', { key: item.name }, item.label + ' ' + item.bytes + ' 字节');
-        })) : React.createElement('small', null, '正在读取…'),
+        })) : null,
+        diagLoading[0] ? React.createElement('small', { role: 'status' }, '正在刷新模型输入分项…') : null,
+        !diag[0] && !diagLoading[0] && !diagError[0] ? React.createElement('small', null, '尚未读取模型输入分项') : null,
         diag[0] ? React.createElement('small', null, '合计 ' + diag[0].total + ' 字节 · ' + (diag[0].note || '')) : null,
-        diagError[0] ? React.createElement('small', { role: 'alert' }, diagError[0]) : null),
-      React.createElement('small', null, '金额未知时不显示为零；缓存计入总数，历史压缩后重读按实际计费。')) : null);
+        diagError[0] ? React.createElement('small', { role: 'alert' }, '读取模型输入分项失败：' + diagError[0],
+          React.createElement('button', { type: 'button', className: 'dsh-usage-retry', onClick: loadDiag }, '重试')) : null),
+      React.createElement('small', null, '未知用量不显示为零；费用口径与金额未核实时保持未知。')) : null);
 }
 // 知识库入口（v6 第 5.6 节）：只有一个布尔开关；用途说明固定；不加载整库。
 // 测试内容（v6 第 4.3/5.5 节）：折叠区选择 17 项；默认全选由 AI 挑选相关项；全不选=只分析已添加内容。
@@ -4345,15 +4431,16 @@ function AccountsSection(props) {
     error[0] ? React.createElement('p', { role: 'alert' }, error[0]) : null);
 }
 function taskStatusLabel(current, policy) {
+  if (current && current.stopState && current.stopState.requested) return current.stopState.label || '正在停止…';
   if (policy?.pendingChange) return '等待你确认';
   // 任务状态词表（v6 第 8.2 节）：准备 / 运行 / 等待信息 / 暂停中 / 已暂停 / 已完成 / 失败。
   switch (current.phase) {
     case 'preparing': return '准备中';
-    case 'running': return '本轮进行中';
+    case 'running': return current.agentRunning === true ? '本条回复生成中 · 任务进行中' : '本条回复已完成 · 任务仍在运行';
     case 'idle': return '本轮已结束';
     case 'waiting-info': return '等待你确认';
     case 'pausing': return '正在停止…';
-    case 'paused': return '已停止';
+    case 'paused': return (policy && policy.cancelled === true && current.agentRunning) ? '正在停止…' : '已停止';
     case 'completed': return '本轮已完成';
     case 'failed': return '本轮失败';
     default: break;
@@ -5130,6 +5217,216 @@ function chatNeedsPolling(live) {
   return !!live.policy && ['preparing', 'running', 'pausing'].includes(live.phase);
 }
 
+var EXECUTION_MODE_OPTIONS = [['normal','普通'],['collaborative','协作']];
+function executionModeLabel(value){return value==='collaborative'?'协作':'普通';}
+function validExecutionMode(value){return value==='normal'||value==='collaborative'?value:null;}
+function executionModeFromResult(result){
+  if(!result||result.ok===false)return null;
+  var values=[result.executionMode,result.planner&&result.planner.executionMode,
+    result.policy&&result.policy.executionMode,result.options&&result.options.executionMode];
+  for(var i=0;i<values.length;i+=1){var value=validExecutionMode(values[i]);if(value)return value;}
+  return null;
+}
+function publishExecutionMode(sessionId,value){
+  if(!sessionId||!validExecutionMode(value))return;
+  try{
+    if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent!=='undefined')
+      window.dispatchEvent(new CustomEvent('saker-execution-mode-changed',{detail:{sessionId:sessionId,value:value}}));
+  }catch(_error){}
+}
+function confirmedNonBlankSession(live,slotProps){
+  if(slotProps&&slotProps.blank===false)return true;
+  if(live&&live.blank===false)return true;
+  var metadata=live&&live.projectionValues&&live.projectionValues.sessionListMetadata;
+  return !!(metadata&&metadata.blank===false);
+}
+function ExecutionModeChip(props){
+  var sessionId=String(props.sessionId||'');
+  var state=useState({phase:sessionId?'loading':'idle',value:null,error:'',saving:false,meta:null});
+  var retryState=useState(0);
+  var current=state[0];
+  var mounted=useRef(false), revision=useRef(0), sessionRef=useRef(sessionId), pending=useRef(false);
+  useEffect(function(){
+    mounted.current=true;
+    return function(){mounted.current=false;revision.current+=1;};
+  },[]);
+  useEffect(function(){
+    mounted.current=true;sessionRef.current=sessionId;pending.current=false;
+    var active=true;
+    function accept(token){
+      return mounted.current&&active&&sessionRef.current===sessionId&&revision.current===token;
+    }
+    function applyResult(result,fallbackError){
+      var value=executionModeFromResult(result);
+      if(!value)throw Error(fallbackError||'未读取到执行模式');
+      var meta={policyRev:result.policy&&result.policy.policyRev,
+        settingsRevision:result.settingsView&&result.settingsView.settingsRevision};
+      return {value:value,meta:meta};
+    }
+    function load(announce){
+      if(!sessionId){state[1]({phase:'idle',value:null,error:'',saving:false,meta:null});return Promise.resolve();}
+      var token=++revision.current;
+      if(announce)state[1](function(previous){return Object.assign({},previous,{phase:previous.value?'ready':'loading',error:''});});
+      return api('task.status',{sessionId:sessionId}).then(function(result){
+        if(!accept(token))return;
+        var applied=applyResult(result,'未读取到执行模式');
+        state[1](function(previous){return {phase:'ready',value:applied.value,error:'',saving:false,meta:applied.meta};});
+        publishExecutionMode(sessionId,applied.value);
+      }).catch(function(failure){
+        if(!accept(token))return;
+        state[1](function(previous){return Object.assign({},previous,{phase:previous.value?'ready':'error',
+          error:'读取失败 · 重试'+(failure&&failure.message?'（'+failure.message+'）':''),saving:false});});
+      });
+    }
+    if(!sessionId){state[1]({phase:'idle',value:null,error:'',saving:false,meta:null});return undefined;}
+    load(true);
+    function onPublished(event){
+      var detail=event&&event.detail;
+      if(!detail||detail.sessionId!==sessionId||!validExecutionMode(detail.value)||pending.current)return;
+      state[1](function(previous){return Object.assign({},previous,{phase:'ready',value:detail.value,error:'',saving:false});});
+    }
+    function refreshOnReturn(){
+      if(document&&document.visibilityState==='hidden')return;
+      if(!pending.current)load(false);
+    }
+    var hasWindow=typeof window!=='undefined',hasDocument=typeof document!=='undefined';
+    if(hasWindow){window.addEventListener('saker-execution-mode-changed',onPublished);window.addEventListener('focus',refreshOnReturn);}
+    if(hasDocument)document.addEventListener('visibilitychange',refreshOnReturn);
+    return function(){
+      active=false;revision.current+=1;sessionRef.current='';pending.current=false;
+      if(hasWindow){window.removeEventListener('saker-execution-mode-changed',onPublished);window.removeEventListener('focus',refreshOnReturn);}
+      if(hasDocument)document.removeEventListener('visibilitychange',refreshOnReturn);
+    };
+  },[sessionId,retryState[0]]);
+  function change(event){
+    var next=event.target.value;
+    if(!sessionId||pending.current||!validExecutionMode(next))return;
+    var target=sessionId,previousValue=current.value,token=++revision.current;
+    pending.current=true;
+    state[1](function(previous){return Object.assign({},previous,{saving:true,error:''});});
+    function accept(){return mounted.current&&sessionRef.current===target&&revision.current===token;}
+    function readBack(reason){
+      return api('task.status',{sessionId:target}).then(function(status){
+        if(!accept())return null;
+        var value=executionModeFromResult(status);
+        if(!value)throw Error('未能确认当前执行模式');
+        var meta={policyRev:status.policy&&status.policy.policyRev,
+          settingsRevision:status.settingsView&&status.settingsView.settingsRevision};
+        var message=value===next?'':(reason||('未按预期生效：当前实际为'+executionModeLabel(value)));
+        state[1]({phase:'ready',value:value,error:message,saving:false,meta:meta});
+        publishExecutionMode(target,value);
+        return value;
+      }).catch(function(failure){
+        if(!accept())return null;
+        state[1](function(previous){return Object.assign({},previous,{phase:previousValue?'ready':'error',
+          value:previousValue,error:'未生效：未能确认当前执行模式'+(failure&&failure.message?'（'+failure.message+'）':''),saving:false});});
+        return null;
+      }).finally(function(){if(accept())pending.current=false;});
+    }
+    var payload={sessionId:target,executionMode:next};
+    if(current.meta&&Number.isInteger(current.meta.policyRev))payload.expectedPolicyRev=current.meta.policyRev;
+    else if(current.meta&&Number.isInteger(current.meta.settingsRevision))payload.expectedSettingsRevision=current.meta.settingsRevision;
+    api('task.execution-mode',payload).then(function(result){
+      if(!accept())return null;
+      if(!result||result.ok===false)throw Error((result&&result.error)||'切换执行模式失败');
+      var effective=executionModeFromResult(result);
+      if(!effective)return readBack();
+      if(effective!==next)return readBack('未按预期生效：当前实际为'+executionModeLabel(effective));
+      var meta={policyRev:result.policy&&result.policy.policyRev,
+        settingsRevision:result.settingsView&&result.settingsView.settingsRevision,
+        previousPolicyRev:payload.expectedPolicyRev,previousSettingsRevision:payload.expectedSettingsRevision};
+      state[1]({phase:'ready',value:effective,error:'',saving:false,meta:meta});
+      publishExecutionMode(target,effective);
+      pending.current=false;
+      return effective;
+    }).catch(function(failure){
+      if(!accept())return;
+      pending.current=false;
+      state[1](function(previous){return Object.assign({},previous,{phase:previousValue?'ready':(previous.value?'ready':'error'),
+        value:previousValue,error:'未生效：'+(failure&&failure.message||String(failure)),saving:false});});
+      return null;
+    });
+  }
+  var value=current.value;
+  if(current.phase==='loading'&&!value)return React.createElement('label',{className:'dsh-chat-chip saker-execution-mode',title:'执行模式：读取中'},
+    React.createElement('span',{className:'saker-execution-mode-label'},'执行模式'),
+    React.createElement('select',{'aria-label':'执行模式',disabled:true,value:''},React.createElement('option',{value:''},'读取中')));
+  if(current.phase==='error'&&!value)return React.createElement('span',{className:'dsh-chat-chip saker-execution-mode saker-execution-error',role:'alert'},
+    React.createElement('span',{className:'saker-execution-mode-label'},'执行模式'),
+    React.createElement('span',null,'读取失败 · 重试'),
+    React.createElement('button',{type:'button',onClick:function(){state[1]({phase:'loading',value:null,error:'',saving:false,meta:null});retryState[1](function(previous){return previous+1;});}},'重试'));
+  return React.createElement('label',{className:'dsh-chat-chip saker-execution-mode',title:'执行模式：普通 / 协作'},
+    React.createElement('span',{className:'saker-execution-mode-label'},'执行模式'),
+    React.createElement('select',{'aria-label':'执行模式',value:value||'normal',disabled:current.saving||!value,onChange:change},EXECUTION_MODE_OPTIONS.map(function(item){
+      return React.createElement('option',{key:item[0],value:item[0]},item[1]);
+    })),
+    current.saving?React.createElement('span',{role:'status',className:'saker-execution-saving'},'保存中…'):null,
+    current.error?React.createElement('span',{role:'alert',className:'saker-execution-error'},current.error):null);
+}
+function ExecutionModeEntry(slotProps){
+  var sessionId=String(slotProps&&(slotProps.sessionId||slotProps.session&&(slotProps.session.sessionId||slotProps.session.id))||'');
+  if(!sessionId||typeof slotProps.useSessions!=='function')return null;
+  var live=slotProps.useSessions(function(sessions){return sessions.byId[sessionId];});
+  if(!live||!confirmedNonBlankSession(live,slotProps))return null;
+  var preset=live.agentPreset||live.projectionValues&&live.projectionValues.agentPreset||'';
+  if(preset!=='pentest')return null;
+  return React.createElement(ExecutionModeChip,{key:'saker-exec-'+sessionId,sessionId:sessionId});
+}
+function RoleProgressStrip(props){
+  var planner=props.planner||{};
+  var text='任务：'+(planner.status||'规划中');
+  return React.createElement('button',{type:'button',className:'dsh-chat-status-chip saker-role-strip'+(props.active?' is-active':''),title:'查看当前目标、证据缺口和下一步',onClick:props.onClick},
+    React.createElement('span',{className:'dsh-chat-status-text'},text));
+}
+function knownCount(value){return typeof value==='number'&&Number.isFinite(value)?String(value):'未知';}
+function ActiveTaskCard(props){
+  var task=props.planner&&props.planner.activeTask;
+  var target=props.planner&&props.planner.currentTarget;
+  return React.createElement('div',{className:'saker-role-card','data-saker-role-card':'active-task'},
+    React.createElement('strong',null,'当前目标：'+(target||(task&&task.target)||'未登记')),
+    task?React.createElement('p',null,'当前工作：'+(task.objective||task.moduleId||'')):React.createElement('p',null,'当前工作：等待生成下一项任务'),
+    task&&task.expectedSignal?React.createElement('p',null,'完成信号：'+task.expectedSignal):null,
+    task&&Array.isArray(task.evidenceRequired)&&task.evidenceRequired.length?React.createElement('p',null,'需要证据：'+task.evidenceRequired.join('、')):null,
+    React.createElement('p',{className:'saker-panel-hint'},'下一步：'+(props.planner&&props.planner.nextStep||'继续推进当前目标')));
+}
+function WorkerSummary(props){
+  var workers=props.planner&&props.planner.workers||{};
+  return React.createElement('div',{className:'saker-role-card','data-saker-role-card':'workers'},
+    React.createElement('strong',null,'执行摘要'),
+    React.createElement('p',null,'进行中 '+knownCount(workers.active)),
+    React.createElement('p',{className:'saker-panel-hint'},'只显示结构化摘要和只读执行记录，不打开子会话聊天入口。'));
+}
+function EvidenceProgress(props){
+  var progress=props.planner&&props.planner.evidenceProgress;
+  var data=progress&&typeof progress==='object'?progress:{};
+  return React.createElement('div',{className:'saker-role-card','data-saker-role-card':'evidence-progress'},
+    React.createElement('strong',null,'证据进度'),
+    React.createElement('p',null,'回执 '+knownCount(data.receipts)+' · 覆盖 '+knownCount(data.covered)+' · 缺口 '+knownCount(data.gaps)+' · 独立复核 '+knownCount(data.review)),
+    React.createElement('p',{className:'saker-panel-hint'},'已完成 '+knownCount(data.successful)+' · 受阻 '+knownCount(data.blocked)+' · 待补证 '+knownCount(data.failed)));
+}
+function TargetRotationCard(props){
+  var rotation=props.planner&&props.planner.targetRotation||{};
+  var targets=Array.isArray(rotation.targets)?rotation.targets:[];
+  var shown=targets.slice(0,8),remaining=targets.length-shown.length;
+  var stateLabels={queued:'待测',active:'进行中',running:'进行中',blocked:'受阻',exhausted:'已覆盖',covered:'已覆盖',complete:'已完成'};
+  return React.createElement('div',{className:'saker-role-card','data-saker-role-card':'target-rotation'},
+    React.createElement('strong',null,'目标切换'),
+    React.createElement('p',null,'当前目标：'+(rotation.currentTarget||'未登记')),
+    targets.length?React.createElement('ul',{className:'saker-role-target-list'},shown.map(function(target){
+      return React.createElement('li',{key:target.targetId},target.target+' · '+(stateLabels[target.state]||'未知')+(target.reason?' · '+target.reason:''));
+    })):React.createElement('p',{className:'saker-panel-hint'},'尚无已登记目标'),
+    remaining>0?React.createElement('p',{className:'saker-panel-hint'},'另有 '+remaining+' 个目标未展开（共 '+targets.length+' 个）'):null);
+}
+function RoleDetailPanel(props){
+  if(!props.planner)return null;
+  return React.createElement('div',{className:'saker-role-detail','aria-label':'执行摘要'},
+    React.createElement('p',{className:'saker-panel-hint'},'执行模式：'+executionModeLabel(props.executionMode||props.planner.executionMode)),
+    React.createElement(ActiveTaskCard,{planner:props.planner}),
+    React.createElement(WorkerSummary,{planner:props.planner}),
+    React.createElement(EvidenceProgress,{planner:props.planner}),
+    React.createElement(TargetRotationCard,{planner:props.planner}));
+}
+
 function ChatSetup(props) {
   var state=useState(null), busy=useState(false), notice=useState(''), error=useState(''), panel=useState(props.embeddedSettings?'settings':null);
   // 「继续其他检查」只关掉本会话这一条提示，不改变任何任务状态（v6 第 5.2 节）。
@@ -5160,6 +5457,7 @@ function ChatSetup(props) {
   // 宿主场景 chip 与 Saker 的场景上下文是两个插件；chip 选中后广播，
   // 让“测试文档/开始检查”立即按新场景渲染，不用等任务刷新。
   var hostScene=useState(typeof window!=='undefined'&&window.__sakerSelectedScene?String(window.__sakerSelectedScene):'');
+  var confirmedExecutionMode=useState(null);
   function draftStorageKey(kind){return 'saker.chat.draft.'+kind+'.'+props.sessionId;}
   function readDraftStorage(kind){try{var value=window.localStorage.getItem(draftStorageKey(kind));var parsed=value?JSON.parse(value):null;return parsed&&typeof parsed==='object'?parsed:null;}catch(_error){return null;}}
   function writeDraftStorage(kind,value){try{if(value&&Object.keys(value).length)window.localStorage.setItem(draftStorageKey(kind),JSON.stringify(value));else window.localStorage.removeItem(draftStorageKey(kind));}catch(_error){/* localStorage unavailable: keep the in-memory draft */}}
@@ -5197,6 +5495,17 @@ function ChatSetup(props) {
     }
     readError[1](rawMessage);});}
   useEffect(function(){mounted.current=true;load(0);return function(){mounted.current=false;request.current++;clearTimeout(retryTimer.current);};},[props.sessionId]);
+  useEffect(function(){
+    confirmedExecutionMode[1](null);
+    if(typeof window==='undefined'||typeof window.addEventListener!=='function')return undefined;
+    function onMode(event){
+      var detail=event&&event.detail;
+      if(!detail||String(detail.sessionId||'')!==String(props.sessionId||'')||!validExecutionMode(detail.value))return;
+      confirmedExecutionMode[1](detail.value);
+    }
+    window.addEventListener('saker-execution-mode-changed',onMode);
+    return function(){window.removeEventListener('saker-execution-mode-changed',onMode);};
+  },[props.sessionId]);
   useEffect(function(){
     if(props.embeddedSettings||!props.sessionId)return;
     var current=true;
@@ -5243,7 +5552,8 @@ function ChatSetup(props) {
     return api(endpoint,Object.assign({sessionId:props.sessionId},payload||{})).then(function(result){if(!result.ok)throw Error(chatError(result));
       if(endpoint==='task.continue')decisionNote[1]('');
       if(endpoint==='task.new-round')return api('task.choose',Object.assign({sessionId:props.sessionId},payload.preferences)).then(function(value){if(!value.ok)throw Error(chatError(value));return payload.preferences?.scenario==='project'?api('task.scenario',{sessionId:props.sessionId,scenario:'project'}):value;}).then(function(value){if(!value.ok)throw Error(chatError(value));notice[1]('已有记录已保留。请填写新的测试内容。');});
-      notice[1](({'task.continue':'已确认，正在继续','task.cancel':'已停止本轮','chat.defaults':'已保存为新会话默认'}[endpoint])||'设置已保存');})
+      if(result.notEffective===true||result.applied===false)throw Error('未生效：'+(result.notEffectiveReason||result.error||'保存后回读与请求不一致'));
+      notice[1](({'task.continue':'已确认，正在继续','task.cancel':'正在停止…','chat.defaults':'已保存为新会话默认'}[endpoint])||'设置已保存');})
       .catch(function(failure){error[1](failure.message);if(opts&&opts.propagate)throw failure;})
       .finally(function(){saving.current=false;busy[1](false);return load();});
   }
@@ -5277,8 +5587,13 @@ function ChatSetup(props) {
   // A blank composer still has a real session: keep its scene and editable
   // preferences, while withholding execution state from a reused host draft.
   var current=state[0];
-  if(props.blank&&!props.embeddedSettings&&current)current={options:current.options,choice:current.choice,scene:current.scene,hostWorkerLimit:current.hostWorkerLimit,defaults:current.defaults,settingsView:current.settingsView};
+  if(props.blank&&!props.embeddedSettings&&current)current={options:current.options,choice:current.choice,scene:current.scene,hostWorkerLimit:current.hostWorkerLimit,hostWorkerInfo:current.hostWorkerInfo,defaults:current.defaults,settingsView:current.settingsView};
+  useEffect(function(){
+    if(current&&current.stopState&&current.stopState.confirmed&&notice[0]==='正在停止…')notice[1]('');
+  },[current&&current.stopState&&current.stopState.state]);
   var policy=current&&current.policy, options=current&&current.options||{}, overview=current&&current.overview, mode=policy?policy.mode:current&&current.choice||'regular';
+  var planner=current&&current.planner;
+  var executionMode=confirmedExecutionMode[0]||(current&&current.executionMode)||(planner&&planner.executionMode)||(policy&&policy.executionMode)||(options&&options.executionMode)||(current&&current.defaults&&current.defaults.executionMode)||'normal';
   var settingsSnapshot=current&&current.settingsView, settingsEffective=settingsSnapshot&&settingsSnapshot.effective||{};
   var scene=current&&current.scene;
   // Saker no longer creates case-test or competition scenes. Old records stay
@@ -5295,9 +5610,11 @@ function ChatSetup(props) {
   var interaction=settingsEffective.interaction||(policy?policy.interaction:options.interaction)||'auto', workers=Number.isInteger(settingsEffective.workers)?settingsEffective.workers:(policy?policy.workerLimit:options.workers??2), reporting=chatReporting(settingsEffective.interaction?settingsEffective:(policy||options)), cooperation=cooperationValue(interaction);
   var explainValue=settingsEffective.explain===true||(policy?policy.explain===true:options.explain===true);
   var takeoverTerminal=!policy||policy.cancelled||policy.planComplete||['cancelled','plan_complete','queue_complete','first_verified_rce','first_verified_high','time_budget_exhausted','tool_budget_exhausted'].indexOf(current&&current.reason)>=0||String(current&&current.reason||'').startsWith('model_budget:')||(current&&current.stopped&&['turn_ended','paused:needs-user'].indexOf(current.reason)<0);
-  var hostWorkerLimit=current&&Number.isInteger(current.hostWorkerLimit)?current.hostWorkerLimit:16;
+  var hostWorkerInfo=current&&current.hostWorkerInfo||{};
+  var hostWorkerKnown=hostWorkerInfo.known===true||(current&&Number.isInteger(current.hostWorkerLimit)&&hostWorkerInfo.known!==false);
+  var hostWorkerLimit=hostWorkerKnown&&current&&Number.isInteger(current.hostWorkerLimit)?current.hostWorkerLimit:0;
   if(workers>hostWorkerLimit)workers=hostWorkerLimit;
-  var workerOptions=[0,1,2,4,8,16].filter(function(value){return value<=hostWorkerLimit;});
+  var workerOptions=[0,1,2,4,8,16].filter(function(value){return value===0||(hostWorkerKnown&&value<=hostWorkerLimit);});
   var labels={regular:'常规测试',nday:'Nday发现','0day':'0Day挖掘'};
   function changeScenario(next){
     if(!next||next===activeScenario)return Promise.resolve();
@@ -5470,9 +5787,10 @@ function ChatSetup(props) {
     :methodChoice[0]===undefined?'会话模式：读取中…'
       :'会话模式：'+analysisReferenceLabel(selectionLocked[0]&&activeMethodSelection[0]||methodChoice[0],methodCatalog[0]);
   var compactStatusText=policy?taskStatusLabel(current,policy):current&&current.agentRunning?'运行中':'';
+  var stopState=current&&current.stopState||null;
   var taskBudgetCaps=[['minutes','时间',' 分钟'],['toolCalls','工具调用',' 次'],['modelCalls','模型调用',' 次'],['tokens','token',''],['unmeteredToolCalls','未计量通道',' 次']].filter(function(item){return policy&&policy.budget&&policy.budget[item[0]]!==null&&policy.budget[item[0]]!==undefined;}).map(function(item){return item[1]+' '+policy.budget[item[0]]+item[2];});
   var hasTaskBudgetCaps=taskBudgetCaps.length>0;
-  var showTaskDetailsEntry=!!(policy&&(hasTaskBudgetCaps||policy.awaitingConfirmation||policy.blocker||policy.modelBudgetBlock));
+  var showTaskDetailsEntry=!!(policy&&(hasTaskBudgetCaps||policy.awaitingConfirmation||policy.blocker||policy.modelBudgetBlock))||!!(stopState&&stopState.requested);
   var taskDetailsEntryText=hasTaskBudgetCaps?'任务上限':(policy&&policy.modelBudgetBlock?'解除模型限制':(policy&&policy.awaitingConfirmation?'等待确认':'任务详情'));
   function loadComponents(){
     var revision=++componentReq.current;
@@ -5585,6 +5903,9 @@ function ChatSetup(props) {
         notice[0]?React.createElement('small',{role:'status'},notice[0]):Object.keys(draftChanges()).length?React.createElement('small',{role:'status'},'尚未保存'):null):null));
   return React.createElement('section',{ref:overlayRoot,'aria-label':'聊天任务设置',className:'dsh-chat-setup'},
     React.createElement('div',{className:'dsh-chat-compact-bar',role:'toolbar','aria-label':'Saker 快捷操作'},
+      stopState&&stopState.requested?React.createElement('button',{type:'button',className:'dsh-chat-status-chip saker-stop-state'+(stopState.pending?' is-active':''),title:'停止来源：'+(stopState.sourceLabel||'未知'),disabled:busy[0]||(stopState.pending&&stopState.source!=='host-user-stop'&&stopState.state!=='unconfirmed'),onClick:function(){if(stopState.pending&&(stopState.source==='host-user-stop'||stopState.state==='unconfirmed'))return run('task.cancel');return openTaskDetails();}},
+        React.createElement('span',{className:'dsh-chat-status-text'},(stopState.label||'')+(stopState.sourceLabel?' · '+stopState.sourceLabel:'')+(stopState.pending&&(stopState.source==='host-user-stop'||stopState.state==='unconfirmed')?' · 停止全部':''))):null,
+      planner&&executionMode==='collaborative'?React.createElement(RoleProgressStrip,{planner:planner,active:taskDetailsOpen[0],onClick:openTaskDetails}):null,
       showTaskDetailsEntry?React.createElement('button',{ref:statusButton,type:'button',className:'dsh-chat-status-chip'+(taskDetailsOpen[0]?' is-active':''),title:'查看当前上限与任务信息',onClick:openTaskDetails},
         React.createElement('span',{className:'dsh-chat-status-text'},taskDetailsEntryText)):null,
       React.createElement('button',{ref:openButton,type:'button',className:open[0]?'dsh-chat-toolbar-button saker-ui-btn is-active':'dsh-chat-toolbar-button saker-ui-btn','aria-expanded':open[0],title:'查看、编辑或插入提示词模板',onClick:openPromptPanel},React.createElement(ChatIcon,{name:'prompt'}),'提示词模板'),
@@ -5596,10 +5917,13 @@ function ChatSetup(props) {
           overview?React.createElement('p',{className:'dsh-chat-task-detail-scope'},'范围：'+taskScopeDisplay(overview.scope,policy.target)):null,
           overview?React.createElement('p',{className:'dsh-chat-task-detail-stats'},'资产 '+(overview.counts&&overview.counts.assets||0)+' · 请求/回执 '+(overview.counts&&overview.counts.receipts||0)+' · 并行任务 '+(overview.counts&&overview.counts.runningWorkers||0)):null,
           React.createElement('p',{className:'dsh-chat-task-detail-stats'},'当前上限：'+(hasTaskBudgetCaps?taskBudgetCaps.join(' · '):'不限')),
+          React.createElement('p',{className:'dsh-chat-task-detail-stats'},'宿主子代理上限：'+(hostWorkerKnown?String(hostWorkerLimit):'未读取到'+(hostWorkerInfo.reason?'（'+hostWorkerInfo.reason+'）':''))),
           policy.modelBudgetBlock?React.createElement('p',{role:'alert'},policy.modelBudgetBlock.message):null,
+          planner&&executionMode==='collaborative'?React.createElement(RoleDetailPanel,{planner:planner,executionMode:executionMode}):null,
           React.createElement(ChatComponentSummary,{info:componentInfo[0],error:componentError[0]}),
           React.createElement(ChatRoleSummary,{info:roleInfo[0],error:roleError[0]}),
           React.createElement('div',{className:'dsh-chat-actions'},React.createElement('button',{type:'button',disabled:busy[0]||(!hasTaskBudgetCaps&&!policy.modelBudgetBlock),onClick:function(){return run('task.budget',{minutes:null,toolCalls:null,modelCalls:null,tokens:null,unmeteredToolCalls:null});}},'取消全部限制'),
+            stopState&&stopState.pending?React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.cancel');}},'停止全部'):null,
             React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){inlineAssetView[1](!inlineAssetView[0]);}},'查看资产'),
             policy.manualTakeover&&policy.manualTakeover.active?React.createElement('button',{type:'button',disabled:busy[0]||current.agentRunning,onClick:function(){return run('task.takeover-resume',{expectedPolicyRev:policy.policyRev});}},'继续测试'):null,
             !(policy.manualTakeover&&policy.manualTakeover.active)&&current.browserTakeover&&current.browserTakeover.open&&!takeoverTerminal?React.createElement('button',{type:'button',disabled:busy[0],onClick:function(){return run('task.takeover',{expectedPolicyRev:policy.policyRev});}},'我来操作'):null,
@@ -5637,7 +5961,7 @@ function ChatHeroPromptEntry(props) {
   var preset=props.useProjection('agentPreset')||live?.agentPreset||live?.projectionValues?.agentPreset;
   var openState=useState(false), open=openState[0], setOpen=openState[1];
   var openButton=useRef(null), promptInsertion=useRef(null);
-  if(live?.blank===false||props.blank===false||!sessionId||preset!=='pentest')return null;
+  if(confirmedNonBlankSession(live,props)||!sessionId||preset!=='pentest')return null;
   function close(){
     setOpen(false);
     sakerFrame(function(){if(openButton.current)openButton.current.focus();});
@@ -5651,6 +5975,7 @@ function ChatHeroPromptEntry(props) {
     setOpen(next);
   }
   return React.createElement(React.Fragment,null,
+    React.createElement(ExecutionModeChip,{key:sessionId+'-hero-exec',sessionId:sessionId}),
     React.createElement('button',{ref:openButton,type:'button',
       className:open?'dsh-hero-prompt-button is-active':'dsh-hero-prompt-button',
       'aria-expanded':open,title:'查看、编辑或插入提示词模板',onClick:toggle},
@@ -5738,6 +6063,7 @@ function installChatSetupStyles() {
     + '.dsh-knowledge-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.12))}.dsh-knowledge-row>div{min-width:0;overflow-wrap:anywhere}'
     + '@media(max-width:760px){.dsh-settings-nav{overflow-x:auto;justify-content:flex-start}.dsh-settings-nav button{flex:0 0 auto}.dsh-chat-more:has(.dsh-settings-nav){width:calc(100vw - 24px)}}';
   style.textContent += '.dsh-chat-task-overview{margin-top:8px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));color:var(--dsw-alias-label-secondary,inherit)}.dsh-chat-task-overview p{margin:0 0 8px;overflow-wrap:anywhere}.dsh-chat-task-overview-actions,.dsh-chat-task-overview-pending{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.dsh-chat-task-overview-pending{margin-top:8px;color:var(--dsw-alias-label-primary,inherit)}';
+  style.textContent += '.saker-execution-mode{display:inline-flex;align-items:center;gap:4px;height:32px;padding:0 8px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));border-radius:6px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.055));color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:var(--dsh-content-font-size-secondary,0.93em)}.saker-execution-mode select{border:0;background:transparent;color:inherit;font:inherit;padding:0 2px;cursor:pointer}.saker-execution-error{color:var(--dsw-alias-state-error-primary,#c84040);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.saker-role-detail{display:grid;gap:8px;margin:8px 0}.saker-role-card{padding:8px 10px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));border-radius:8px;background:var(--dsw-alias-bg-l1,rgba(128,128,128,.03))}.saker-role-card p{margin:4px 0!important}.saker-role-target-list{margin:4px 0;padding-left:18px}.saker-role-target-list li{margin:2px 0;overflow-wrap:anywhere}';
   style.textContent += '.dsh-chat-target{display:block;margin:12px 0}.dsh-chat-target span{display:block;font-size:var(--dsh-content-font-size-secondary,0.93em);color:var(--dsw-alias-label-secondary,inherit);margin-bottom:4px}.dsh-chat-target input,.dsh-chat-target textarea{display:block;width:100%;min-width:0}.dsh-chat-target textarea{min-height:78px;resize:vertical;line-height:1.5}';
   style.textContent += '.dsh-chat-setup .dsh-chat-field,.dsh-task-workspace .dsh-chat-field{display:flex;flex-direction:column;align-items:stretch;gap:4px;min-width:0;margin:12px 0}.dsh-chat-setup .dsh-chat-field>span,.dsh-task-workspace .dsh-chat-field>span{display:block;margin:0;font-size:var(--dsh-content-font-size-secondary,0.93em);line-height:1.5;color:var(--dsw-alias-label-secondary,inherit)}.dsh-chat-setup .dsh-chat-field>input,.dsh-chat-setup .dsh-chat-field>textarea,.dsh-chat-setup .dsh-chat-field>select,.dsh-task-workspace .dsh-chat-field>input,.dsh-task-workspace .dsh-chat-field>textarea,.dsh-task-workspace .dsh-chat-field>select{display:block;width:100%;min-width:0;margin:0;box-sizing:border-box}.dsh-chat-setup .dsh-chat-field>textarea,.dsh-task-workspace .dsh-chat-field>textarea{min-height:76px;resize:vertical;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}.dsh-chat-more>.dsh-competition-body{flex:1 1 auto;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}.dsh-task-workspace>.dsh-competition-body{min-width:0}';
   style.textContent += '.dsh-worker-model{display:block;margin:12px 0}.dsh-worker-model summary{cursor:pointer;line-height:1.5}.dsh-worker-model label{display:inline-flex;align-items:center;gap:8px;margin:8px 0}.dsh-worker-model p{margin:8px 0}';
@@ -5758,6 +6084,7 @@ function installChatSetupStyles() {
     + '.dsh-chat-compact-bar>.dsh-chat-toolbar-button{flex:0 0 auto}.dsh-chat-compact-bar>.dsh-chat-compact-optional{display:inline-flex;flex:0 0 auto}.dsh-chat-compact-bar>.dsh-chat-more-button{margin-left:auto}'
     + '.dsh-chat-compact-menu{width:min(260px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px))}.dsh-chat-compact-menu-body{display:grid;gap:4px;padding:4px 0}.dsh-chat-compact-menu-body button{justify-content:flex-start;width:100%;text-align:left;border-color:transparent;background:transparent;height:36px;padding:0 10px}.dsh-chat-menu-advanced{border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16));padding-top:4px}.dsh-chat-menu-advanced summary{padding:8px 10px;cursor:pointer;color:var(--dsw-alias-label-secondary,inherit)}'
     + '.dsh-chat-task-detail{width:min(680px,var(--dsh-chat-overlay-width,100%),calc(100vw - 24px))}.dsh-chat-task-detail-body{display:flex;flex:1 1 auto;flex-direction:column;gap:8px;min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px 0 8px}'
+    + '.dsh-chat-task-detail-body>*{flex:0 0 auto;min-width:0}'
     + '.dsh-chat-task-detail-scope{margin:0;overflow-wrap:anywhere;line-height:1.5}.dsh-chat-task-detail-stats{margin:0;color:var(--dsw-alias-label-secondary,inherit)}'
     + '.dsh-chat-component-summary,.dsh-chat-role-summary{display:flex;flex:0 0 auto;flex-direction:column;gap:8px;min-height:0}.dsh-chat-component-details{flex:0 0 auto;min-height:0}.dsh-chat-component-details summary{cursor:pointer;line-height:1.5}.dsh-chat-component-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto;margin-top:8px;padding-left:8px}.dsh-chat-component-list p{margin:0;line-height:1.5;overflow-wrap:anywhere}'
     + '@media(max-width:800px){.dsh-chat-compact-bar{flex-wrap:wrap;max-height:72px;white-space:normal;row-gap:4px}.dsh-chat-setup .dsh-chat-method-chip{max-width:min(240px,52vw)}.dsh-chat-setup .dsh-chat-status-chip{max-width:180px}}'
@@ -6020,6 +6347,18 @@ function installChatSetupStyles() {
   style.textContent += '.dsh-chat-setup,.dsh-task-workspace,.dsh-chat-more,.dsh-prompt-drawer,.dsh-curation-dialog,.dsh-settings-layout,.dsh-materials-view,.dsh-knowledge-layout{font-size:var(--dsh-content-font-size,inherit)}'
     + '.dsh-task-workspace{padding:12px 16px 16px}'
     + '.dsh-prompt-full textarea{font-size:var(--dsh-content-font-size,inherit);min-height:160px;padding:8px}';
+  style.textContent += '.dsh-chat-compact-bar{height:auto;max-height:none;flex-wrap:wrap;white-space:normal;align-items:flex-start}'
+    + '.dsh-chat-compact-bar>*{min-width:0;max-width:100%}'
+    + '.saker-execution-mode{height:auto;min-height:32px;max-width:100%;flex-wrap:wrap;overflow-wrap:anywhere}'
+    + '.saker-execution-error{max-width:100%;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}'
+    + '.saker-execution-saving{color:var(--dsw-alias-label-secondary,inherit)}'
+    + '.dsh-chat-setup .dsh-chat-status-chip{max-width:min(100%,calc(100vw - 80px));height:auto;min-height:32px;white-space:normal}'
+    + '.dsh-chat-setup .dsh-chat-status-chip>span,.dsh-chat-setup .dsh-chat-status-text{white-space:normal;overflow-wrap:anywhere;text-overflow:clip;overflow:visible}'
+    + '.saker-role-detail,.saker-role-card,.saker-role-card p,.saker-role-target-list li{min-width:0;max-width:100%;overflow-wrap:anywhere;white-space:normal}'
+    + '.dsh-usage-row{min-width:0;max-width:100%;overflow-wrap:anywhere}'
+    + '.dsh-usage-detail{max-width:100%;min-width:0;overflow-wrap:anywhere;box-sizing:border-box}'
+    + '.dsh-usage-retry{border:0;background:transparent;color:inherit;cursor:pointer;font:inherit;text-decoration:underline;padding:0;margin-left:4px}'
+    + '@media(max-width:600px){.dsh-chat-setup .saker-execution-mode-label{display:none}.dsh-chat-compact-bar{gap:4px}}';
   // Final composer polish: no repeated attachment trigger and a compact template sheet.
   style.textContent += '.dsh-prompt-overlay{position:fixed!important;inset:0!important;width:100vw!important;max-width:none!important;height:100dvh!important;max-height:none!important;margin:0!important;border:0!important;box-sizing:border-box!important;display:block!important;padding:0!important;background:transparent!important;overflow:visible!important}'
     + '.dsh-prompt-overlay::backdrop{background:rgba(20,28,44,.10)!important}'
@@ -6284,7 +6623,7 @@ function TaskPanel(props) {
     return [setters[key][0],setters[key][1]];
   }
   var flow=useState('single'), interaction=useState('auto');
-  function load(){var revision=++request.current;return api('task.status',{sessionId:props.sessionId}).then(function(value){if(!value.ok)throw Error(value.error||'读取任务失败');if(revision!==request.current)return;error[1]('');status[1](value);if(!value.configured){if(value.choice)selected[1](value.choice);if(value.options){flow[1](value.options.workflow);var nextWorkers=Number(value.options.workers);if(value.hostWorkerLimit&&nextWorkers>value.hostWorkerLimit)nextWorkers=value.hostWorkerLimit;workers[1](String(nextWorkers));interaction[1](value.options.interaction||'continuous');}}if(value.configured&&value.isPentest)return api('findings.list',{sessionId:props.sessionId,scope:'session',mode:'pentest',page:1,pageSize:5}).then(function(value){if(revision!==request.current)return;if(value.ok===false)throw Error(value.error||'读取最近记录失败');records[1]({rows:value.list?.rows||[],stats:value.stats||null,loading:false,error:''});}).catch(function(failure){if(revision===request.current)records[1]({rows:[],stats:null,loading:false,error:failure.message||String(failure)});});}).catch(function(e){if(revision===request.current)error[1](e.message);});}
+  function load(){var revision=++request.current;return api('task.status',{sessionId:props.sessionId}).then(function(value){if(!value.ok)throw Error(value.error||'读取任务失败');if(revision!==request.current)return;error[1]('');status[1](value);if(!value.configured){if(value.choice)selected[1](value.choice);if(value.options){flow[1](value.options.workflow);var hostInfo=value.hostWorkerInfo||{};var hostKnown=hostInfo.known===true||(Number.isInteger(value.hostWorkerLimit)&&hostInfo.known!==false);var hostMax=hostKnown?value.hostWorkerLimit:0;var nextWorkers=Number(value.options.workers);if(nextWorkers>hostMax)nextWorkers=hostMax;workers[1](String(nextWorkers));interaction[1](value.options.interaction||'continuous');}}if(value.configured&&value.isPentest)return api('findings.list',{sessionId:props.sessionId,scope:'session',mode:'pentest',page:1,pageSize:5}).then(function(value){if(revision!==request.current)return;if(value.ok===false)throw Error(value.error||'读取最近记录失败');records[1]({rows:value.list?.rows||[],stats:value.stats||null,loading:false,error:''});}).catch(function(failure){if(revision===request.current)records[1]({rows:[],stats:null,loading:false,error:failure.message||String(failure)});});}).catch(function(e){if(revision===request.current)error[1](e.message);});}
   useEffect(function(){var active=true;status[1](null);error[1]('');records[1]({rows:[],stats:null,loading:true,error:''});load();var timer=setInterval(function(){if(active)load();},5000);return function(){active=false;request.current++;clearInterval(timer);};},[props.sessionId,props.blank]);
   function run(endpoint,payload){busy[1](true);error[1]('');return api(endpoint,Object.assign({sessionId:props.sessionId},payload||{})).then(function(value){if(!value.ok)throw Error(value.error||'操作失败');if(['task.choose','task.settings','task.interaction','task.workers','task.explain','task.limits','task.mode','task.budget'].includes(endpoint)){return load().then(function(){return value;});}status[1](value);return value;}).catch(function(e){error[1](e.message);}).finally(function(){busy[1](false);});}
   function choose(mode){selected[1](mode);flow[1]('single');return run('task.choose',{mode:mode,workflow:'single',workers:Number(workers[0]),interaction:interaction[0],startMode:'direct-test'});}
@@ -6303,7 +6642,7 @@ function TaskPanel(props) {
   function input(label,state,type){return React.createElement('label',{className:'dsh-task-field'},React.createElement('span',null,label),React.createElement('input',{'aria-label':label,type:type||'text',value:state[0],onChange:function(e){state[1](e.target.value);},style:{width:type==='number'?76:'100%'}}));}
   if(current&&current.configured&&current.policy&&current.policy.scenario==='project')return React.createElement('div',{className:'dsh-task-project-settings'},React.createElement('p',null,'项目目标和来源已固定。检查结果、历史和导出入口在对话上方的项目状态行。'));
   return React.createElement('section',{'aria-label':'本轮测试任务',className:'dsh-task-panel'},
-    React.createElement('div',{className:'dsh-task-heading'},React.createElement('h3',null,current&&current.configured?(current.idle?'本轮已结束':current.stopped?'测试已停止':'正在测试'):'新建测试'),React.createElement(Btn,{disabled:busy[0],onClick:load},'刷新状态')),error[0]?React.createElement('div',{role:'alert'},error[0]):null,
+    React.createElement('div',{className:'dsh-task-heading'},React.createElement('h3',null,current&&current.configured?(current.stopState&&current.stopState.requested?current.stopState.label:(current.idle?'本轮已结束':current.stopped?'测试已停止':current.agentRunning===true?'正在测试':'任务仍在运行')):'新建测试'),React.createElement(Btn,{disabled:busy[0],onClick:load},'刷新状态')),error[0]?React.createElement('div',{role:'alert'},error[0]):null,
     current&&current.configured?React.createElement('div',null,
       React.createElement('article',{className:'dsh-task-summary','aria-label':'当前任务'},
         React.createElement('div',{className:'dsh-task-state-line'},React.createElement('span',{className:'dsh-task-mode'},labels[current.policy.mode]),(current.stopped||current.idle)?React.createElement('span',{className:'dsh-task-stop-reason'},reasons[current.reason]||'测试已暂停'):null),
@@ -15180,6 +15519,13 @@ function sakerKnowledgeRestoreScroll(node, position) {
 }
 function SakerKnowledgePage(props) {
 	var rootId = props.rootId || "";
+	var prefState = useState(null), pref = prefState[0], setPref = prefState[1];
+	var prefErrorState = useState(""), prefError = prefErrorState[0], setPrefError = prefErrorState[1];
+	var prefBusyState = useState(false), prefBusy = prefBusyState[0], setPrefBusy = prefBusyState[1];
+	var prefNoticeState = useState(""), prefNotice = prefNoticeState[0], setPrefNotice = prefNoticeState[1];
+	var prefDraftEnabledState = useState(false), prefDraftEnabled = prefDraftEnabledState[0], setPrefDraftEnabled = prefDraftEnabledState[1];
+	var prefDraftStrategyState = useState("web-first"), prefDraftStrategy = prefDraftStrategyState[0], setPrefDraftStrategy = prefDraftStrategyState[1];
+	var prefLoader = useRef(0), prefSaver = useRef(0), prefRootRef = useRef(rootId), prefMounted = useRef(true), prefEpoch = useRef(0);
 	var textState = useState(""), text = textState[0], setText = textState[1];
 	var debouncedState = useState(""), debounced = debouncedState[0], setDebounced = debouncedState[1];
 	var tabState = useState("public"), tab = tabState[0], setTab = tabState[1];
@@ -15859,6 +16205,118 @@ function SakerKnowledgePage(props) {
 			h("button", { type: "button", className: "saker-settings-button", disabled: batchBusy,
 				onClick: queryRollbackStatus }, "查询结果")) : null,
 		rollbackPreviewPanel) : null;
+	function knowledgePrefReadLabel(value) {
+		var labels = { read: "已读取", blocked: "已阻止", searched: "已查询", cancelled: "已取消", error: "读取失败", unknown: "未知（尚无读取记录）" };
+		return labels[value] || "未知";
+	}
+	function loadKnowledgePreference() {
+		if (!props.settingsMode || !rootId) {
+			setPref(null); setPrefError(""); setPrefBusy(false);
+			return Promise.resolve();
+		}
+		var target = rootId;
+		prefRootRef.current = target;
+		prefMounted.current = true;
+		var seq = ++prefLoader.current;
+		setPrefBusy(true); setPrefError(""); setPrefNotice("");
+		return api("chat.settings", { sessionId: target }).then(function (value) {
+			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
+			if (!value || value.ok === false) throw Error((value && value.error) || "读取资料权限失败");
+			var view = value.settingsView || null;
+			var knowledge = view && view.effective && view.effective.knowledge;
+			if (!knowledge) throw Error("读取资料权限失败：设置缺少 knowledge");
+			setPref(view);
+			setPrefDraftEnabled(knowledge.state === "on");
+			setPrefDraftStrategy(knowledge.strategy || "web-first");
+			setPrefError("");
+		}).catch(function (failure) {
+			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
+			setPref(null);
+			setPrefError((failure && failure.message) || String(failure));
+		}).finally(function () {
+			if (prefMounted.current && seq === prefLoader.current && prefRootRef.current === target) setPrefBusy(false);
+		});
+	}
+	useEffect(function () {
+		prefMounted.current = true;
+		if (!props.settingsMode || !rootId) {
+			prefLoader.current++; prefSaver.current++;
+			setPref(null); setPrefError(""); setPrefBusy(false);
+			return undefined;
+		}
+		loadKnowledgePreference();
+		return function () {
+			prefMounted.current = false;
+			prefLoader.current++;
+			prefSaver.current++;
+		};
+	}, [rootId, props.settingsMode, props.tick]);
+	function saveKnowledgePreference() {
+		if (!rootId || !pref || prefBusy) return;
+		var target = rootId;
+		prefRootRef.current = target;
+		var seq = ++prefLoader.current;
+		++prefSaver.current;
+		setPrefBusy(true); setPrefError(""); setPrefNotice("");
+		api("task.settings", {
+			sessionId: target,
+			requestId: "knowledge-access-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10),
+			expected: { settingsRevision: pref.settingsRevision, sceneRevision: pref.sceneRevision, roundId: pref.roundId },
+			patch: { knowledge: { enabled: prefDraftEnabled === true, strategy: prefDraftStrategy || "web-first" } }
+		}).then(function (value) {
+			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
+			if (!value || value.ok === false) throw Error((value && value.error) || "保存资料权限失败");
+			var view = value.settingsView;
+			var knowledge = view && view.effective && view.effective.knowledge;
+			if (!knowledge) throw Error("保存后未读到权威设置");
+			setPref(view);
+			setPrefDraftEnabled(knowledge.state === "on");
+			setPrefDraftStrategy(knowledge.strategy || "web-first");
+			if (value.applied === false || value.notEffective === true) {
+				setPrefError("未生效：" + (value.notEffectiveReason || knowledge.warning || "回读值与选择不一致"));
+			} else {
+				setPrefError("");
+				setPrefNotice(value.noChange ? "资料权限没有变化。" : "已保存本会话资料权限；只影响该会话后续模型请求。");
+			}
+		}).catch(function (failure) {
+			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
+			setPrefError("未生效：" + ((failure && failure.message) || String(failure)));
+		}).finally(function () {
+			if (prefMounted.current && seq === prefLoader.current && prefRootRef.current === target) setPrefBusy(false);
+		});
+	}
+	var knowledgeInfo = pref && pref.effective && pref.effective.knowledge || null;
+	var knowledgeRead = knowledgeInfo && knowledgeInfo.read || {};
+	var modelRead = knowledgeRead.model || {};
+	var uiRead = knowledgeRead.ui || {};
+	var knowledgePreferencePanel = props.settingsMode && rootId ? h("section", { className: "saker-kb-preference", "aria-label": "本会话资料访问", "data-saker-knowledge-preference": "1" },
+		h("div", { className: "saker-kb-preference-head" },
+			h("div", null, h("strong", null, "本会话资料访问"),
+				h("p", null, "资料库可用不代表同意模型读取；只有明确允许后才自动查询。关闭只影响资料查询，不会断开目标网络测试。"))),
+		prefBusy && !pref ? h("p", { role: "status", className: "saker-settings-sub" }, "正在读取资料权限…") : null,
+		!pref && prefError ? h("div", { role: "alert", className: "saker-wb-error" }, "读取资料权限失败 · 重试",
+			h("button", { type: "button", className: "saker-settings-button", onClick: function () { loadKnowledgePreference(); } }, "重试资料权限")) : null,
+		pref && !knowledgeInfo ? h("p", { role: "alert", className: "saker-wb-error" }, "读取资料权限失败：设置缺少 knowledge") : null,
+		knowledgeInfo ? h(React.Fragment, null,
+			h("label", { className: "saker-check" }, h("input", { type: "checkbox", "aria-label": "允许本会话使用资料", checked: prefDraftEnabled === true, disabled: prefBusy, onChange: function (event) { setPrefDraftEnabled(event.target.checked); } }),
+				"允许本会话使用资料"),
+			h("label", { className: "saker-kb-preference-strategy" }, h("span", null, "查询顺序"),
+				h("select", { "aria-label": "资料查询顺序", value: prefDraftStrategy, disabled: prefBusy, onChange: function (event) { setPrefDraftStrategy(event.target.value); } },
+					h("option", { value: "web-first" }, "先联网，再查资料"),
+					h("option", { value: "knowledge-first" }, "先查资料，再联网"),
+					h("option", { value: "knowledge-only" }, "只查本地资料（仅限资料查询，不影响联网测试）"))),
+			h("p", { className: "saker-settings-sub" }, "当前已保存：" + (knowledgeInfo.state === "on" ? "允许" : knowledgeInfo.state === "off" ? "关闭" : "尚未明确选择") +
+				" · 当前有效权限：" + (knowledgeInfo.enabled === true ? "可读取" : knowledgeInfo.globalAllowed === false ? "全局限制为关闭" : "不可读取") +
+				" · 资料库：" + (knowledgeInfo.available === true ? "可用" : "不可用")),
+			knowledgeInfo.warning ? h("p", { role: "status", className: "saker-settings-sub" }, knowledgeInfo.warning) : null,
+			h("p", { className: "saker-settings-sub" }, "本会话模型资料读取：" + knowledgePrefReadLabel(modelRead.status || "unknown") +
+				" · 资料库手动浏览：" + knowledgePrefReadLabel(uiRead.status || "unknown")),
+			h("p", { className: "saker-settings-sub" }, "关闭即对后续模型请求生效；此前已进入会话的正文无法靠关闭撤回。"),
+			h("div", { className: "saker-settings-actions" },
+				h("button", { type: "button", className: "saker-settings-button primary", disabled: prefBusy, onClick: saveKnowledgePreference },
+					prefBusy ? "保存中…" : "保存本会话资料偏好")),
+			prefNotice ? h("p", { role: "status", className: "saker-settings-sub" }, prefNotice) : null,
+			prefError ? h("div", { role: "alert", className: "saker-wb-error" }, prefError) : null) : null) : null;
 	var headerActions = canManage ? h("div", { className: "saker-settings-header-actions" },
 		h("button", { type: "button", className: "saker-settings-button", disabled: editorBusy || importing,
 			onClick: function () { fileInput.current?.click(); } }, "导入文档"),
@@ -15867,6 +16325,7 @@ function SakerKnowledgePage(props) {
 		h("button", { type: "button", className: "saker-settings-button primary", disabled: editorBusy || importing, onClick: beginNew }, "新增笔记")) : null;
 	return h("section", { className: "saker-settings-library saker-settings-knowledge saker-knowledge-page" },
 		h(SakerSettingsHeader, { title: "知识库", description: "浏览随包资料、本机历史与已导入文档；模型按需检索。", actions: headerActions }),
+		knowledgePreferencePanel,
 		h("input", { ref: fileInput, type: "file", multiple: true, hidden: true,
 			accept: ".md,.txt,.json,.html,.htm,.csv,.pdf,.docx,.xlsx,.log,.xml,.yaml,.yml",
 			onChange: function (event) { importFiles(event.target.files); event.target.value = ""; } }),
@@ -17046,6 +17505,7 @@ function apply(ctx) {
 	ctx.effect(function () { return installCurationStyles(); }, "dsh-redteam-results: curation styles");
 	ctx.effect(function () { return installDesignSystemStyles(); }, "dsh-redteam-results: design system overrides");
 	ctx.slots.inject('conversation.input.dock',function(){return ctx.slots.register({name:'conversation.input.dock',id:'saker-chat-setup',order:-20},ChatSetupEntry);});
+	ctx.slots.inject('conversation.input.left',function(){return ctx.slots.register({name:'conversation.input.left',id:'saker-execution-mode',order:9},ExecutionModeEntry);});
 	ctx.slots.inject('conversation.hero.options',function(){return ctx.slots.register({name:'conversation.hero.options',id:'saker-hero-prompt',order:20},ChatHeroPromptEntry);});
 	ctx.slots.inject('conversation.chat.assistant-actions',function(){return ctx.slots.register({name:'conversation.chat.assistant-actions',id:'saker-curation-action',order:80},CurationAction);});
 	ctx.inject(['sessions'], function (scope) {

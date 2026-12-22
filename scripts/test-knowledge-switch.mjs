@@ -27,19 +27,24 @@ const save = (requestId, patch) => {
 };
 
 try {
-  assert.equal(view().effective.knowledge.enabled, true, 'knowledge is available for the model to choose');
+  assert.equal(view().effective.knowledge.enabled, false, 'an unset knowledge preference must not authorize automatic reads');
+  assert.equal(view().effective.knowledge.available, true, 'the library is available even while permission is unset');
+  assert.equal(view().effective.knowledge.state, 'unset');
+  assert.equal(view().effective.knowledge.needsConfirmation, true);
   assert.equal(view().effective.knowledge.strategy, 'web-first');
   assert.equal(fs.existsSync(path.join(home, 'redteam-results', 'knowledge', 'index-v1.db')), false,
     'reading settings does not create or open the knowledge index');
 
   let result = save('enable', { knowledge: { enabled: true, strategy: 'knowledge-only' } });
   assert.equal(result.settingsView.effective.knowledge.enabled, true);
+  assert.equal(result.settingsView.effective.knowledge.state, 'on');
   assert.equal(result.settingsView.effective.knowledge.strategy, 'knowledge-only');
   assert.equal(view().effective.knowledge.revision, 1);
 
   result = save('disable', { knowledge: { enabled: false } });
-  assert.equal(result.settingsView.effective.knowledge.enabled, true,
-    'legacy persisted off switches do not hide global knowledge from the model');
+  assert.equal(result.settingsView.effective.knowledge.enabled, false,
+    'an explicit off switch must disable automatic knowledge reads');
+  assert.equal(result.settingsView.effective.knowledge.state, 'off');
   assert.equal(result.settingsView.effective.knowledge.strategy, 'knowledge-only',
     'turning the switch off retains the last strategy for later re-enable');
   assert.equal(view().effective.knowledge.revision, 2);
@@ -65,7 +70,7 @@ try {
   assert.equal(revised.sourceKind, 'manual');
   assert.match(revised.excerpt, /证据优先/);
   assert.match(revised.excerpt, /原始请求和响应/);
-  console.log('ok   global knowledge is always model-visible, editable, searchable and durable');
+  console.log('ok   knowledge permission is explicit, off stays off, strategy survives and the library remains searchable');
 } finally {
   store.close();
   fs.rmSync(home, { recursive: true, force: true });

@@ -1,0 +1,8 @@
+{
+  "name": "multi-worker-conflict",
+  "executionMode": "collaborative",
+  "workerLimit": 1,
+  "target": "https://conflict.example.test",
+  "assets": [{"id": "conflict-main", "url": "https://conflict.example.test", "inScope": true, "reachable": true}],
+  "sameTarget": true
+}

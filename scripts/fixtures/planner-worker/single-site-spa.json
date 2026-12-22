@@ -1,0 +1,8 @@
+{
+  "name": "single-site-spa",
+  "executionMode": "collaborative",
+  "target": "https://spa.example.test",
+  "assets": [{"id": "spa-main", "url": "https://spa.example.test", "inScope": true, "reachable": true}],
+  "finding": null,
+  "expectedFirstModule": "js-analysis"
+}

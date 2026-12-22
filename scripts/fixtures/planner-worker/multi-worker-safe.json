@@ -1,0 +1,10 @@
+{
+  "name": "multi-worker-safe",
+  "executionMode": "collaborative",
+  "workerLimit": 1,
+  "target": "https://a.example.test\nhttps://b.example.test",
+  "assets": [
+    {"id": "safe-a", "url": "https://a.example.test", "inScope": true, "reachable": true},
+    {"id": "safe-b", "url": "https://b.example.test", "inScope": true, "reachable": true}
+  ]
+}

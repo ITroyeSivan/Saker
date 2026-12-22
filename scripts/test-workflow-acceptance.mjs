@@ -211,6 +211,7 @@ await test('R02 mixed domain, URL and IP intersections cannot widen protocol or 
 
   const services = {
     subagents: {
+      config: { maxActiveSubagents: { get: () => 8 } },
       async listDescendants() { return [] },
       async startActivation(spec) {
         return { childId: spec.childId, result: Promise.resolve({ stopReason: 'completed', output: [] }), dispose: async () => {} }
@@ -378,6 +379,7 @@ await test('U04 uncapped workers inherit no artificial ceiling, distinct questio
   let starts = 0
   const services = {
     subagents: {
+      config: { maxActiveSubagents: { get: () => 8 } },
       async listDescendants() { return [] },
       async startActivation(spec) {
         starts += 1
@@ -436,6 +438,7 @@ await test('R05 material workers use exactly the selected authorized assets and 
   let starts = 0
   const services = {
     subagents: {
+      config: { maxActiveSubagents: { get: () => 8 } },
       async listDescendants() { return [] },
       async startActivation(spec) {
         starts += 1
@@ -516,6 +519,7 @@ await test('R06 selected material identity, digest revisions and exact repeats s
   let starts = 0
   const services = {
     subagents: {
+      config: { maxActiveSubagents: { get: () => 8 } },
       async listDescendants() { return [] },
       async startActivation(spec) {
         starts += 1

@@ -28,7 +28,7 @@ await test('report policy blocks the real HTTP executor before the loopback serv
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const store = openStore(':memory:'), target = 'http://127.0.0.1:' + server.address().port;
   const agent = parent(store, 'report-network', target);
-  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
     const child = readTaskPolicy(store, spec.childId);
     assert.equal(child.allowTargetNetwork, false);
     saveTaskContext(store, spec.childId, { assets: [{ id: 'a', url: target, inScope: true, reachable: true }],
@@ -44,7 +44,7 @@ await test('report policy blocks the real HTTP executor before the loopback serv
 await test('uncertain release reserves capacity until a later successful cleanup', async () => {
   const store = openStore(':memory:'), agent = parent(store, 'uncertain');
   let starts = 0, rejectRelease = true;
-  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
     starts++;
     return { childId: spec.childId, result: Promise.resolve({ stopReason: 'completed', output: [] }), dispose: async () => { if (rejectRelease) throw Error('release unknown'); } };
   } } }, () => store);
@@ -59,7 +59,7 @@ await test('uncertain release reserves capacity until a later successful cleanup
 });
 await test('all purpose costs belong to the parent even after release', async () => {
   const store = openStore(':memory:'), agent = parent(store, 'cost');
-  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
     captureTaskCost(store, { id: spec.childId }, { seq: 1, time: Date.now(), type: 'assistant/message', data: { usage: { totalTokens: 90 } } });
     return { childId: spec.childId, result: Promise.resolve({ stopReason: 'completed', output: [] }), dispose: async () => {} };
   } } }, () => store);
@@ -137,7 +137,7 @@ await test('cancelling a starting purpose task prevents native dispatch and retu
   const preparing = new Promise(resolve => { prepared = resolve; });
   const pending = new Promise(resolve => { releasePreflight = resolve; });
   const tasks = createPurposeTasks({ llm: { async resolveModelInfo() { prepared(); await pending; } },
-    subagents: { async startActivation() { starts++; throw Error('must not dispatch'); } } }, () => store);
+    subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation() { starts++; throw Error('must not dispatch'); } } }, () => store);
   try {
     const result = tasks.run(agent, 'review').catch(error => error);
     await preparing;
@@ -175,7 +175,7 @@ await test('offline review and report accept a parent task with no website addre
   chooseTaskMode(store, 'offline-purpose', 'regular', { workers: 1, allowTargetNetwork: false });
   startTaskPolicy(store, 'offline-purpose', { mode: 'regular', question: 'Review existing material only', budget: { toolCalls: 12, modelCalls: 12, workers: 1 } });
   let starts = 0;
-  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
     starts++;
     const child = readTaskPolicy(store, spec.childId);
     assert.equal(child.target, ''); assert.equal(child.allowTargetNetwork, false);
@@ -210,6 +210,7 @@ await test('saker_assist builds a bounded brief, selects the configured review m
   let captured;
   const manager = createSiteWorkers({
     subagents: {
+      config: { maxActiveSubagents: { get: () => 8 } },
       async startActivation(spec) {
         captured = spec;
         children.set(spec.childId, { session: { id: spec.childId } });
@@ -275,6 +276,7 @@ await test('competition preset keeps its managed runner without a duplicate shel
   const children = new Map();
   const manager = createSiteWorkers({
     subagents: {
+      config: { maxActiveSubagents: { get: () => 8 } },
       async startActivation(spec) {
         children.set(spec.childId, { session: { id: spec.childId } });
         return { childId: spec.childId, result: new Promise(() => {}), dispose: async () => { children.delete(spec.childId); } };

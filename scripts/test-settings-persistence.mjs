@@ -242,16 +242,19 @@ function ok(label) { checks += 1; console.log('ok ' + label); }
   assert.equal(legacy.effective.target, 'https://legacy.test');
   assert.equal(legacy.effective.budget.minutes, 12);
   assert.equal(legacy.effective.budget.tokens, 900);
-  assert.equal(legacy.effective.knowledge.enabled, true);
+  assert.equal(legacy.effective.knowledge.enabled, false);
+  assert.equal(legacy.effective.knowledge.state, 'unset');
   writeSceneContext(store, 'legacy-competition', 'competition', { presetId: 'ctf-solver' });
   const row = store.db.prepare('SELECT record FROM scene_contexts WHERE session_id=?').get('legacy-competition');
   const record = JSON.parse(row.record);
   store.db.prepare('UPDATE scene_contexts SET record=? WHERE session_id=?')
     .run(JSON.stringify({ ...record, knowledgeEnabled: true }), 'legacy-competition');
   legacy = settingsView(store, 'legacy-competition', { host, sceneId: 'competition' });
-  assert.equal(legacy.effective.knowledge.enabled, true);
+  assert.equal(legacy.effective.knowledge.enabled, false);
+  assert.equal(legacy.effective.knowledge.state, 'legacy-competition');
+  assert.equal(legacy.effective.knowledge.needsConfirmation, true);
   assert.equal(legacy.effective.knowledge.strategy, 'knowledge-only');
-  assert.match(legacy.warnings.join(' '), /旧比赛资料|统一设置/);
+  assert.match(legacy.warnings.join(' '), /旧版资料|重新确认/);
   store.db.prepare('INSERT INTO task_flow_choice(session_id,record) VALUES(?,?)').run('bad-choice', '{broken');
   const bad = settingsView(store, 'bad-choice', { host });
   assert.match(bad.warnings.join(' '), /损坏|恢复/);
@@ -275,9 +278,10 @@ function ok(label) { checks += 1; console.log('ok ' + label); }
   const off = saveTaskSettings(store, 'knowledge-preference', request('knowledge-pref-off', readAgain, {
     knowledge: { enabled: false, strategy: 'web-first' },
   }), host);
-  assert.equal(off.settingsView.effective.knowledge.enabled, true,
-    'global knowledge remains available for model-selected retrieval');
-  ok('knowledge strategy persists while global knowledge stays model-visible');
+  assert.equal(off.settingsView.effective.knowledge.enabled, false,
+    'an explicit off switch stays off after a subsequent save');
+  assert.equal(off.settingsView.effective.knowledge.state, 'off');
+  ok('knowledge strategy persists and explicit close remains closed');
   store.close();
 }
 

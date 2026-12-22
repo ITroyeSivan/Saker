@@ -111,7 +111,8 @@ try {
   await test('host worker capacity is bounded and a started task cannot raise its selected ceiling', () => {
     assert.equal(hostWorkerLimit({ get: name => name === 'subagents' ? { config: { maxActiveSubagents: { get: () => 8 } } } : undefined }), 8);
     assert.equal(hostWorkerLimit({ get: name => name === 'subagents' ? { config: { maxActiveSubagents: { get: () => 99 } } } : undefined }), 16);
-    assert.equal(hostWorkerLimit({}), 16);
+    assert.equal(hostWorkerLimit({}), 0, '缺少宿主上限时不得按许可处理');
+    assert.equal(hostWorkerLimit({ get: name => name === 'subagents' ? { config: { maxActiveSubagents: { get: () => 0 } } } : undefined }), 0);
 
     chooseTaskMode(store, 'selected', 'regular', { workers: 0 });
     assert.equal(chosenTaskOptions(store, 'selected').workers, 0);

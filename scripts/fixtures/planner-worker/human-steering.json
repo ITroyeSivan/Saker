@@ -1,0 +1,10 @@
+{
+  "name": "human-steering",
+  "executionMode": "collaborative",
+  "target": "https://first.example.test",
+  "newTarget": "https://second.example.test",
+  "assets": [
+    {"id": "steer-first", "url": "https://first.example.test", "inScope": true, "reachable": true},
+    {"id": "steer-second", "url": "https://second.example.test", "inScope": true, "reachable": true}
+  ]
+}

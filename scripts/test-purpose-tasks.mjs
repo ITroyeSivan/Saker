@@ -18,7 +18,7 @@ await test('review uses the explicitly selected model, unlimited child policy an
     startTaskPolicy(store, 'parent', { mode: 'regular', target: 'http://fixture.test', budget: { toolCalls: 10, workers: 2, minutes: 10 } });
     const starts = [];
     let disposed = 0;
-    const ctx = { agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+    const ctx = { agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
       starts.push(spec);
       return { childId: spec.childId, dispose: async () => { disposed += 1; }, result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'review ok' }] }) };
     } } };
@@ -46,7 +46,7 @@ await test('empty report model inherits the current session model and report pro
     chooseTaskMode(store, 'parent2', 'regular', { workers: 2, reviewModel: null, reportModel: null });
     startTaskPolicy(store, 'parent2', { mode: 'regular', target: 'http://fixture.test', budget: { toolCalls: 10, workers: 2, minutes: 10 } });
     const starts = [];
-    const ctx = { agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+    const ctx = { agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
       starts.push(spec);
       return { childId: spec.childId, dispose: async () => {}, result: Promise.resolve({ stopReason: 'completed', output: [] }) };
     } } };
@@ -64,7 +64,7 @@ await test('explicit purpose model keeps its reasoning effort alongside provider
       reviewModel: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'low' }, reportModel: null });
     startTaskPolicy(store, 'parent-reasoning', { mode: 'regular', target: 'http://fixture.test', budget: { toolCalls: 10, workers: 2, minutes: 10 } });
     const starts = [];
-    const ctx = { agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+    const ctx = { agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
       starts.push(spec);
       return { childId: spec.childId, dispose: async () => {}, result: Promise.resolve({ stopReason: 'completed', output: [] }) };
     } } };
@@ -80,7 +80,7 @@ await test('worker limit and stopped parent block new purpose tasks', async () =
   try {
     chooseTaskMode(store, 'limited', 'regular', { workers: 0 });
     startTaskPolicy(store, 'limited', { mode: 'regular', target: 'http://fixture.test', budget: { toolCalls: 5, workers: 0, minutes: 5 } });
-    const ctx = { subagents: { async startActivation() { throw Error('must not start'); } } };
+    const ctx = { subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation() { throw Error('must not start'); } } };
     const tasks = createPurposeTasks(ctx, () => store);
     await assert.rejects(tasks.run(parent('limited'), 'review'), /worker limit/);
     chooseTaskMode(store, 'stopped', 'regular', { workers: 2 });
@@ -97,7 +97,7 @@ await test('purpose child policy is admitted by the shared model budget without 
   try {
     chooseTaskMode(store, 'parent3', 'regular', { workers: 2 });
     startTaskPolicy(store, 'parent3', { mode: 'regular', target: 'http://fixture.test', budget: { toolCalls: 10, workers: 2, minutes: 10 } });
-    const ctx = { agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+    const ctx = { agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
       return { childId: spec.childId, dispose: async () => {}, result: Promise.resolve({ stopReason: 'completed', output: [] }) };
     } } };
     const tasks = createPurposeTasks(ctx, () => store);
@@ -139,7 +139,7 @@ await test('concurrent purpose tasks share the root worker reservation', async (
     chooseTaskMode(store, 'parent-concurrent', 'regular', { workers: 1 });
     startTaskPolicy(store, 'parent-concurrent', { mode: 'regular', target: 'http://fixture.test', budget: { toolCalls: 10, workers: 1, minutes: 10 } });
     let starts = 0;
-    const ctx = { agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+    const ctx = { agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
       starts += 1;
       await new Promise(resolve => setTimeout(resolve, 30));
       return { childId: spec.childId, dispose: async () => {}, result: Promise.resolve({ stopReason: 'completed', output: [] }) };
@@ -158,7 +158,7 @@ await test('concurrent purpose tasks share the root worker reservation', async (
 await test('purpose input states actual empty counts so empty work needs no speculative lookup', async () => {
   const store = openStore(':memory:');
   const starts = [];
-  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { async startActivation(spec) {
+  const tasks = createPurposeTasks({ agents: { get: () => undefined }, subagents: { config: { maxActiveSubagents: { get: () => 8 } }, async startActivation(spec) {
     starts.push(spec); return { childId: spec.childId, result: Promise.resolve({ stopReason: 'completed', output: [] }), dispose: async () => {} };
   } } }, () => store);
   try {

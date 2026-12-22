@@ -14,13 +14,20 @@ const backfilled = new WeakMap();
 // session after its first managed dispatch. Earlier historical calls still come
 // from session events, so starting a task does not erase prior session usage.
 function dispatchUsage(store, sessionId, since) {
-  const calls = store.db.prepare('SELECT record FROM task_model_calls WHERE session_id=? ORDER BY rowid').all(sessionId)
-    .map(row => JSON.parse(row.record)).filter(row => row.at >= since && ['dispatched', 'unknown', 'settled'].includes(row.state));
-  if (!calls.length) return null;
+  const raw = store.db.prepare('SELECT record FROM task_model_calls WHERE session_id=? ORDER BY rowid').all(sessionId)
+    .map(row => { try { return JSON.parse(row.record); } catch { return null; } })
+    .filter(row => row && ['dispatched', 'unknown', 'settled'].includes(row.state));
+  const timed = raw.filter(row => Number.isFinite(row.at));
+  const untimed = raw.filter(row => !Number.isFinite(row.at));
+  const calls = since ? timed.filter(row => row.at >= since) : raw;
+  if (!calls.length && !untimed.length) return null;
   const known = calls.filter(row => row.state === 'settled' && row.usage);
-  return { accountingSource: 'model-dispatch-ledger', firstDispatchAt: Math.min(...calls.map(row => row.at)), modelCalls: calls.length,
+  return { accountingSource: 'model-dispatch-ledger',
+    firstDispatchAt: timed.length ? Math.min(...timed.map(row => row.at)) : null, modelCalls: calls.length,
     attemptCalls: calls.filter(row => row.state === 'unknown').length,
     auxiliaryCalls: calls.filter(row => row.purpose && row.purpose !== 'conversation').length,
+    unattributedCalls: untimed.length,
+    dataUpdatedAt: Math.max(0, ...calls.map(row => Number(row.settledAt) || Number(row.at) || 0)) || null,
     unknownUsageCalls: calls.length - known.length,
     ...Object.fromEntries(fields.map(key => [key, known.some(row => Number.isFinite(row.usage[key]))
       ? known.reduce((total, row) => total + (row.usage[key] ?? 0), 0) : null])) };
@@ -42,6 +49,19 @@ export function captureTaskCost(store, session, event) {
     : event.type === 'tool/call' ? event.data?.callId : event.type === 'tool/result' ? event.data?.message?.toolCallId : undefined;
   const toolName = ptcStart || ptcSettled ? event.data?.name
     : event.type === 'tool/call' ? event.data?.name : event.type === 'tool/result' ? event.data?.message?.name : undefined;
+  const toolArguments = event.data?.arguments ?? event.data?.args ?? event.data?.input
+    ?? event.data?.tool?.arguments ?? event.data?.message?.arguments;
+  let mcpServer = '';
+  if (toolName === 'mcp_call') {
+    try {
+      let doc = toolArguments;
+      if (typeof doc === 'string') doc = JSON.parse(doc);
+      if (doc && typeof doc === 'object') {
+        const raw = String(doc.server ?? doc.args?.server ?? '').trim();
+        if (/^[A-Za-z0-9_.-]{1,40}$/.test(raw) && !/^https?:/i.test(raw)) mcpServer = raw;
+      }
+    } catch { /* only a bounded server alias may be retained */ }
+  }
   const parentCallId = ptcStart || ptcSettled ? event.data?.parentCallId : undefined;
   const errorCode = String(event.data?.error?.code ?? event.data?.error?.info?.code ?? event.data?.error?.name ?? '');
   const toolError = String(event.data?.error?.reason || errorCode || '').slice(0, 200);
@@ -62,17 +82,20 @@ export function captureTaskCost(store, session, event) {
   const record = event.type.startsWith('turn/')
     ? { turn: event.data?.turn ?? null }
     : event.type === 'tool/call'
-      ? { toolName: String(toolName ?? ''), callId: String(toolCallId ?? '') }
+      ? { toolName: String(toolName ?? ''), callId: String(toolCallId ?? ''), ...(mcpServer ? { mcpServer } : {}) }
       : event.type === 'tool/result'
         ? { toolName: String(toolName ?? ''), callId: String(toolCallId ?? ''),
+            ...(mcpServer ? { mcpServer } : {}),
             ok: event.data?.message?.isError !== true && !businessRejected,
             businessResult: businessRejected ? 'rejected' : event.data?.message?.isError === true ? 'failed' : 'completed',
             error: businessRejected ? messageText.slice(0, 200) : toolError,
             output: messageText }
         : ptcStart
-          ? { toolName: String(toolName ?? ''), callId: String(toolCallId ?? ''), parentCallId: String(parentCallId ?? ''), transport: 'ptc' }
+          ? { toolName: String(toolName ?? ''), callId: String(toolCallId ?? ''), parentCallId: String(parentCallId ?? ''),
+              transport: 'ptc', ...(mcpServer ? { mcpServer } : {}) }
           : ptcSettled
             ? { toolName: String(toolName ?? ''), callId: String(toolCallId ?? ''), parentCallId: String(parentCallId ?? ''), transport: 'ptc',
+                ...(mcpServer ? { mcpServer } : {}),
                 ok: event.data?.isError !== true && !businessRejected,
                 businessResult: businessRejected ? 'rejected' : event.data?.isError === true ? 'failed' : 'completed',
                 cancelled,
@@ -174,7 +197,8 @@ export function taskCostOverview(ctx, store, sessionId, since = 0, options = {})
     });
     const searchCalls = searchRecords.length;
     const dispatch = dispatchUsage(store, id, since);
-    const fallback = dispatch ? saved.filter(row => row.at < dispatch.firstDispatchAt) : saved;
+    const fallback = dispatch && dispatch.firstDispatchAt !== null
+      ? saved.filter(row => row.at < dispatch.firstDispatchAt) : saved;
     const messages = fallback.filter(row => row.kind === 'assistant/message').map(row => JSON.parse(row.record));
     const attempts = fallback.filter(row => row.kind === 'assistant/attempt').map(row => JSON.parse(row.record));
     const fallbackUsage = Object.fromEntries(fields.map(key => [key, [...messages, ...attempts].some(row => row[key] !== null)
@@ -191,10 +215,30 @@ export function taskCostOverview(ctx, store, sessionId, since = 0, options = {})
     const ptcCalls = saved.filter(row => row.kind === 'tool/ptc-dispatch-start').filter(row => {
       try { return !reported.has(String(JSON.parse(row.record).callId || '')) } catch { return true }
     }).length;
+    const toolCallRows = saved.filter(row => row.kind === 'tool/call' || row.kind === 'tool/ptc-dispatch-start');
+    const toolResultRows = saved.filter(row => row.kind === 'tool/result' || row.kind === 'tool/ptc-dispatch');
+    const mcpServers = new Map();
+    const countMcp = (records, field) => {
+      for (const row of records) {
+        try {
+          const server = String(JSON.parse(row.record).mcpServer || '').slice(0, 40);
+          if (!server || !/^[A-Za-z0-9_.-]+$/.test(server)) continue;
+          const current = mcpServers.get(server) || { server, called: 0, returned: 0, status: 'unknown' };
+          current[field] += 1;
+          mcpServers.set(server, current);
+        } catch { /* malformed tool event does not become a service claim */ }
+      }
+    };
+    countMcp(toolCallRows, 'called');
+    countMcp(toolResultRows, 'returned');
+    const dataUpdatedAt = Math.max(0, ...saved.map(row => Number(row.at) || 0),
+      ...(dispatch?.dataUpdatedAt ? [dispatch.dataUpdatedAt] : [])) || null;
     return { sessionId: id, role: id === sessionId ? 'main' : 'child', available: !!dispatch || saved.length > 0 || !!(session && (session.eventAt || Array.isArray(session.events))),
       accountingSource: 'official-session-events', auxiliaryCalls: searchCalls || null, searchCalls,
       modelCalls: messages.length + attempts.length, attemptCalls: attempts.length, toolCalls: nativeCalls.length + ptcCalls,
       unknownUsageCalls: unknownFallback + searchCalls,
+      toolUsage: { called: toolCallRows.length, returned: toolResultRows.length, mcpServers: [...mcpServers.values()] },
+      dataUpdatedAt,
       intervals,
       ...fallbackUsage, ...(dispatch ? { ...dispatch,
         modelCalls: dispatch.modelCalls + messages.length + attempts.length,
@@ -230,11 +274,27 @@ export function taskCostOverview(ctx, store, sessionId, since = 0, options = {})
   const intervals=rows.flatMap(row=>row.intervals).sort((a,b)=>a[0]-b[0]), merged=[];
   for(const interval of intervals){const last=merged.at(-1);if(last&&interval[0]<=last[1])last[1]=Math.max(last[1],interval[1]);else merged.push([...interval]);}
   const searchCalls = rows.reduce((n, row) => n + (row.searchCalls ?? 0), 0);
+  const mcpServers = new Map();
+  for (const row of rows) for (const item of row.toolUsage?.mcpServers || []) {
+    const current = mcpServers.get(item.server) || { server: item.server, called: 0, returned: 0, status: 'unknown' };
+    current.called += Number(item.called) || 0;
+    current.returned += Number(item.returned) || 0;
+    mcpServers.set(item.server, current);
+  }
+  const totalTokens = rows.some(row => row.totalTokens !== null)
+    ? rows.reduce((total, row) => total + (row.totalTokens ?? 0), 0) : null;
   return { source: rows.some(row => row.accountingSource === 'model-dispatch-ledger') ? 'model-dispatch-ledger-with-session-fallback' : 'official-session-events', scope: since ? 'current-round' : 'session-and-owned-children',
     sessions: rows.map(({intervals,...row})=>row), unavailableSessions: rows.filter(row => !row.available).length,
+    dataUpdatedAt: Math.max(0, ...rows.map(row => Number(row.dataUpdatedAt) || 0)) || null,
+    unattributedCalls: rows.reduce((n, row) => n + (Number(row.unattributedCalls) || 0), 0),
     elapsedModelMs: intervals.length ? merged.reduce((n,[start,end])=>n+Math.max(0,end-start),0) : null,
     modelCalls: rows.reduce((n, row) => n + row.modelCalls, 0), attemptCalls: rows.reduce((n, row) => n + row.attemptCalls, 0), toolCalls: rows.reduce((n, row) => n + row.toolCalls, 0),
     unknownUsageCalls: rows.reduce((n, row) => n + row.unknownUsageCalls, 0),
+    toolUsage: {
+      called: rows.reduce((n, row) => n + (row.toolUsage?.called || 0), 0),
+      returned: rows.reduce((n, row) => n + (row.toolUsage?.returned || 0), 0),
+      mcpServers: [...mcpServers.values()],
+    },
     auxiliaryCalls: rows.some(row => row.auxiliaryCalls !== null) ? rows.reduce((n, row) => n + (row.auxiliaryCalls ?? 0), 0) : null,
     searchAuxiliary: searchCalls ? {
       label: 'DeepSeek 辅助搜索｜本轮', source: 'web/deepseek-search-llm-request',
@@ -242,5 +302,21 @@ export function taskCostOverview(ctx, store, sessionId, since = 0, options = {})
     } : null,
     ...Object.fromEntries(fields.map(key => [key, rows.some(row => row[key] !== null)
       ? rows.reduce((total, row) => total + (row[key] ?? 0), 0) : null])),
-    limit: 'Token sums include cache. Managed dispatches include retries and auxiliary streams with a session ID; session events are a fallback, never added twice. DeepSeek search request events have no settlement correlation key and remain unknown; streams without task ownership and monetary prices remain unverified.' };
+    usageBreakdown: {
+      inputTokens: rows.some(row => row.inputTokens !== null)
+        ? rows.reduce((total, row) => total + (row.inputTokens ?? 0), 0) : null,
+      outputTokens: rows.some(row => row.outputTokens !== null)
+        ? rows.reduce((total, row) => total + (row.outputTokens ?? 0), 0) : null,
+      cacheReadTokens: rows.some(row => row.cacheReadTokens !== null)
+        ? rows.reduce((total, row) => total + (row.cacheReadTokens ?? 0), 0) : null,
+      cacheWriteTokens: rows.some(row => row.cacheWriteTokens !== null)
+        ? rows.reduce((total, row) => total + (row.cacheWriteTokens ?? 0), 0) : null,
+      totalTokens,
+      knownUsageCalls: rows.reduce((n, row) => n + Math.max(0, (Number(row.modelCalls) || 0) - (Number(row.unknownUsageCalls) || 0)), 0),
+      unknownUsageCalls: rows.reduce((n, row) => n + (Number(row.unknownUsageCalls) || 0), 0),
+      basis: 'recorded-usage-fields', providerInclusionVerified: false,
+    },
+    billing: { status: 'unknown', currency: null, estimate: null, bill: null, difference: null,
+      reason: '金额未核实：缺少供应商计价包含关系、单价、币种及账单样本；不推断已扣费。' },
+    limit: 'Token sums include recorded cache fields. Managed dispatches include retries and auxiliary streams with a session ID; session events are a fallback, never added twice. DeepSeek search request events have no settlement correlation key and remain unknown; streams without task ownership and monetary prices remain unverified.' };
 }

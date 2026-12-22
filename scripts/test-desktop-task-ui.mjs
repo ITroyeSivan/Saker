@@ -33,6 +33,7 @@ const toolGuards = [];
 const agents = { get: id => sessionMap.has(id) ? { session: sessionMap.get(id), status: 'idle', followup: message => queued.push({ id, message }), cancel: cause => cancellations.push({ id, cause }) } : undefined };
 const ctx = { sessions: { get: id => sessionMap.get(id) }, systemPrompt: { section: section => sections.push(section) },
   agents,
+  subagents: { config: { maxActiveSubagents: { get: () => 8 } } },
   on: (name, handler) => eventHandlers.set(name, [...(eventHandlers.get(name) || []), handler]),
   tools: { register: tool => registeredTools.set(tool.name,tool), guard: handler => toolGuards.push(handler) }, effect: fn => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); },
   webServer: { register: () => () => {} } };
@@ -820,6 +821,7 @@ try {
   });
   await test('saker_material is the sole reference entry, searches by model demand and delivers the hit', async () => {
     const id='knowledge-tool';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});
+    await results.dispatch(ctx,store,'task.settings',{sessionId:id,requestId:'enable-knowledge-tool',patch:{knowledge:{enabled:true}}});
     const tool=registeredTools.get('saker_material');assert(tool);
     assert.equal(tool.parameters.source.type,'string');
     const exec={agent:{session:sessionMap.get(id)},signal:AbortSignal.timeout(5000)};

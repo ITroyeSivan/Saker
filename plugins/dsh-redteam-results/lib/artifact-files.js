@@ -155,7 +155,7 @@ function buildGraph(tasks, buckets) {
  * @param {string} workspace 工作区根（绝对路径）
  * @returns 项目工作台快照；工作区不存在/没有台账时也返回结构完整的结果（字段为空）
  */
-export function projectSnapshot(workspace, { now = new Date() } = {}) {
+export function projectSnapshot(workspace, { now = new Date(), roleSnapshot = null } = {}) {
 	const root = String(workspace ?? "").trim();
 	const state = root ? readJson(join(root, STATE_FILE)) : null;
 	const criteria = Array.isArray(state?.criteria) ? state.criteria : [];
@@ -270,6 +270,14 @@ export function projectSnapshot(workspace, { now = new Date() } = {}) {
 		workspace: root,
 		name: root ? basename(root) : "",
 		generatedAt: now.toISOString(),
+		roles: {
+			planner: roleSnapshot?.planner || { mode: 'internal-deterministic', revision: 0, goalRevision: 0 },
+			workers: roleSnapshot?.workers || { active: 0, revision: 0, visible: 'summary' },
+		},
+		activeTask: roleSnapshot?.activeTask || null,
+		taskQueue: Array.isArray(roleSnapshot?.taskQueue) ? roleSnapshot.taskQueue : [],
+		evidenceProgress: roleSnapshot?.evidenceProgress || { receipts: 0, successful: 0, blocked: 0, failed: 0, covered: 0, gaps: 0, confirmed: 0, review: 0 },
+		targetRotation: roleSnapshot?.targetRotation || { currentTargetId: '', currentTarget: '', targets: [] },
 		hasLedger: state !== null,
 		goal: goalText,
 		goalRegistered,

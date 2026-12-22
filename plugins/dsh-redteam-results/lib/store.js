@@ -21,6 +21,7 @@ import { attachDeliveryEvidence } from './delivery-evidence.js';
 import { EFFECT_VERIFICATION_SCHEMA } from './effect-verifications.js';
 import { EFFECT_JOB_SCHEMA } from './effect-jobs.js';
 import { SITE_WORKER_SCHEMA } from './site-workers.js';
+import { PLANNER_WORKER_SCHEMA } from './planner.js';
 import { BUSINESS_MATERIAL_SCHEMA } from './business-materials.js';
 import { IMPACT_REVIEW_SCHEMA } from './impact-reviews.js';
 import { TASK_COST_SCHEMA } from './task-cost.js';
@@ -104,6 +105,7 @@ ${FINDING_NOTES_SCHEMA}
 ${EFFECT_VERIFICATION_SCHEMA}
 ${EFFECT_JOB_SCHEMA}
 ${SITE_WORKER_SCHEMA}
+${PLANNER_WORKER_SCHEMA}
 ${BUSINESS_MATERIAL_SCHEMA}
 ${IMPACT_REVIEW_SCHEMA}
 ${TASK_COST_SCHEMA}
@@ -252,6 +254,9 @@ CREATE TABLE IF NOT EXISTS task_settings_meta (
  knowledge_revision INTEGER NOT NULL DEFAULT 0,
  knowledge_enabled INTEGER NOT NULL DEFAULT 0,
  reference_strategy TEXT NOT NULL DEFAULT 'web-first',
+ knowledge_state TEXT NOT NULL DEFAULT '',
+ knowledge_source TEXT NOT NULL DEFAULT '',
+ knowledge_schema_version INTEGER NOT NULL DEFAULT 0,
  schema_version INTEGER NOT NULL DEFAULT 1,
  updated_at TEXT NOT NULL
 );
@@ -265,6 +270,17 @@ CREATE TABLE IF NOT EXISTS task_settings_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_task_settings_requests_age
  ON task_settings_requests(session_id,created_at);
+CREATE TABLE IF NOT EXISTS knowledge_access_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ session_id TEXT NOT NULL,
+ channel TEXT NOT NULL,
+ kind TEXT NOT NULL,
+ outcome TEXT NOT NULL,
+ at INTEGER NOT NULL,
+ detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_access_session
+ ON knowledge_access_events(session_id,at);
 CREATE TABLE IF NOT EXISTS knowledge_curations (
  request_id TEXT PRIMARY KEY,
  root_session TEXT NOT NULL,
@@ -392,7 +408,7 @@ const MIGRATION_COLUMNS = [
 ];
 
 /** 库结构版本。写入 `PRAGMA user_version`，供后续迁移按版本排序与回退。 */
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 /**
  * 库比本构建新时的拒绝错误。
@@ -613,6 +629,9 @@ export function openStore(dbPath) {
 	}
 	applyColumnMigration(db, 'task_policy', 'parent_session');
 	applyColumnMigration(db, 'task_policy', 'task_kind');
+	applyColumnMigration(db, 'task_settings_meta', 'knowledge_state');
+	applyColumnMigration(db, 'task_settings_meta', 'knowledge_source');
+	applyColumnMigration(db, 'task_settings_meta', 'knowledge_schema_version', 'INTEGER NOT NULL DEFAULT 0');
 	applyColumnMigration(db, 'saker_round_scopes', 'binding_source');
 	applyColumnMigration(db, 'saker_round_scopes', 'label_source');
 	applyColumnMigration(db, 'saker_round_scopes', 'binding_revision', 'INTEGER NOT NULL DEFAULT 0');

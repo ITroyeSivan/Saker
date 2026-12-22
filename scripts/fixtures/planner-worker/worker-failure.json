@@ -1,0 +1,7 @@
+{
+  "name": "worker-failure",
+  "executionMode": "collaborative",
+  "target": "https://failure.example.test",
+  "assets": [{"id": "failure-main", "url": "https://failure.example.test", "inScope": true, "reachable": true}],
+  "failure": "transport-failure"
+}

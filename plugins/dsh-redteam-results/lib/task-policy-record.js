@@ -23,8 +23,9 @@ export function bumpSettingsRevision(store, sessionId) {
   if (!root) throw new Error('sessionId required');
   const at = new Date().toISOString();
   store.db.prepare(`INSERT INTO task_settings_meta
-    (session_id,root_session_id,revision,round_sequence,knowledge_revision,knowledge_enabled,reference_strategy,schema_version,updated_at)
-    VALUES(?,?,1,0,0,0,'web-first',1,?)
+    (session_id,root_session_id,revision,round_sequence,knowledge_revision,knowledge_enabled,reference_strategy,
+     knowledge_state,knowledge_source,knowledge_schema_version,schema_version,updated_at)
+    VALUES(?,?,1,0,0,0,'web-first','unset','none',2,1,?)
     ON CONFLICT(session_id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at`)
     .run(root, root, at);
   return store.db.prepare('SELECT revision FROM task_settings_meta WHERE session_id=?').get(root)?.revision ?? 1;
@@ -87,6 +88,7 @@ export function listTaskEvents(store, sessionId, { afterCursor = 0, limit = 50 }
 /** 会被用户当成「设置」看的字段（v6 第 4.2 节）：变更摘要只覆盖这些，不把进度/用量算进去。 */
 const SETTING_LABELS = {
   mode: '方向', interaction: '什么时候问我', reporting: '什么时候汇报', explain: '解释原理',
+  executionMode: '执行模式', plannerMode: '规划模式', roleVisibility: '角色显示',
   workerLimit: '助手上限', allowTargetNetwork: '允许访问网站', readOnly: '不改动网站数据',
   excludedPaths: '排除路径', requestRatePerMinute: '扫描速率', requestConcurrency: '并发上限',
   startMode: '起步方式', workerModel: '协作模型', target: '测试范围', primaryTarget: '主入口',
@@ -120,6 +122,33 @@ export function writeTaskPolicy(store, sessionId, record, kind = 'policy-updated
     const policyRev = Math.max(lastRevision, record.policyRev ?? 0) + 1;
     if (!Number.isSafeInteger(policyRev) || policyRev < 1) throw Error('任务修订号无效');
     const next = { ...record, policyRev };
+    const goalFields = ['target', 'primaryTarget', 'scope', 'scopeTerms', 'entrypoints', 'allowedOrigins', 'mode', 'budget'];
+    const preserveGoal = detail?.preserveGoalRevision === true;
+    const goalChanged = !preserveGoal && (detail?.goalChanged === true || (previous && goalFields.some(field =>
+      JSON.stringify(previous[field] ?? null) !== JSON.stringify(next[field] ?? null))));
+    const stoppedByUser = previous && previous.cancelled !== true && next.cancelled === true;
+    if (previous && !next.parentSession && preserveGoal) {
+      next.goalRevision = Number(previous.goalRevision) || Number(previous.policyRev) || 1;
+    } else if (previous && !next.parentSession && (goalChanged || stoppedByUser)) {
+      next.goalRevision = Math.max(Number(previous.goalRevision) || Number(previous.policyRev) || 1,
+        Number(record.goalRevision) || 0) + 1;
+    } else if (!Number.isSafeInteger(next.goalRevision)) {
+      next.goalRevision = Number(previous?.goalRevision) || Number(record.goalRevision) || 1;
+    }
+    if (stoppedByUser) {
+      next.activeTaskId = null;
+      try {
+        const open = store.db.prepare("SELECT task_id,record FROM planner_tasks WHERE session_id=? AND status IN ('queued','planned','leased','running','settling')").all(sessionId);
+        for (const row of open) {
+          let task;
+          try { task = JSON.parse(row.record); } catch { continue; }
+          const revised = { ...task, status: 'cancelled', staleReason: 'user-stop',
+            taskRevision: Number(task.taskRevision || 1) + 1, updatedAt: new Date().toISOString() };
+          store.db.prepare('UPDATE planner_tasks SET revision=?,status=?,record=?,updated_at=? WHERE session_id=? AND task_id=?')
+            .run(revised.taskRevision, revised.status, JSON.stringify(revised), revised.updatedAt, sessionId, row.task_id);
+        }
+      } catch { /* legacy/minimal stores without planner tables keep the policy stop */ }
+    }
     store.db.prepare('INSERT INTO task_policy(session_id,parent_session,task_kind,record,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET parent_session=excluded.parent_session,task_kind=excluded.task_kind,record=excluded.record,updated_at=excluded.updated_at')
       .run(sessionId, next.parentSession || '', next.purposeTask === true ? 'purpose' : '', JSON.stringify(next), new Date().toISOString());
     // 设置变更摘要（v6 第 4.2 节）：范围、预算或执行偏好被改动时，把差异记进事件，

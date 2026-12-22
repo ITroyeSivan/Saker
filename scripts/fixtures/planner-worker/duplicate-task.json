@@ -1,0 +1,9 @@
+{
+  "name": "duplicate-task",
+  "executionMode": "collaborative",
+  "target": "https://duplicate.example.test",
+  "assets": [{"id": "duplicate-main", "url": "https://duplicate.example.test", "inScope": true, "reachable": true}],
+  "duplicateKey": "duplicate-main:js-analysis:duplicate-main:js-analysis",
+  "duplicateCount": 2,
+  "expectedNotModule": "js-analysis"
+}

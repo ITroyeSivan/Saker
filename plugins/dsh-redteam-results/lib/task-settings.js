@@ -3,15 +3,19 @@ import { parseRowRecord } from './row-record.js';
 import { sceneRootSession, readSceneContext } from './scene-context.js';
 import { bumpSettingsRevision, taskTransaction, writeTaskPolicy } from './task-policy-record.js';
 import { taskElapsed } from './task-duration.js';
-import { normalizeInteraction, reportingFor } from './interaction.js';
+import { normalizeInteraction, normalizeExecutionMode, plannerModeFor, reportingFor } from './interaction.js';
 import { normalizeModelChoice } from './model-choice.js';
 import { normalizeRequestRate, normalizeRequestConcurrency } from './request-pacing.js';
 import { normalizeTaskScope } from './task-scope.js';
 import { normalizeTaskFlow } from './task-flow.js';
+import { chatDefaults } from './chat-setup.js';
 
 export const SETTINGS_SCHEMA_VERSION = 1;
+export const KNOWLEDGE_SCHEMA_VERSION = 2;
 export const DEFAULT_REFERENCE_STRATEGY = 'web-first';
 export const REFERENCE_STRATEGIES = Object.freeze(['web-first', 'knowledge-first', 'knowledge-only']);
+const KNOWLEDGE_STATES = new Set(['unset', 'on', 'off', 'legacy-on', 'legacy-off', 'legacy-default', 'legacy-competition', 'corrupt']);
+const KNOWLEDGE_SOURCES = new Set(['none', 'desktop', 'legacy-meta', 'legacy-scene', 'legacy-row', 'legacy-default', 'corrupt']);
 const TASK_MODES = new Set(['regular', 'nday', '0day']);
 const BUDGET_LIMITS = Object.freeze({
   minutes: [1, 10080],
@@ -20,7 +24,7 @@ const BUDGET_LIMITS = Object.freeze({
   tokens: [1, 1_000_000_000_000],
   unmeteredToolCalls: [0, 1000],
 });
-const BASE_FIELDS = ['interaction', 'reporting', 'explain', 'workers', 'workerModel', 'reviewModel',
+const BASE_FIELDS = ['interaction', 'reporting', 'explain', 'workers', 'executionMode', 'workerModel', 'reviewModel',
   'reportModel', 'budget', 'modelConcurrency', 'knowledge'];
 const SITE_FIELDS = ['target', 'scope', 'allowedOrigins', 'allowTargetNetwork', 'readOnly',
   'excludedPaths', 'requestRatePerMinute', 'requestConcurrency', 'direction'];
@@ -28,6 +32,7 @@ const COMPETITION_FIELDS = BASE_FIELDS;
 
 const FIELD_LABELS = Object.freeze({
   interaction: '什么时候问我', reporting: '什么时候汇报', explain: '解释原理',
+  executionMode: '执行模式',
   workers: '助手上限', workerModel: '助手模型', reviewModel: '复核模型', reportModel: '报告模型',
   target: '测试范围', scope: '范围规则', allowedOrigins: '允许来源',
   allowTargetNetwork: '允许访问网站', readOnly: '仅发送 GET/HEAD', excludedPaths: '排除路径',
@@ -72,49 +77,142 @@ function rootOf(store, sessionId) {
 export function readSettingsMeta(store, sessionId) {
   const root = rootOf(store, sessionId);
   const row = store.db.prepare('SELECT * FROM task_settings_meta WHERE session_id=?').get(root);
-  if (row) return {
-    sessionId: root, rootSessionId: row.root_session_id || root,
-    revision: Number(row.revision) || 0, roundSequence: Number(row.round_sequence) || 0,
-    knowledgeRevision: Number(row.knowledge_revision) || 0,
-    knowledgeEnabled: row.knowledge_enabled === 1,
-    referenceStrategy: REFERENCE_STRATEGIES.includes(row.reference_strategy) ? row.reference_strategy : DEFAULT_REFERENCE_STRATEGY,
-    schemaVersion: Number(row.schema_version) || SETTINGS_SCHEMA_VERSION,
-    updatedAt: row.updated_at || '', virtual: false,
-  };
+  if (row) {
+    const revision = Number(row.revision) || 0;
+    const roundSequence = Number(row.round_sequence) || 0;
+    const knowledgeRevision = Number(row.knowledge_revision) || 0;
+    const rawEnabled = Number(row.knowledge_enabled);
+    const rawStrategy = String(row.reference_strategy || '');
+    const knowledgeSchemaVersion = Number(row.knowledge_schema_version) || 0;
+    let state = String(row.knowledge_state || '');
+    let source = String(row.knowledge_source || '');
+    let corrupt = !Number.isInteger(rawEnabled) || (rawEnabled !== 0 && rawEnabled !== 1)
+      || (rawStrategy && !REFERENCE_STRATEGIES.includes(rawStrategy));
+    if (!state) {
+      if (corrupt) { state = 'corrupt'; source = 'corrupt'; }
+      else if (knowledgeRevision > 0) {
+        state = rawEnabled === 1 ? 'legacy-on' : 'legacy-off';
+        source = 'legacy-meta';
+      } else if (rawEnabled === 1) {
+        state = 'legacy-on';
+        source = 'legacy-row';
+      } else {
+        state = 'legacy-default';
+        source = 'legacy-default';
+      }
+    }
+    if (!KNOWLEDGE_STATES.has(state) || !KNOWLEDGE_SOURCES.has(source)
+      || (state === 'on' && rawEnabled !== 1) || (state === 'off' && rawEnabled !== 0)) {
+      state = 'corrupt'; source = 'corrupt'; corrupt = true;
+    }
+    if (corrupt) { state = 'corrupt'; source = 'corrupt'; }
+    const strategy = REFERENCE_STRATEGIES.includes(rawStrategy) ? rawStrategy : DEFAULT_REFERENCE_STRATEGY;
+    const effective = state === 'on' && !corrupt;
+    return {
+      sessionId: root, rootSessionId: row.root_session_id || root,
+      revision, roundSequence, knowledgeRevision,
+      knowledgeEnabled: effective,
+      rawKnowledgeEnabled: Number.isInteger(rawEnabled) && (rawEnabled === 0 || rawEnabled === 1) ? rawEnabled === 1 : null,
+      knowledgeState: state,
+      knowledgeSource: source,
+      knowledgeSchemaVersion,
+      knowledgeCorrupt: corrupt || state === 'corrupt',
+      knowledgeNeedsConfirmation: ['unset', 'legacy-on', 'legacy-competition', 'legacy-default', 'corrupt'].includes(state),
+      knowledgeExplicit: state === 'on' || state === 'off',
+      referenceStrategy: strategy,
+      schemaVersion: Number(row.schema_version) || SETTINGS_SCHEMA_VERSION,
+      updatedAt: row.updated_at || '', virtual: false,
+    };
+  }
   return {
     sessionId: root, rootSessionId: root, revision: 0, roundSequence: 0,
-    knowledgeRevision: 0, knowledgeEnabled: true, referenceStrategy: DEFAULT_REFERENCE_STRATEGY,
+    knowledgeRevision: 0, knowledgeEnabled: false, rawKnowledgeEnabled: null,
+    knowledgeState: 'unset', knowledgeSource: 'none', knowledgeSchemaVersion: 0,
+    knowledgeCorrupt: false, knowledgeNeedsConfirmation: true, knowledgeExplicit: false,
+    referenceStrategy: DEFAULT_REFERENCE_STRATEGY,
     schemaVersion: SETTINGS_SCHEMA_VERSION, updatedAt: '', virtual: true,
   };
 }
-function ensureMeta(store, sessionId, initial = {}) {
-  const current = readSettingsMeta(store, sessionId);
-  if (!current.virtual) return current;
-  const at = nowIso();
-  const enabled = initial.knowledgeEnabled !== false ? 1 : 0;
-  const strategy = REFERENCE_STRATEGIES.includes(initial.referenceStrategy)
-    ? initial.referenceStrategy : DEFAULT_REFERENCE_STRATEGY;
-  store.db.prepare(`INSERT INTO task_settings_meta
-    (session_id,root_session_id,revision,round_sequence,knowledge_revision,knowledge_enabled,reference_strategy,schema_version,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?)`)
-    .run(current.sessionId, current.rootSessionId, current.revision, current.roundSequence,
-      current.knowledgeRevision, enabled, strategy, SETTINGS_SCHEMA_VERSION, at);
-  return readSettingsMeta(store, sessionId);
-}
 function writeKnowledgeMeta(store, sessionId, knowledge) {
-  const current = ensureMeta(store, sessionId);
-  const changed = current.knowledgeEnabled !== (knowledge.enabled === true)
-    || current.referenceStrategy !== knowledge.strategy;
-  if (!changed) return current;
-  const enabled = knowledge.enabled === true ? 1 : 0;
+  const current = readSettingsMeta(store, sessionId);
+  const hasDecision = typeof knowledge.enabled === 'boolean';
+  let state = current.knowledgeState;
+  let source = current.knowledgeSource;
+  if (hasDecision) {
+    state = knowledge.enabled ? 'on' : 'off';
+    source = 'desktop';
+  } else if (current.virtual) {
+    state = 'unset';
+    source = 'none';
+  }
   const strategy = REFERENCE_STRATEGIES.includes(knowledge.strategy)
     ? knowledge.strategy : current.referenceStrategy;
-  store.db.prepare(`UPDATE task_settings_meta SET knowledge_revision=knowledge_revision+1,
-    knowledge_enabled=?,reference_strategy=?,updated_at=? WHERE session_id=?`)
-    .run(enabled, strategy, nowIso(), current.sessionId);
+  const enabled = state === 'on' ? 1 : 0;
+  const changed = current.virtual || current.knowledgeState !== state || current.knowledgeSource !== source
+    || current.referenceStrategy !== strategy || current.rawKnowledgeEnabled !== (state === 'on')
+    || current.knowledgeSchemaVersion !== KNOWLEDGE_SCHEMA_VERSION;
+  if (!changed) return current;
+  const at = nowIso();
+  store.db.prepare(`INSERT INTO task_settings_meta
+    (session_id,root_session_id,revision,round_sequence,knowledge_revision,knowledge_enabled,reference_strategy,
+     knowledge_state,knowledge_source,knowledge_schema_version,schema_version,updated_at)
+    VALUES(?,?,0,0,?,?,?,?,?,?,?,?)
+    ON CONFLICT(session_id) DO UPDATE SET
+      knowledge_revision=task_settings_meta.knowledge_revision+1,
+      knowledge_enabled=excluded.knowledge_enabled,
+      reference_strategy=excluded.reference_strategy,
+      knowledge_state=excluded.knowledge_state,
+      knowledge_source=excluded.knowledge_source,
+      knowledge_schema_version=excluded.knowledge_schema_version,
+      updated_at=excluded.updated_at`)
+    .run(current.sessionId, current.rootSessionId,
+      current.knowledgeRevision + 1, enabled, strategy, state, source, KNOWLEDGE_SCHEMA_VERSION,
+      SETTINGS_SCHEMA_VERSION, at);
   return readSettingsMeta(store, sessionId);
 }
 function roundId(meta) { return meta.rootSessionId + ':' + meta.roundSequence; }
+
+function knowledgeAccessRows(store, sessionId, limit = 200) {
+  try {
+    return store.db.prepare(`SELECT channel,kind,outcome,at,detail FROM knowledge_access_events
+      WHERE session_id=? ORDER BY id DESC LIMIT ?`).all(rootOf(store, sessionId), Math.max(1, Math.min(1000, limit)));
+  } catch { return []; }
+}
+export function recordKnowledgeAccess(store, sessionId, input = {}) {
+  const root = rootOf(store, sessionId);
+  if (!root) return null;
+  const channel = input.channel === 'ui' ? 'ui' : 'model';
+  const kind = ['list', 'search', 'read'].includes(input.kind) ? input.kind : 'search';
+  const outcome = ['allowed', 'returned', 'blocked', 'cancelled', 'error'].includes(input.outcome) ? input.outcome : 'error';
+  const detail = String(input.detail || '').replace(/https?:\/\/\S+/gi, '').slice(0, 80);
+  const at = Number.isFinite(input.at) ? input.at : Date.now();
+  try {
+    store.db.prepare('INSERT INTO knowledge_access_events(session_id,channel,kind,outcome,at,detail) VALUES(?,?,?,?,?,?)')
+      .run(root, channel, kind, outcome, at, detail);
+    store.db.prepare(`DELETE FROM knowledge_access_events WHERE session_id=? AND id NOT IN
+      (SELECT id FROM knowledge_access_events WHERE session_id=? ORDER BY id DESC LIMIT 1000)`).run(root, root);
+  } catch { /* audit must never block a manual or model read */ }
+  return { channel, kind, outcome, at };
+}
+export function knowledgeAccessSummary(store, sessionId) {
+  const rows = knowledgeAccessRows(store, sessionId);
+  const summarize = channel => {
+    const list = rows.filter(row => row.channel === channel);
+    if (!list.length) return { status: 'unknown', searches: 0, reads: 0, returned: 0, blocked: 0, lastAt: null, lastOutcome: '' };
+    const latest = list[0];
+    return {
+      status: latest.outcome === 'blocked' ? 'blocked' : latest.outcome === 'returned' ? 'read' : latest.outcome,
+      searches: list.filter(row => row.kind === 'search').length,
+      reads: list.filter(row => row.kind === 'read').length,
+      returned: list.filter(row => row.outcome === 'returned').length,
+      blocked: list.filter(row => row.outcome === 'blocked').length,
+      lastAt: Number(latest.at) || null,
+      lastOutcome: latest.outcome,
+    };
+  };
+  const model = summarize('model'), ui = summarize('ui');
+  return { status: model.status, model, ui, lastAt: model.lastAt || ui.lastAt || null };
+}
 
 function taskMode(store, sessionId) {
   return store.db.prepare('SELECT mode FROM task_choice WHERE session_id=?').get(sessionId)?.mode || null;
@@ -151,14 +249,20 @@ export function normalizeBudgetPatch(input) {
   if (unknown.length) throw new Error('不支持的预算字段：' + unknown.join('、'));
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, limit(value, key)]));
 }
-function workerLimit(value, hostMax = 16) {
-  const maximum = Number.isSafeInteger(hostMax) && hostMax >= 0 ? Math.min(16, hostMax) : 16;
+function workerLimit(value, hostMax, hostKnown = true) {
+  const known = hostKnown !== false && Number.isSafeInteger(hostMax) && hostMax >= 0;
+  const maximum = known ? Math.min(16, hostMax) : 0;
   if (value === null || value === undefined || String(value).trim() === '')
     throw new Error(`助手上限必须是 0–${maximum} 的整数`);
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < 0 || number > maximum)
     throw new Error(`助手上限必须是 0–${maximum} 的整数`);
   return number;
+}
+function workersCapability(host = {}) {
+  const known = host.workersKnown === true
+    || (host.workersKnown !== false && Number.isSafeInteger(host.maxWorkers) && host.maxWorkers >= 0);
+  return { known, max: known ? Math.min(16, Number.isSafeInteger(host.maxWorkers) ? host.maxWorkers : 0) : 0 };
 }
 function modelConcurrency(value) {
   if (value === null || value === '') return null;
@@ -192,6 +296,7 @@ export function normalizeSettingsPatch(patch, sceneId) {
   if (unknown.length) throw new Error('当前场景不支持设置字段：' + unknown.join('、'));
   const out = {};
   if (patch.interaction !== undefined) out.interaction = normalizeInteraction(patch.interaction);
+  if (patch.executionMode !== undefined) out.executionMode = normalizeExecutionMode(patch.executionMode);
   if (patch.reporting !== undefined) out.reporting = String(patch.reporting);
   if (patch.explain !== undefined) {
     if (typeof patch.explain !== 'boolean') throw new Error('解释原理必须是布尔值');
@@ -291,14 +396,18 @@ function modelUsage(store, root, startedAt) {
 
 function capabilitiesFor(sceneId, host = {}) {
   const editable = sceneId === 'competition'
-    ? ['interaction', 'reporting', 'explain', 'workers', 'workerModel', 'reviewModel', 'reportModel',
+    ? ['interaction', 'reporting', 'explain', 'workers', 'executionMode', 'workerModel', 'reviewModel', 'reportModel',
       'budget.minutes', 'budget.toolCalls', 'budget.modelCalls', 'budget.tokens',
       'modelConcurrency', 'knowledge.enabled', 'knowledge.strategy']
-    : ['interaction', 'reporting', 'explain', 'workers', 'workerModel', 'reviewModel', 'reportModel',
+    : ['interaction', 'reporting', 'explain', 'workers', 'executionMode', 'workerModel', 'reviewModel', 'reportModel',
       'budget.minutes', 'budget.toolCalls', 'budget.modelCalls', 'budget.tokens',
       'budget.unmeteredToolCalls', 'modelConcurrency', 'target', 'scope', 'allowedOrigins',
       'allowTargetNetwork', 'readOnly', 'excludedPaths', 'requestRatePerMinute',
       'requestConcurrency', 'direction', 'knowledge.enabled', 'knowledge.strategy'];
+  const workersKnown = host.workersKnown === true
+    || (host.workersKnown !== false && Number.isSafeInteger(host.maxWorkers) && host.maxWorkers >= 0);
+  const workerMax = workersKnown
+    ? Math.min(16, Number.isSafeInteger(host.maxWorkers) ? host.maxWorkers : 0) : 0;
   return {
     editable,
     supports: {
@@ -306,13 +415,83 @@ function capabilitiesFor(sceneId, host = {}) {
       modelCalls: host.modelAdmission !== false,
       tokens: host.tokens === true,
       workerModels: host.models !== false,
+      workers: workersKnown && workerMax > 0,
+      knowledge: host.knowledgeAllowed !== false && host.knowledgeEnabled !== false,
     },
     limits: {
-      workers: Math.min(16, Number.isSafeInteger(host.maxWorkers) ? host.maxWorkers : 16),
+      workers: workerMax,
       modelConcurrency: 16,
       ...Object.fromEntries(Object.entries(BUDGET_LIMITS).map(([key, [min, max]]) => [key, { min, max }])),
     },
+    workersKnown,
+    workersReason: String(host.workersReason || ''),
+    knowledgeGlobalAllowed: host.knowledgeAllowed !== false && host.knowledgeEnabled !== false,
     models: Array.isArray(host.models) ? host.models : [],
+  };
+}
+
+function buildKnowledgeView(store, sessionId, meta, competition, options = {}) {
+  const hostAllowed = options.host?.knowledgeAllowed !== false
+    && options.host?.knowledgeEnabled !== false
+    && options.globalKnowledgeAllowed !== false;
+  let state = meta.knowledgeState;
+  let source = meta.knowledgeSource;
+  let rawEnabled = meta.rawKnowledgeEnabled;
+  let migratedLegacy = false;
+  if (competition && (meta.virtual || ['unset', 'legacy-default', 'legacy-competition'].includes(state))
+    && typeof competition.stored?.knowledgeEnabled === 'boolean') {
+    const explicitScene = Number(competition.stored.knowledgeRevision) > 0
+      && !!competition.stored.knowledgeUpdatedAt;
+    if (explicitScene) {
+      state = competition.stored.knowledgeEnabled === true ? 'on' : 'off';
+      source = 'legacy-scene';
+      rawEnabled = competition.stored.knowledgeEnabled === true;
+      migratedLegacy = true;
+    } else if (competition.stored.knowledgeEnabled === true) {
+      state = 'legacy-competition';
+      source = 'legacy-scene';
+      rawEnabled = true;
+      migratedLegacy = true;
+    }
+  }
+  const corrupt = state === 'corrupt' || meta.knowledgeCorrupt === true;
+  const explicit = state === 'on' || state === 'off';
+  const enabled = hostAllowed && state === 'on' && !corrupt;
+  const strategy = migratedLegacy ? 'knowledge-only' : meta.referenceStrategy;
+  const reads = knowledgeAccessSummary(store, sessionId);
+  let warning = '';
+  if (!hostAllowed) warning = '宿主全局限制已关闭资料访问；会话偏好不会覆盖。';
+  else if (corrupt) warning = '资料访问记录损坏或含义不明；已按关闭处理，请在本页重新确认。';
+  else if (state === 'legacy-on' || state === 'legacy-competition')
+    warning = '旧版资料开关来源或含义未确认；已按关闭处理，请在本页重新确认。';
+  else if (state === 'legacy-default')
+    warning = '历史默认值不视为同意；请在本页确认后再允许读取。';
+  else if (state === 'unset')
+    warning = '尚未选择是否允许本会话使用资料；未确认前不会自动读取。';
+  else if (state === 'legacy-off')
+    warning = '旧版曾保存为关闭；当前仍保持关闭，可在此重新确认。';
+  return {
+    available: hostAllowed,
+    libraryAvailable: hostAllowed,
+    hostAllowed,
+    globalAllowed: hostAllowed,
+    sessionConsent: state === 'on' ? true : state === 'off' ? false : null,
+    consent: state === 'on' ? true : state === 'off' ? false : null,
+    enabled,
+    allowed: enabled,
+    explicit,
+    state,
+    source,
+    needsConfirmation: state === 'on' || state === 'off' ? false : meta.knowledgeNeedsConfirmation !== false,
+    corrupt,
+    migratedLegacy,
+    rawLegacyEnabled: rawEnabled,
+    schemaVersion: meta.knowledgeSchemaVersion,
+    revision: meta.knowledgeRevision,
+    strategy,
+    queryStrategy: strategy,
+    read: reads,
+    warning,
   };
 }
 
@@ -349,6 +528,7 @@ export function settingsView(store, sessionId, options = {}) {
       allowTargetNetwork: false, readOnly: false, excludedPaths: [],
       requestRatePerMinute: null, requestConcurrency: null,
       interaction: preferences.interaction || 'auto', reporting: preferences.reporting || 'end',
+      executionMode: 'normal', plannerMode: 'off', roleVisibility: 'summary-only',
       explain: preferences.explain === true, workers: Number(preferences.workers) || 0,
       workerModel: preferences.workerModel ?? null, reviewModel: preferences.reviewModel ?? null,
       reportModel: preferences.reportModel ?? null, modelConcurrency: preferences.modelConcurrency ?? null,
@@ -371,6 +551,9 @@ export function settingsView(store, sessionId, options = {}) {
       requestRatePerMinute: policy.requestRatePerMinute ?? null,
       requestConcurrency: policy.requestConcurrency ?? null,
       interaction: policy.interaction || 'auto', reporting: policy.reporting || 'end',
+      executionMode: policy.executionMode || (policy.plannerMode === 'internal-deterministic' ? 'collaborative' : 'normal'),
+      plannerMode: policy.plannerMode || (policy.executionMode === 'collaborative' ? 'internal-deterministic' : 'off'),
+      roleVisibility: policy.roleVisibility || 'summary-only',
       explain: policy.explain === true, workers: Number(policy.workerLimit ?? policy.budget?.workers ?? 2),
       workerModel: policy.workerModel ?? null, reviewModel: policy.reviewModel ?? null,
       reportModel: policy.reportModel ?? null, modelConcurrency: policy.modelConcurrency ?? null,
@@ -387,6 +570,7 @@ export function settingsView(store, sessionId, options = {}) {
     };
   } else {
     const budget = choice.budget || {};
+    const defaults = chatDefaults(store) || {};
     effective = {
       target: choice.target || '', scope: choice.scope || { include: [], exclude: [] },
       allowedOrigins: choice.allowedOrigins || [],
@@ -394,8 +578,14 @@ export function settingsView(store, sessionId, options = {}) {
       excludedPaths: choice.excludedPaths || [],
       requestRatePerMinute: choice.requestRatePerMinute ?? null,
       requestConcurrency: choice.requestConcurrency ?? null,
-      interaction: choice.interaction || 'auto', reporting: choice.reporting || 'end',
-      explain: choice.explain === true, workers: choiceRow ? (Number(choice.workers) || 0) : 2,
+      interaction: choice.interaction || defaults.interaction || 'auto',
+      reporting: choice.reporting || defaults.reporting || 'end',
+      executionMode: choice.executionMode || defaults.executionMode || 'normal',
+      plannerMode: choice.plannerMode || plannerModeFor(choice.executionMode || defaults.executionMode),
+      roleVisibility: choice.roleVisibility || 'summary-only',
+      explain: choice.explain === true || defaults.explain === true,
+      workers: choiceRow ? (Number(choice.workers) || 0)
+        : (Number.isInteger(defaults.workers) ? defaults.workers : 2),
       workerModel: choice.workerModel ?? null, reviewModel: choice.reviewModel ?? null,
       reportModel: choice.reportModel ?? null, modelConcurrency: choice.modelConcurrency ?? null,
       budget: { minutes: budget.minutes ?? null, toolCalls: budget.toolCalls ?? null,
@@ -405,15 +595,8 @@ export function settingsView(store, sessionId, options = {}) {
         reserved: { toolCalls: 0, modelCalls: 0, tokens: 0 }, usageUnknown: false },
     };
   }
-  let knowledge = {
-    enabled: true,
-    strategy: meta.referenceStrategy,
-    revision: meta.knowledgeRevision,
-  };
-  if ((meta.virtual || meta.knowledgeRevision === 0) && competition && competition.stored?.knowledgeEnabled === true) {
-    knowledge = { enabled: true, strategy: 'knowledge-only', revision: 0, migratedLegacy: true };
-    warnings.push('旧比赛资料开关仍按仅知识库查询；修改后会写入统一设置。');
-  }
+  const knowledge = buildKnowledgeView(store, id, meta, competition, options);
+  if (knowledge.warning) warnings.push(knowledge.warning);
   effective.knowledge = knowledge;
   if (policy?.pendingChange?.fields?.length) {
     effective.pendingFields = [...new Set(policy.pendingChange.fields)];
@@ -529,6 +712,11 @@ function applyCommon(next, patch) {
     next.interaction = interaction;
     if (patch.reporting === undefined) next.reporting = reportingFor({ interaction, reporting: next.reporting });
   }
+  if (patch.executionMode !== undefined) {
+    const executionMode = normalizeExecutionMode(patch.executionMode);
+    next.executionMode = executionMode;
+    next.plannerMode = plannerModeFor(executionMode);
+  }
   if (patch.reporting !== undefined) {
     next.reporting = reportingFor({ interaction: next.interaction || patch.interaction, reporting: patch.reporting });
   }
@@ -545,6 +733,7 @@ function applyCommon(next, patch) {
   return next;
 }
 function applyDraft(store, sessionId, meta, patch, host) {
+  const cap = workersCapability(host);
   const previous = choiceRecord(store, sessionId) || {};
   const current = settingsView(store, sessionId, { host }).effective;
   const mode = patch.direction || taskMode(store, sessionId) || previous.mode || 'regular';
@@ -573,8 +762,12 @@ function applyDraft(store, sessionId, meta, patch, host) {
   };
   applyCommon(next, patch);
   if (patch.workers !== undefined) {
-    next.workers = workerLimit(patch.workers, host.maxWorkers);
+    next.workers = workerLimit(patch.workers, cap.max, cap.known);
     next.workersExplicit = true;
+  } else if (patch.executionMode !== undefined && normalizeExecutionMode(patch.executionMode) === 'collaborative') {
+    const priorWorkers = previous.workers !== undefined ? Number(previous.workers) : Number(current.workers);
+    next.workers = priorWorkers === 0
+      ? 0 : (cap.known ? Math.min(1, cap.max) : 0);
   }
   if (patch.workers !== undefined) next.budget = { ...(next.budget || {}), workers: next.workers };
   applySiteFields(next, current, patch);
@@ -591,22 +784,34 @@ function applyDraft(store, sessionId, meta, patch, host) {
 }
 function policyComparable(policy) {
   if (!policy) return null;
-  const keys = ['mode', 'interaction', 'reporting', 'explain', 'workerLimit', 'workerModel', 'reviewModel',
+  const keys = ['mode', 'interaction', 'reporting', 'explain', 'workerLimit', 'executionMode', 'plannerMode', 'roleVisibility', 'workerModel', 'reviewModel',
     'reportModel', 'allowTargetNetwork', 'readOnly', 'excludedPaths', 'requestRatePerMinute',
     'requestConcurrency', 'target', 'primaryTarget', 'scope', 'scopeTerms', 'entrypoints',
     'allowedOrigins', 'modelConcurrency', 'budget'];
   return Object.fromEntries(keys.map(key => [key, policy[key]]));
 }
 function applyStarted(store, sessionId, patch, host) {
+  const cap = workersCapability(host);
   const policy = policyRecord(store, sessionId);
   if (!policy) throw new Error('task not started');
   const before = policyComparable(policy);
+  const previousWorkers = Number(policy.workerLimit ?? policy.budget?.workers ?? 0);
   const currentView = settingsView(store, sessionId, { host }).effective;
   const next = { ...policy, budget: { ...(policy.budget || {}) } };
   applyCommon(next, patch);
   if (patch.workers !== undefined) {
-    next.workerLimit = workerLimit(patch.workers, host.maxWorkers);
+    next.workerLimit = workerLimit(patch.workers, cap.max, cap.known);
     next.budget.workers = next.workerLimit;
+  }
+  if (patch.executionMode !== undefined) {
+    const executionMode = normalizeExecutionMode(patch.executionMode);
+    next.executionMode = executionMode;
+    next.plannerMode = plannerModeFor(executionMode);
+    if (executionMode === 'collaborative' && patch.workers === undefined) {
+      const nextWorkers = previousWorkers === 0 ? 0 : (cap.known ? Math.min(1, cap.max) : 0);
+      next.workerLimit = nextWorkers;
+      next.budget = { ...(next.budget || {}), workers: nextWorkers };
+    }
   }
   applySiteFields(next, currentView, patch);
   if (patch.budget) {
@@ -619,11 +824,13 @@ function applyStarted(store, sessionId, patch, host) {
   const changed = !same(before, policyComparable(next));
   if (changed) {
     writeTaskPolicy(store, sessionId, next, 'task-settings-updated',
-      { source: 'desktop-user', skipSettingsRevision: true });
+      { source: 'desktop-user', skipSettingsRevision: true,
+        goalChanged: String(before.executionMode || '') !== String(next.executionMode || '') });
   }
   return { changed };
 }
 function applyCompetition(store, sessionId, meta, scene, patch, host) {
+  const cap = workersCapability(host);
   const competition = competitionScene(store, sessionId, scene);
   if (!competition || scene?.sceneId !== 'competition') throw new Error('competition scene required');
   const preferences = competition.preferences || {};
@@ -631,7 +838,11 @@ function applyCompetition(store, sessionId, meta, scene, patch, host) {
   const view = settingsView(store, sessionId, { host }).effective;
   const next = { ...preferences };
   applyCommon(next, patch);
-  if (patch.workers !== undefined) next.workers = workerLimit(patch.workers, host.maxWorkers);
+  if (patch.workers !== undefined) next.workers = workerLimit(patch.workers, cap.max, cap.known);
+  else if (patch.executionMode !== undefined && normalizeExecutionMode(patch.executionMode) === 'collaborative') {
+    const prior = Number(preferences.workers);
+    next.workers = prior === 0 ? 0 : (cap.known ? Math.min(1, cap.max) : 0);
+  }
   if (patch.budget) {
     next.budget = { ...(preferences.budget || {}) };
     const start = Date.parse(preferences.budget?.startedAt || '');
@@ -672,6 +883,10 @@ function applyCompetition(store, sessionId, meta, scene, patch, host) {
   return { changed };
 }
 function assertCapabilities(patch, capabilities, sceneId) {
+  if (patch.workers !== undefined && Number(patch.workers) > 0 && !capabilities.supports.workers) {
+    throw new Error('宿主未返回可用的子代理上限，不能设置大于 0 的助手上限'
+      + (capabilities.workersReason ? '：' + capabilities.workersReason : ''));
+  }
   if (patch.budget?.tokens !== undefined && patch.budget.tokens !== null && !capabilities.supports.tokens)
     throw new Error('当前宿主没有可靠的模型输入计数能力，不能保存严格 token 上限');
   if (patch.budget?.modelCalls !== undefined && patch.budget.modelCalls !== null && !capabilities.supports.modelCalls)
@@ -751,7 +966,6 @@ export function saveTaskSettings(store, sessionId, input = {}, host = {}) {
         details: { expectedSceneRevision: expected.sceneRevision, actualSceneRevision: before.sceneRevision,
           settingsView: before },
       });
-    ensureMeta(store, id, before.effective.knowledge);
     let result;
     if (sceneId === 'competition') result = applyCompetition(store, id, meta, scene, patch, host);
     else if (policy) result = applyStarted(store, id, patch, host);
@@ -759,24 +973,35 @@ export function saveTaskSettings(store, sessionId, input = {}, host = {}) {
     let knowledgeChanged = false;
     if (patch.knowledge) {
       const currentKnowledge = before.effective.knowledge;
-      const nextKnowledge = { enabled: patch.knowledge.enabled ?? currentKnowledge.enabled,
-        strategy: patch.knowledge.strategy ?? currentKnowledge.strategy };
-      knowledgeChanged = nextKnowledge.enabled !== currentKnowledge.enabled
-        || nextKnowledge.strategy !== currentKnowledge.strategy;
-      if (knowledgeChanged) writeKnowledgeMeta(store, id, nextKnowledge);
+      const nextKnowledge = { strategy: patch.knowledge.strategy ?? currentKnowledge.strategy };
+      if (patch.knowledge.enabled !== undefined) nextKnowledge.enabled = patch.knowledge.enabled;
+      const priorMeta = readSettingsMeta(store, id);
+      const written = writeKnowledgeMeta(store, id, nextKnowledge);
+      knowledgeChanged = written.knowledgeRevision !== priorMeta.knowledgeRevision;
     }
     let after = settingsView(store, id, { host, sceneId });
     const fields = changeList(before, after);
     const changed = fields.length > 0 || knowledgeChanged;
     if (changed) bumpSettingsRevision(store, id);
     after = settingsView(store, id, { host, sceneId });
+    const requestedKnowledge = patch.knowledge && Object.prototype.hasOwnProperty.call(patch.knowledge, 'enabled')
+      ? patch.knowledge.enabled : undefined;
+    const notEffective = requestedKnowledge !== undefined
+      && after.effective.knowledge.enabled !== requestedKnowledge;
+    const notEffectiveReason = notEffective
+      ? (after.effective.knowledge.warning || '保存后回读与请求不一致，当前实际权限未按预期生效') : '';
+    const applied = !notEffective;
     const response = {
       ok: true,
       noChange: !changed,
+      applied,
+      notEffective,
+      notEffectiveReason,
       requestId,
       settingsRevision: after.settingsRevision,
       appliedFields: changed ? fields : [],
-      summary: changed ? summaryOf(fields.length ? fields : Object.keys(patch)) : '没有需要保存的改动',
+      summary: notEffective ? '未生效：' + notEffectiveReason
+        : changed ? summaryOf(fields.length ? fields : Object.keys(patch)) : '没有需要保存的改动',
       settingsView: after,
     };
     const at = Date.now();
@@ -796,12 +1021,28 @@ function optionsScene(store, sessionId, scene, policy, hint) {
   return 'free';
 }
 
-export function readSettingsRequest(store, sessionId, requestId) {
+export function readSettingsRequest(store, sessionId, requestId, host = {}) {
   const root = rootOf(store, sessionId);
   const row = store.db.prepare('SELECT result,created_at FROM task_settings_requests WHERE session_id=? AND request_id=?')
     .get(root, validRequestId(requestId));
-  if (!row) return { ok: true, status: 'not-found', requestId, retryAllowed: true };
-  return { ...JSON.parse(row.result), status: 'committed', idempotent: false };
+  const current = settingsView(store, sessionId, { host });
+  if (!row) return { ok: true, status: 'pruned', requestId, retryAllowed: false, pending: true,
+    message: '结果待核对：保存记录已裁剪或未到达，请以当前读取的状态为准，不自动重试。',
+    settingsView: current };
+  const saved = JSON.parse(row.result);
+  return {
+    ...saved,
+    status: 'committed',
+    idempotent: false,
+    committedSettingsRevision: saved.settingsRevision,
+    committedSettingsView: saved.settingsView,
+    settingsRevision: current.settingsRevision,
+    settingsView: current,
+    currentMatchesSaved: saved.settingsRevision === current.settingsRevision,
+    message: saved.settingsRevision === current.settingsRevision
+      ? '历史保存已提交；当前状态与保存时一致。'
+      : '历史保存已提交；当前设置已被其他操作更新，以下显示当前状态。',
+  };
 }
 
 export function currentSettingsExpected(store, sessionId, host = {}) {
