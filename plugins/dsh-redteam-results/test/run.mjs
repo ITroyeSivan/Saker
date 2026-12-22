@@ -54,14 +54,14 @@ ok("成果登记硬门禁：只收 medium/high/critical，弱配置项必须带�
 	assert.equal(findingAdmissionError("ctf-solver", { severity: "info", title: "flag" }), "", "CTF 模式不走漏洞级门禁");
 });
 
-ok("register 自增序号且默认值齐备（pending/medium/unknown），行落 SQLite", () => {
+ok("register 自增序号：缺失等级保持未定级（pending/空/unknown），不制造中危", () => {
 	const st = openStore(":memory:");
 	const r1 = registerFinding(st, SID, "pentest", { title: "SQL注入", severity: "critical", target: "http://a/?id=1", summary: "布尔盲注" });
 	const r2 = registerFinding(st, SID, "pentest", { title: "XSS", target: "http://a/q", summary: "反射" });
 	assert.equal(r1.seq, 1);
 	assert.equal(r2.id, "pentest-2");
 	assert.equal(r2.status, "pending");
-	assert.equal(r2.severity, "medium");
+	assert.equal(r2.severity, "");
 	assert.equal(r2.evidenceLevel, "unknown");
 	assert.deepEqual(getFinding(st, SID, "pentest-1").title, "SQL注入");
 });
@@ -88,7 +88,7 @@ ok("状态语义：code-reviewed 可用、不记 verifiedAt；fixed 需先 verif
 	st.close();
 });
 
-ok("register 越权值：severity/evidenceLevel 回落，status 显式拒绝 + 长文本截断", () => {
+ok("register 越权值：缺失等级不落中危、非法等级显式拒绝、evidenceLevel 回落、长文本截断", () => {
 	const st = openStore(":memory:");
 	const long = "x".repeat(500);
 	assert.throws(
@@ -96,8 +96,9 @@ ok("register 越权值：severity/evidenceLevel 回落，status 显式拒绝 + �
 		/status "hacked" 不适用于 pentest/,
 		"非法状态必须显式报错，不能静默写成 pending",
 	);
-	const r = registerFinding(st, SID, "pentest", { title: `  ${long}  `, severity: "超高", evidenceLevel: "maybe" });
-	assert.equal(r.severity, "medium");
+	const r = registerFinding(st, SID, "pentest", { title: `  ${long}  `, severity: "", evidenceLevel: "maybe" });
+	assert.equal(r.severity, "");
+	assert.throws(() => registerFinding(st, SID, "pentest", { title: "bad severity", severity: "超高" }), /severity/);
 	assert.equal(r.status, "pending");
 	assert.equal(r.title.length, 200);
 });
@@ -540,7 +541,7 @@ ok("listFindingsAll 跨会话按模式聚合（行带 sessionId，范围过滤�
 	const st = openStore(":memory:");
 	ok("RETIRED: 分模式状态：av=在验/过检/被检出（上游退役模式）", () => {
 		const r = registerFinding(st, "s-av", "code-audit", { title: "jsp 冰蝎马", target: "exp/1.jsp", summary: "交付物", type: "jsp" });
-		assert.equal(r.severity, "medium", "severity 省略走默认（产物型不展示）");
+		assert.equal(r.severity, "", "severity 省略保持未定级，不制造中危");
 		assert.equal(r.type, "jsp");
 		const u1 = updateFinding(st, "s-av", "code-audit", r.id, { status: "detected" });
 		assert.equal(u1.status, "detected", "被检出 合法");

@@ -164,6 +164,17 @@ try {
       wbGraphKindLabel: value => String(value || ''),
       wbNodeStateLabel: value => String(value || ''),
       SEVERITY_LABEL: { critical: '严重', high: '高危', medium: '中危', low: '低危' },
+      SAKER_FORMAL_SEVERITY_LABELS: { critical: '严重', high: '高危', medium: '中危', low: '低危', none: '无' },
+      sakerFindingDisplayTitle: row => String(row?.presentation?.displayTitle || row?.displayTitle || row?.title || '—'),
+      sakerFindingFinalSeverity: row => row?.presentation?.finalSeverity || row?.finalSeverity || null,
+      sakerFindingSeverityLabel: row => String(row?.presentation?.finalSeverityLabel || row?.finalSeverityLabel || '未定级'),
+      sakerFindingReviewLabel: row => String(row?.presentation?.reviewStateLabel || row?.reviewStateLabel || '待复核'),
+      sakerFindingSourceLabel: row => row?.presentation?.sourceKind === 'sample' ? '样例' : '业务记录',
+      sakerFindingReferenceLabel: row => String(row?.presentation?.referenceLabel || '状态未知'),
+      sakerFindingDeliveryLabel: row => String(row?.presentation?.deliveryLabel || row?.deliveryLabel || '待计算'),
+      sakerSafeFindingText: value => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(),
+      sakerFormatFindingTitlePreview: parts => ['entity', 'system', 'location', 'issueType']
+        .map(key => String(parts?.[key] || '待补')).join('-'),
       SakerInspectorLoading: () => null, SakerInspectorError: () => null,
       SakerDetailFrame: (p, children) => h('div', null, children), SakerDetailTabs: () => null,
     })

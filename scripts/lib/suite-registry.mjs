@@ -266,6 +266,10 @@ const STUBBED_DEFINITIONS = [
   ['suite-preflight', 'test-suite-preflight.mjs'],
   ['release-evidence-binding', 'test-release-evidence-binding.mjs'],
   ['knowledge-paging-ui', 'test-knowledge-paging-ui.mjs'],
+  ['finding-presentation', 'test-finding-presentation.mjs'],
+  ['finding-list-consistency', 'test-finding-list-consistency.mjs'],
+  ['finding-presentation-ui', 'test-finding-presentation-ui.mjs'],
+  ['finding-round-safety', 'test-finding-round-safety.mjs'],
   ['planner-worker-state', 'test-planner-worker-state.mjs'],
   ['settings-desktop-r1-r6', 'test-settings-desktop-r1-r6.mjs'],
   ['settings-desktop-ui-r1-r6', 'test-settings-desktop-ui-r1-r6.mjs'],
@@ -332,6 +336,7 @@ workbench-list-filters native-stop auto-recon-reverse execution-receipts-reverse
 adaptive-execution-reverse verification-basis-reverse delivery-semantics-reverse public-content
 wire-token-count working-directory preset-root-restore preset-root-restore-reverse
  client-json-response suite-preflight release-evidence-binding knowledge-paging-ui
+finding-presentation finding-list-consistency finding-presentation-ui finding-round-safety
 planner-worker-state settings-desktop-r1-r6 settings-desktop-ui-r1-r6 planner-single-task worker-receipt-reconcile worker-budget-isolation target-rotation ui-role-summary
 `.trim().split(/\s+/)
 

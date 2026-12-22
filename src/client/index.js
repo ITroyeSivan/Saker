@@ -307,10 +307,84 @@ function downloadArchive(name, base64) {
 // 页面里本地查看原文不受影响；这里只处理要导出/交付的文本。
 function maskSecrets(text) {
 	return String(text == null ? "" : text)
-		.replace(/^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)\s*:[^\r\n]*/gim,
+		.replace(/(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)\s*:[^\r\n]*/gim,
 			function (line) { return line.split(":")[0] + ": [已遮蔽]"; })
 		.replace(/("(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)"\s*:\s*")[^"]*(")/gi,
 			"$1[已遮蔽]$2");
+}
+
+function sakerExportPresentation(row) {
+	row = row || {};
+	var p = row.presentation || {};
+	var title = sakerSafeFindingText(sakerFindingDisplayTitle(row));
+	var originalTitle = sakerSafeFindingText(row.originalTitle || row.title || p.originalTitle || "");
+	var finalSeverity = sakerFindingFinalSeverity(row);
+	var finalLabel = sakerFindingSeverityLabel(row);
+	var originalLabel = row.originalSeverityLabel || p.originalSeverityLabel
+		|| SEVERITY_LABEL[row.severity] || row.severity || "未提供";
+	var parts = p.titleParts || row.titleParts || {};
+	var safeParts = {};
+	["entity", "system", "location", "issueType"].forEach(function (key) {
+		safeParts[key] = sakerSafeFindingText(parts[key] || "");
+	});
+	return {
+		findingId: row.findingId || row.id || p.findingId || "",
+		sessionId: row.sessionId || p.sessionId || "",
+		roundId: row.roundId || p.roundId || "",
+		title: title,
+		displayTitle: title,
+		originalTitle: originalTitle,
+		originalSeverity: row.originalSeverity !== undefined ? row.originalSeverity : (row.severity || null),
+		originalSeverityRaw: sakerSafeFindingText(row.originalSeverityRaw || row.severity || ""),
+		originalSeverityLabel: sakerSafeFindingText(originalLabel),
+		formalSeverity: finalSeverity,
+		finalSeverity: finalSeverity,
+		formalSeverityLabel: finalLabel,
+		finalSeverityLabel: finalLabel,
+		reviewState: row.reviewState || p.reviewState || null,
+		reviewStateLabel: sakerFindingReviewLabel(row),
+		sourceKind: row.sourceKind || p.sourceKind || "formal",
+		recordType: row.recordType || p.recordType || "issue",
+		titleState: row.titleState || p.titleState || "",
+		referenceState: row.referenceState || p.referenceState || "unknown",
+		referenceLabel: sakerFindingReferenceLabel(row),
+		deliveryState: row.deliveryState || p.deliveryState || "unknown",
+		deliveryLabel: sakerFindingDeliveryLabel(row),
+		reasonCode: p.reasonCode || row.reasonCode || "",
+		asOf: p.asOf || row.updatedAt || ""
+	};
+}
+
+function sakerPentestExportSummary(rows) {
+	var states = { review: 0, "needs-grade": 0, confirmed: 0, excluded: 0, fixed: 0, unknown: 0, info: 0 };
+	var grades = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
+	var formalIssues = 0, info = 0, sample = 0, unverified = 0;
+	(rows || []).forEach(function (row) {
+		var p = row && row.presentation || {};
+		var sourceKind = p.sourceKind || row.sourceKind || "formal";
+		var recordType = p.recordType || row.recordType || "issue";
+		if (sourceKind === "sample") { sample += 1; return; }
+		if (sourceKind !== "formal") { unverified += 1; return; }
+		if (recordType === "info") { info += 1; states.info += 1; return; }
+		formalIssues += 1;
+		var state = p.reviewState || row.reviewState || "review";
+		if (Object.prototype.hasOwnProperty.call(states, state)) states[state] += 1;
+		else states.unknown += 1;
+		if (state === "confirmed") {
+			var severity = sakerFindingFinalSeverity(row);
+			if (severity && Object.prototype.hasOwnProperty.call(grades, severity)) grades[severity] += 1;
+		}
+	});
+	return {
+		total: formalIssues, formalIssues: formalIssues, info: info, sample: sample, unverified: unverified,
+		states: states, grades: grades,
+		bySeverity: { critical: grades.critical, high: grades.high, medium: grades.medium, low: grades.low },
+		gradeComplete: states.unknown === 0,
+		confirmedTotal: grades.critical + grades.high + grades.medium + grades.low + grades.none,
+		midHigh: grades.medium + grades.high,
+		highPlus: grades.high + grades.critical,
+		unit: "visible-records"
+	};
 }
 
 function mdReport(f, mode) {
@@ -541,14 +615,23 @@ function mdReport(f, mode) {
 			""
 		].join("\n");
 	}
+	var exportValues = sakerExportPresentation(f);
+	var exportTitle = sakerMarkdownSafeText(exportValues.title);
+	var exportFormal = exportValues.finalSeverityLabel;
+	var exportOriginal = exportValues.originalSeverityLabel;
+	var exportReview = exportValues.reviewStateLabel;
 	return [
-		"# 渗透测试漏洞报告：" + f.title,
+		"# 渗透测试漏洞报告：" + exportTitle,
 		"",
-		"- 漏洞/问题 名称：" + f.title,
+		"- 漏洞/问题 名称：" + exportTitle,
 		"- 漏洞/问题 描述：" + (f.description || f.summary || "（未填写）"),
-		"- 漏洞/问题 等级：" + (SEVERITY_LABEL[f.severity] || f.severity) + (f.type ? "（" + f.type + "）" : "") + (f.cvss ? " ｜ " + f.cvss : ""),
+		"- 原评级：" + exportOriginal,
+		"- 正式等级：" + exportFormal + (f.type ? "（" + f.type + "）" : "") + (f.cvss ? " ｜ " + f.cvss : ""),
+		"- 复核状态：" + exportReview,
+		"- 原题：" + sakerMarkdownSafeText(exportValues.originalTitle),
+		"- 来源：" + sakerFindingSourceLabel(f) + " ｜ 依据：" + exportValues.referenceLabel + " ｜ 交付：" + exportValues.deliveryLabel,
 		"- 漏洞/问题 地址：" + (f.target || "（未填写）"),
-		"- 证据等级：" + (EVIDENCE_LABEL[f.evidenceLevel] || f.evidenceLevel) + " ｜ 状态：" + (STATUS_LABEL[f.status] || f.status),
+		"- 证据等级：" + (EVIDENCE_LABEL[f.evidenceLevel] || f.evidenceLevel) + " ｜ 原记录状态：" + (STATUS_LABEL[f.status] || f.status),
 		"",
 		"## 影响证明",
 		"",
@@ -575,24 +658,91 @@ function mdReport(f, mode) {
 }
 
 function jsonReport(meta, stats, rows, mode) {
+	var pentest = mode === "pentest";
+	var exportedRows = (rows || []).map(function (row) {
+		var copy = Object.assign({}, row, {
+			requestPkt: row && row.requestPkt ? maskSecrets(row.requestPkt) : row && row.requestPkt,
+			responsePkt: row && row.responsePkt ? maskSecrets(row.responsePkt) : row && row.responsePkt
+		});
+		if (!pentest) return copy;
+		var presentation = sakerExportPresentation(row);
+		var safePresentation = Object.assign({}, row.presentation || {}, presentation, {
+			titleParts: Object.assign({}, (row.presentation && row.presentation.titleParts) || {}, {
+				entity: sakerSafeFindingText((row.presentation && row.presentation.titleParts || {}).entity || ""),
+				system: sakerSafeFindingText((row.presentation && row.presentation.titleParts || {}).system || ""),
+				location: sakerSafeFindingText((row.presentation && row.presentation.titleParts || {}).location || ""),
+				issueType: sakerSafeFindingText((row.presentation && row.presentation.titleParts || {}).issueType || "")
+			}),
+			searchText: sakerSafeFindingText([presentation.title, presentation.originalTitle,
+				presentation.finalSeverityLabel, presentation.reviewStateLabel].join(" "))
+		});
+		return Object.assign({}, copy, presentation, {
+			originalStatus: row.originalStatus || row.status || "",
+			status: presentation.reviewState || row.status || "",
+			severity: presentation.finalSeverity,
+			severityLabel: presentation.finalSeverityLabel,
+			title: presentation.title,
+			presentation: safePresentation
+		});
+	});
+	var exportedStats = pentest
+		? Object.assign({}, stats || {}, sakerPentestExportSummary(rows || []))
+		: (stats || null);
 	return JSON.stringify({
 		schema: "saker.redteam.report.v1",
 		schemaVersion: 1,
 		generatedAt: new Date().toISOString(),
 		mode: mode,
 		meta: meta || null,
-		stats: stats || null,
+		stats: exportedStats,
 		// 交付用 JSON 同样遮蔽秘密（v6 第 9.2 节）；页面本地查看不受影响。
-		findings: (rows || []).map(function (row) {
-			return Object.assign({}, row, {
-				requestPkt: row && row.requestPkt ? maskSecrets(row.requestPkt) : row && row.requestPkt,
-				responsePkt: row && row.responsePkt ? maskSecrets(row.responsePkt) : row && row.responsePkt
-			});
-		})
+		findings: exportedRows
 	}, null, 2) + "\n";
 }
 
 function mdOverview(meta, stats, rows, mode) {
+	if (mode === "pentest") {
+		var pentestSummary = sakerPentestExportSummary(rows);
+		var ordered = (rows || []).slice().sort(function (left, right) {
+			var leftRank = sakerFindingFinalSeverity(left) ? SAKER_FORMAL_SEVERITY_ORDER.indexOf(sakerFindingFinalSeverity(left)) : 9;
+			var rightRank = sakerFindingFinalSeverity(right) ? SAKER_FORMAL_SEVERITY_ORDER.indexOf(sakerFindingFinalSeverity(right)) : 9;
+			return leftRank - rightRank || wbTime(right.updatedAt).localeCompare(wbTime(left.updatedAt));
+		});
+		var stateLine = [
+			"待复核 " + pentestSummary.states.review,
+			"待定级 " + pentestSummary.states["needs-grade"],
+			"已确认 " + pentestSummary.states.confirmed,
+			"已排除 " + pentestSummary.states.excluded,
+			"已修复 " + pentestSummary.states.fixed,
+			"状态待核 " + pentestSummary.states.unknown
+		].join(" / ");
+		var gradeLine = SAKER_FORMAL_SEVERITY_ORDER.map(function (key) {
+			return SAKER_FORMAL_SEVERITY_LABELS[key] + " " + (pentestSummary.grades[key] || 0);
+		}).join(" / ");
+		var lines = [
+			"# 渗透测试总览",
+			"",
+			"- 对象/范围：" + (meta.targetLabel || "（未填写）"),
+			"- 版本：" + (meta.version || "（未填写）") + " ｜ scope：" + (meta.scope || "（未填写）"),
+			"- 当前筛选记录：" + (rows || []).length + " 条（正式问题 " + pentestSummary.formalIssues + " 条 · 信息记录 " + pentestSummary.info + " 条 · 样例 " + pentestSummary.sample + " 条 · 来源待核 " + pentestSummary.unverified + " 条）",
+			"- 正式主状态：" + stateLine,
+			"- 正式等级（仅已确认且未解决）：" + gradeLine,
+			"- 统计口径：仅正式来源的问题记录计入正式等级；样例、信息、待复核/待定级和已处置记录不混入。",
+			"",
+			"## 当前筛选发现（统一标题与正式等级）",
+			""
+		];
+		if (!ordered.length) lines.push("（无）");
+		ordered.forEach(function (row, index) {
+			var values = sakerExportPresentation(row);
+			lines.push((index + 1) + ". [" + values.finalSeverityLabel + "] " + sakerMarkdownSafeText(values.title)
+				+ "（" + values.reviewStateLabel + " · 原评级 " + values.originalSeverityLabel
+				+ " · " + sakerFindingSourceLabel(row) + "）"
+				+ (row.target ? " · " + row.target : ""));
+		});
+		lines.push("");
+		return lines.join("\n");
+	}
 	if (MODE_META[mode] && MODE_META[mode].archetype === "timeline") {
 		var chrono = rows.slice().sort(cmpTimeline);
 		var typeLines = (stats.byType || []).map(function (t) { return "- " + t.type + " × " + t.count; });
@@ -684,6 +834,7 @@ function mdOverview(meta, stats, rows, mode) {
 
 function mdTable(rows, title, mode) {
 	var audit = mode === "code-audit";
+	var pentest = mode === "pentest";
 	var M = MODE_META[mode];
 	var isAsset = M && M.archetype === "assets";
 	var isLedger = M && M.archetype === "ledger";
@@ -700,10 +851,12 @@ function mdTable(rows, title, mode) {
 		? "| # | 任务 | 形态 | 对象/范围 | 状态 | 优先级 | 证据等级 | 结论摘要 | 下一步 |"
 		: isAsset
 		? "| 序号 | 名称 | " + M.kindLabel + " | " + M.locLabel + " | 状态 | 说明 |"
+		: pentest
+		? "| 序号 | 问题名称 | 原评级 | 正式等级 | 复核状态 | 类型 | CVSS | 地址 | 原状态 | 简介 |"
 		: audit
 		? "| 序号 | 名称 | 等级 | 主线类型 | CWE | sink 位置 | 状态 | 来源 | 简介 |"
 		: "| 序号 | 名称 | 等级 | 类型 | CVSS | 地址 | 状态 | 简介 |";
-	var sep = isCloudpath ? "|---|---|---|---|---|---|---|---|---|" : isCtf ? "|---|---|---|---|---|---|---|---|" : isTimeline ? "|---|---|---|---|---|---|---|---|" : isLedger ? "|---|---|---|---|---|---|---|---|---|" : audit ? "|---|---|---|---|---|---|---|---|---|" : isAsset ? "|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|---|";
+	var sep = isCloudpath ? "|---|---|---|---|---|---|---|---|---|" : isCtf ? "|---|---|---|---|---|---|---|---|" : isTimeline ? "|---|---|---|---|---|---|---|---|" : isLedger ? "|---|---|---|---|---|---|---|---|---|" : pentest ? "|---|---|---|---|---|---|---|---|---|---|" : audit ? "|---|---|---|---|---|---|---|---|---|" : isAsset ? "|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|---|";
 	var body = rows.map(function (f) {
 		var cells = isCloudpath
 			? [f.seq, f.title, f.type || "-", (f.entry || "-").replace(/\|/g, "/").slice(0, 30), (f.identity || "-").replace(/\|/g, "/").slice(0, 30), (f.permission || "-").replace(/\|/g, "/").slice(0, 30), (f.resource || f.target || "-").replace(/\|/g, "/").slice(0, 40), SEVERITY_LABEL[f.severity] || f.severity, (f.impact || f.summary || "-").replace(/\|/g, "/").slice(0, 50)]
@@ -715,6 +868,13 @@ function mdTable(rows, title, mode) {
 			? [f.seq, f.title, f.type || "-", f.target || "-", (mode === "ctf-solver" ? CTF_STATUS_LABEL : LEDGER_STATUS_LABEL)[f.status] || f.status, mode === "ctf-solver" ? (f.type || "-") : (SEVERITY_LABEL[f.severity] || f.severity), EVIDENCE_LABEL[f.evidenceLevel] || f.evidenceLevel, (f.summary || "-").replace(/\|/g, "/").slice(0, 50), (f.poc || "-").replace(/\|/g, "/").slice(0, 50)]
 			: isAsset
 			? [f.seq, f.title, f.type || "-", (f.target || "-") + (f.sampleHash ? " (" + f.sampleHash.slice(0, 8) + ")" : ""), (mode === "av-evasion" ? AV_STATUS_LABEL : mode === "binary-analysis" ? BIN_STATUS_LABEL : ASSET_STATUS_LABEL)[f.status] || f.status, (f.summary || f.description || "-").replace(/\|/g, "/").slice(0, 60)]
+			: pentest
+			? (function () {
+				function cell(value) { return sakerMarkdownSafeText(value == null ? "-" : value).replace(/\|/g, "/").slice(0, 500); }
+				return [f.seq, cell(sakerFindingDisplayTitle(f)), cell(f.originalSeverityLabel || SEVERITY_LABEL[f.severity] || "未提供"),
+					cell(sakerFindingSeverityLabel(f)), cell(sakerFindingReviewLabel(f)), cell(f.type || "-"), cell(f.cvss || "-"),
+					cell(f.target || "-"), cell(STATUS_LABEL[f.status] || f.status), cell(f.summary || "-")];
+			})()
 			: audit
 			? [f.seq, f.title, SEVERITY_LABEL[f.severity] || f.severity, f.type || "-", f.cwe || "-", f.target || "-", statusTextForExport(f, mode), SOURCE_LABEL[f.sourceOrigin] || f.sourceOrigin, (f.summary || "-").replace(/\|/g, "/")]
 			: [f.seq, f.title, SEVERITY_LABEL[f.severity] || f.severity, f.type || "-", f.cvss || "-", f.target || "-", STATUS_LABEL[f.status] || f.status, (f.summary || "-").replace(/\|/g, "/")];
@@ -752,6 +912,8 @@ function toSimpleHtml(md) {
 function htmlReport(meta, stats, rows, mode) {
 	var label = MODE_META[mode] ? MODE_META[mode].label : mode;
 	var sevColor = { critical: "#e5484d", high: "#e87d2e", medium: "#c2650a", low: "#3b7dd8" };
+	var pentest = mode === "pentest";
+	var pentestSummary = pentest ? sakerPentestExportSummary(rows) : null;
 	var h = ['<!doctype html><html><head><meta charset="utf-8"><title>' + esc(label) + '报告</title><style>'];
 	h.push('body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f6f7f9;color:#1a1a1a;line-height:1.65}');
 	h.push('.page{max-width:880px;margin:0 auto;padding:40px 44px;background:#fff;min-height:100vh}');
@@ -765,14 +927,29 @@ function htmlReport(meta, stats, rows, mode) {
 	h.push('<p class="meta">' + esc(MODE_META[mode] ? MODE_META[mode].metaLabels[0] : "对象") + '：' + esc(meta.targetLabel || "—") + ' ｜ ' + esc(MODE_META[mode] ? MODE_META[mode].metaLabels[1] : "版本") + '：' + esc(meta.version || "—") + ' ｜ scope：' + esc(meta.scope || "—") + '</p>');
 	var assetView = MODE_META[mode] && MODE_META[mode].archetype === "assets";
 	var stSet = assetView ? (mode === "av-evasion" ? AV_STATUS_LABEL : mode === "binary-analysis" ? BIN_STATUS_LABEL : ASSET_STATUS_LABEL) : STATUS_LABEL;
-	h.push(assetView
+	h.push(pentest
+		? '<p class="meta">当前筛选 ' + (rows || []).length + ' 条（正式问题 ' + pentestSummary.formalIssues + ' · 信息 ' + pentestSummary.info
+			+ ' · 样例 ' + pentestSummary.sample + ' · 来源待核 ' + pentestSummary.unverified + '）｜ 正式已确认 ' + pentestSummary.confirmedTotal
+			+ '（严重 ' + pentestSummary.grades.critical + ' / 高危 ' + pentestSummary.grades.high
+			+ ' / 中危 ' + pentestSummary.grades.medium + ' / 低危 ' + pentestSummary.grades.low
+			+ ' / 无 ' + pentestSummary.grades.none + '）｜ 生成时间 ' + new Date().toLocaleString() + '</p>'
+		: assetView
 		? '<p class="meta">成果总数 ' + stats.total + '｜ 生成时间 ' + new Date().toLocaleString() + '</p>'
 		: mode === "ctf-solver"
 		? '<p class="meta">题目总数 ' + stats.total + '（未解 ' + (stats.byStatus.pending || 0) + ' / 卡点 ' + (stats.byStatus.stuck || 0) + ' / 已解 ' + (stats.byStatus.verified || 0) + '）｜ 生成时间 ' + new Date().toLocaleString() + '</p>'
 		: '<p class="meta">总数 ' + stats.total + '（严重 ' + (stats.bySeverity.critical || 0) + ' / 高危 ' + (stats.bySeverity.high || 0) + ' / 中危 ' + (stats.bySeverity.medium || 0) + ' / 低危 ' + (stats.bySeverity.low || 0) + '）｜ 生成时间 ' + new Date().toLocaleString() + '</p>');
-	h.push('<h2>成果清单</h2><table><tr>' + (mode === "code-audit" ? "<th>#</th><th>名称</th><th>等级</th><th>主线</th><th>CWE</th><th>sink</th><th>状态</th><th>来源</th>" : mode === "cloud-security" ? "<th>#</th><th>名称</th><th>等级</th><th>路径类型</th><th>目标资源</th><th>状态</th>" : mode === "ctf-solver" ? "<th>#</th><th>题目</th><th>模块</th><th>题目地址</th><th>状态</th>" : mode === "incident-response" ? "<th>#</th><th>节点</th><th>类型</th><th>主机</th><th>攻击时间</th><th>状态</th>" : assetView ? "<th>#</th><th>名称</th><th>类型</th><th>位置</th><th>状态</th>" : "<th>#</th><th>名称</th><th>等级</th><th>类型</th><th>地址</th><th>状态</th>") + '</tr>');
+	h.push('<h2>成果清单</h2><table><tr>' + (pentest
+		? "<th>#</th><th>问题名称</th><th>原评级</th><th>正式等级</th><th>复核状态</th><th>来源</th><th>类型</th><th>地址</th><th>原记录状态</th>"
+		: mode === "code-audit" ? "<th>#</th><th>名称</th><th>等级</th><th>主线</th><th>CWE</th><th>sink</th><th>状态</th><th>来源</th>" : mode === "cloud-security" ? "<th>#</th><th>名称</th><th>等级</th><th>路径类型</th><th>目标资源</th><th>状态</th>" : mode === "ctf-solver" ? "<th>#</th><th>题目</th><th>模块</th><th>题目地址</th><th>状态</th>" : mode === "incident-response" ? "<th>#</th><th>节点</th><th>类型</th><th>主机</th><th>攻击时间</th><th>状态</th>" : assetView ? "<th>#</th><th>名称</th><th>类型</th><th>位置</th><th>状态</th>" : "<th>#</th><th>名称</th><th>等级</th><th>类型</th><th>地址</th><th>状态</th>") + '</tr>');
 	rows.forEach(function (f) {
-		h.push(mode === "cloud-security"
+		var exported = pentest ? sakerExportPresentation(f) : null;
+		h.push(pentest
+			? '<tr><td>' + f.seq + '</td><td>' + esc(exported.title) + '</td><td>' + esc(exported.originalSeverityLabel)
+				+ '</td><td><span class="sev" style="background:' + (sevColor[exported.finalSeverity] || "#888") + '">'
+				+ esc(exported.finalSeverityLabel) + '</span></td><td>' + esc(exported.reviewStateLabel)
+				+ '</td><td>' + esc(sakerFindingSourceLabel(f)) + '</td><td>' + esc(f.type || "-")
+				+ '</td><td>' + esc(maskSecrets(f.target || "-")) + '</td><td>' + esc(STATUS_LABEL[f.status] || f.status || "-") + '</td></tr>'
+			: mode === "cloud-security"
 			? '<tr><td>' + f.seq + '</td><td>' + esc(f.title) + '</td><td><span class="sev" style="background:' + (sevColor[f.severity] || "#888") + '">' + esc(SEVERITY_LABEL[f.severity] || f.severity) + '</span></td><td>' + esc(f.type || "-") + '</td><td>' + esc(f.resource || f.target || "-") + '</td><td>' + esc(statusTextForExport(f, mode)) + '</td></tr>'
 			: mode === "ctf-solver"
 			? '<tr><td>' + f.seq + '</td><td>' + esc(f.title) + '</td><td>' + esc(f.type || "-") + '</td><td>' + esc(f.target || "-") + '</td><td>' + esc(statusTextForExport(f, mode)) + '</td></tr>'
@@ -784,7 +961,13 @@ function htmlReport(meta, stats, rows, mode) {
 	});
 	h.push('</table>');
 	rows.forEach(function (f) {
-		h.push(assetView
+		var exported = pentest ? sakerExportPresentation(f) : null;
+		h.push(pentest
+			? '<div class="card"><h2>#' + f.seq + ' ' + esc(exported.title)
+				+ ' <span class="sev" style="background:' + (sevColor[exported.finalSeverity] || "#888") + '">'
+				+ esc(exported.finalSeverityLabel) + '</span> <span class="sev" style="background:#6b7a91">'
+				+ esc(exported.reviewStateLabel) + '</span></h2>'
+			: assetView
 			? '<div class="card"><h2>#' + f.seq + ' ' + esc(f.title) + ' <span class="sev" style="background:#3a7d5f">' + esc(f.type || (mode === "binary-analysis" ? "产物" : "战果")) + '</span></h2>'
 			: mode === "ctf-solver"
 			? '<div class="card"><h2>#' + f.seq + ' ' + esc(f.title) + ' <span class="sev" style="background:' + (f.status === "verified" ? "#3a7d5f" : f.status === "stuck" ? "#c2182f" : "#c2650a") + '">' + esc(CTF_STATUS_LABEL[f.status] || f.status) + '</span></h2>'
@@ -1512,6 +1695,10 @@ function Detail(props) {
 		props.workerReview ? Block({ title: "独立复核" }, props.workerReview.text) : null,
 		React.createElement("div", { className: "dsh-rtr-fields" },
 			React.createElement("span", null, audit ? "主线类型" : binary ? "结论类型" : "类型", React.createElement("b", null, f.type || "未分类")),
+			mode === "pentest" ? React.createElement("span", null, "正式等级", React.createElement("b", null, sakerFindingSeverityLabel(f))) : null,
+			mode === "pentest" ? React.createElement("span", null, "复核状态", React.createElement("b", null, sakerFindingReviewLabel(f))) : null,
+			mode === "pentest" ? React.createElement("span", null, "原评级", React.createElement("b", null, f.originalSeverityLabel || "未提供")) : null,
+			mode === "pentest" ? React.createElement("span", null, "依据", React.createElement("b", null, sakerFindingReferenceLabel(f))) : null,
 			binary && f.family ? React.createElement("span", null, "家族", React.createElement("b", null, f.family)) : null,
 			binary && f.packer ? React.createElement("span", null, "壳", React.createElement("b", null, f.packer)) : null,
 			binary && f.sampleHash ? React.createElement("span", null, "SHA256", React.createElement("b", null, f.sampleHash.slice(0, 16) + "…")) : null,
@@ -5279,7 +5466,7 @@ function ExecutionModeChip(props){
     pending.current=true;
     state[1](function(previous){return Object.assign({},previous,{saving:true,error:''});});
     function accept(){return mounted.current&&sessionRef.current===target&&revision.current===token;}
-    function readBack(reason){
+    function readBack(reason, uncertainOnFailure){
       return api('task.status',{sessionId:target}).then(function(status){
         if(!accept())return null;
         var value=executionModeFromResult(status);
@@ -5287,13 +5474,19 @@ function ExecutionModeChip(props){
         var meta={policyRev:status.policy&&status.policy.policyRev,
           settingsRevision:status.settingsView&&status.settingsView.settingsRevision};
         var message=value===next?'':(reason||('未按预期生效：当前实际为'+executionModeLabel(value)));
-        state[1]({phase:'ready',value:value,error:message,saving:false,meta:meta});
+        state[1]({phase:'ready',value:value,error:message,saving:false,meta:meta,verified:true});
         publishExecutionMode(target,value);
+        pending.current=false;
         return value;
       }).catch(function(failure){
         if(!accept())return null;
-        state[1](function(previous){return Object.assign({},previous,{phase:previousValue?'ready':'error',
-          value:previousValue,error:'未生效：未能确认当前执行模式'+(failure&&failure.message?'（'+failure.message+'）':''),saving:false});});
+        pending.current=false;
+        if(uncertainOnFailure){
+          state[1]({phase:'error',value:null,error:'结果待核对：未能确认当前执行模式'+(failure&&failure.message?'（'+failure.message+'）':''),saving:false,meta:null,uncertain:true});
+        }else{
+          state[1](function(previous){return Object.assign({},previous,{phase:previousValue?'ready':'error',
+            value:previousValue,error:'未生效：未能确认当前执行模式'+(failure&&failure.message?'（'+failure.message+'）':''),saving:false});});
+        }
         return null;
       }).finally(function(){if(accept())pending.current=false;});
     }
@@ -5304,8 +5497,8 @@ function ExecutionModeChip(props){
       if(!accept())return null;
       if(!result||result.ok===false)throw Error((result&&result.error)||'切换执行模式失败');
       var effective=executionModeFromResult(result);
-      if(!effective)return readBack();
-      if(effective!==next)return readBack('未按预期生效：当前实际为'+executionModeLabel(effective));
+      if(!effective)return readBack('',true);
+      if(effective!==next)return readBack('未按预期生效：当前实际为'+executionModeLabel(effective),true);
       var meta={policyRev:result.policy&&result.policy.policyRev,
         settingsRevision:result.settingsView&&result.settingsView.settingsRevision,
         previousPolicyRev:payload.expectedPolicyRev,previousSettingsRevision:payload.expectedSettingsRevision};
@@ -5315,19 +5508,20 @@ function ExecutionModeChip(props){
       return effective;
     }).catch(function(failure){
       if(!accept())return;
-      pending.current=false;
-      state[1](function(previous){return Object.assign({},previous,{phase:previousValue?'ready':(previous.value?'ready':'error'),
-        value:previousValue,error:'未生效：'+(failure&&failure.message||String(failure)),saving:false});});
-      return null;
+      // The write may have committed even though the response was lost:
+      // reconcile from authoritative state instead of restoring the old guess.
+      state[1](function(previous){return Object.assign({},previous,{saving:true,error:''});});
+      return readBack('',true);
     });
   }
   var value=current.value;
   if(current.phase==='loading'&&!value)return React.createElement('label',{className:'dsh-chat-chip saker-execution-mode',title:'执行模式：读取中'},
     React.createElement('span',{className:'saker-execution-mode-label'},'执行模式'),
     React.createElement('select',{'aria-label':'执行模式',disabled:true,value:''},React.createElement('option',{value:''},'读取中')));
-  if(current.phase==='error'&&!value)return React.createElement('span',{className:'dsh-chat-chip saker-execution-mode saker-execution-error',role:'alert'},
+  if(current.phase==='error'&&!value)return React.createElement('span',{className:'dsh-chat-chip saker-execution-mode saker-execution-error',role:'alert',title:current.error||''},
     React.createElement('span',{className:'saker-execution-mode-label'},'执行模式'),
-    React.createElement('span',null,'读取失败 · 重试'),
+    React.createElement('span',null,current.uncertain?'状态未知 · 核对':'读取失败 · 重试'),
+    current.uncertain?React.createElement('span',null,current.error||'结果待核对'):null,
     React.createElement('button',{type:'button',onClick:function(){state[1]({phase:'loading',value:null,error:'',saving:false,meta:null});retryState[1](function(previous){return previous+1;});}},'重试'));
   return React.createElement('label',{className:'dsh-chat-chip saker-execution-mode',title:'执行模式：普通 / 协作'},
     React.createElement('span',{className:'saker-execution-mode-label'},'执行模式'),
@@ -7020,6 +7214,7 @@ function ModePage(props) {
 			severity: o.severity !== undefined ? o.severity : severity[0],
 			status: o.status !== undefined ? o.status : status[0],
 			delivery: delivery[0],
+			presentation: mode === "pentest" ? true : undefined,
 			q: o.q !== undefined ? o.q : q[0],
 			from: rangeIso(range[0], customFrom[0], customTo[0])[0], to: rangeIso(range[0], customFrom[0], customTo[0])[1]
 		}).then(function (res) {
@@ -7194,7 +7389,9 @@ function ModePage(props) {
 		var rtx = rangeIso(range[0], customFrom[0], customTo[0]);
 		var acc = [];
 		function pageOf(n) {
-			return api("findings.list", { scope: scope, sessionId: sessionId, mode: mode, page: n, pageSize: 100, severity: severity[0], status: status[0], delivery: delivery[0], q: q[0], from: rtx[0], to: rtx[1] })
+			return api("findings.list", { scope: scope, sessionId: sessionId, mode: mode, page: n, pageSize: 100,
+				severity: severity[0], status: status[0], delivery: delivery[0],
+				presentation: mode === "pentest" ? true : undefined, q: q[0], from: rtx[0], to: rtx[1] })
 				.then(function (raw) {
 					var l = ((raw || {}).list) || {};
 					acc = acc.concat(l.rows || []);
@@ -7210,16 +7407,23 @@ function ModePage(props) {
 		fetchAllForExport().then(function (all) {
 			previewReport(meta.allName + localDate() + ".md", mdTable(all, meta.tableTitle, mode));
 			setNotice("已生成 " + all.length + " 条预览（当前筛选范围）");
+		}).catch(function (error) {
+			setNotice("导出预览失败，未生成半份文件：" + ((error && error.message) || String(error)));
 		});
 	}
 	function exportSelected() {
-		// 分组态从分组条目取行（分组视图 rows 为空——勾选导出不再永远提示先勾选）
-		var pool = grouped[0] ? (view.groups || []).reduce(function (a, g) { return a.concat(g.items); }, []) : rows;
-		var picked = pool.filter(function (f) { return selected[0][uidOf(f)]; });
-		if (picked.length === 0) { setNotice("先勾选要导出的成果"); return; }
-		var text = picked.map(function (f) { return mdReport(f, mode); }).join("\n---\n\n");
-		previewReport(meta.reportName + localDate() + ".md", text);
-		setNotice("已生成 " + picked.length + " 份报告预览（MD）");
+		// 选择键按稳定复合 ID 保存；取全量同源结果后再过滤，跨页选择不半途导出。
+		var chosen = selected[0];
+		if (!Object.keys(chosen).some(function (key) { return chosen[key]; })) { setNotice("先勾选要导出的成果"); return; }
+		fetchAllForExport().then(function (all) {
+			var picked = all.filter(function (f) { return chosen[uidOf(f)]; });
+			if (picked.length === 0) { setNotice("当前筛选范围内没有有效勾选；请重新确认选择"); return; }
+			var text = picked.map(function (f) { return mdReport(f, mode); }).join("\n---\n\n");
+			previewReport(meta.reportName + localDate() + ".md", text);
+			setNotice("已生成 " + picked.length + " 份报告预览（MD）");
+		}).catch(function (error) {
+			setNotice("导出预览失败，未生成半份文件：" + ((error && error.message) || String(error)));
+		});
 	}
 	function exportOne(f) {
 		previewReport("finding-" + mode + "-" + f.seq + "-" + localDate() + ".md", mdReport(f, mode));
@@ -7228,18 +7432,24 @@ function ModePage(props) {
 		fetchAllForExport().then(function (all) {
 			previewReport(mode + "-overview-" + localDate() + ".md", mdOverview(sesMeta, stats, all, mode));
 			setNotice("总览报告已生成预览（MD）");
+		}).catch(function (error) {
+			setNotice("总览导出失败，未生成半份文件：" + ((error && error.message) || String(error)));
 		});
 	}
 	function exportHtml() {
 		fetchAllForExport().then(function (all) {
 			previewReport(mode + "-report-" + localDate() + ".html", htmlReport(sesMeta, stats, all, mode), "text/html");
 			setNotice("报告包已生成预览（HTML，可浏览器打印成 PDF）");
+		}).catch(function (error) {
+			setNotice("HTML 导出失败，未生成半份文件：" + ((error && error.message) || String(error)));
 		});
 	}
 	function exportJson() {
 		fetchAllForExport().then(function (all) {
 			previewReport(mode + "-report-" + localDate() + ".json", jsonReport(sesMeta, stats, all, mode), "application/json");
 			setNotice("结构化报告已生成预览（JSON）");
+		}).catch(function (error) {
+			setNotice("JSON 导出失败，未生成半份文件：" + ((error && error.message) || String(error)));
 		});
 	}
 	function saveMeta() {
@@ -7260,15 +7470,19 @@ function ModePage(props) {
 					onChange: function (e) { var next = Object.assign({}, selected[0]); next[uid] = e.target.checked; setSelected(next); }
 				}),
 				React.createElement("span", { className: "dsh-rtr-seq" }, "#" + f.seq),
-				React.createElement(Chip, { severity: f.severity, typeLabel: LABEL_BY_TYPE_MODES[mode] ? (f.type || "未标注") : null }),
+				mode === "pentest"
+					? React.createElement("span", { className: "dsh-rtr-sev dsh-rtr-sev-" + (sakerFindingFinalSeverity(f) || "unrated") }, sakerFindingSeverityLabel(f))
+					: React.createElement(Chip, { severity: f.severity, typeLabel: LABEL_BY_TYPE_MODES[mode] ? (f.type || "未标注") : null }),
 				// 「复测中」优先于原状态显示（v6 第 5.3 节）：复核/复测消息已发出但还没有结论。
 				f.verifying ? React.createElement("span", { className: "dsh-rtr-st dsh-rtr-st-retesting" }, "复测中")
 					// 复测结论为「本次未复现」时按 v6 第 5.3 节的叫法显示，不混进原状态词。
 					: f.retest && f.retest.latest && f.retest.latest.verdict === 'not-reproduced'
 						? React.createElement("span", { className: "dsh-rtr-st" }, "本次未复现")
-						: React.createElement("span", { className: "dsh-rtr-st dsh-rtr-st-" + (mode === "pentest" && f.status === "verified" && !f.delivery?.ready ? "pending" : f.status) }, statusTextFor(f, mode, stLabelSet)),
+						: mode === "pentest"
+							? React.createElement("span", { className: "dsh-rtr-st dsh-rtr-st-" + (f.reviewState || f.status) }, sakerFindingReviewLabel(f))
+							: React.createElement("span", { className: "dsh-rtr-st dsh-rtr-st-" + f.status }, statusTextFor(f, mode, stLabelSet)),
 				mode === "code-audit" && f.auditMode ? React.createElement("span", { className: "dsh-rtr-am dsh-rtr-am-" + f.auditMode }, AUDIT_MODE_LABEL[f.auditMode] || f.auditMode) : null,
-				React.createElement("span", { className: "dsh-rtr-title" }, f.title),
+				React.createElement("span", { className: "dsh-rtr-title" }, mode === "pentest" ? sakerFindingDisplayTitle(f) : f.title),
 				mode !== 'pentest' ? React.createElement("span", { className: "dsh-rtr-summ" }, f.summary || "") : null,
 				mode !== 'pentest' ? React.createElement("span", { className: "dsh-rtr-time" }, fmtTime(f.updatedAt)) : null,
 				React.createElement("span", { className: "dsh-rtr-rowactions", onClick: function (e) { e.stopPropagation(); } },
@@ -7278,6 +7492,9 @@ function ModePage(props) {
 					mode !== 'pentest' ? React.createElement(Btn, { danger: true, onClick: function () { onDelete(f); } }, confirmDel[0] === uid ? "确认删除" : "删除") : null)),
 			mode === 'pentest' ? React.createElement('div', {className:'dsh-finding-preview'},
 				React.createElement('p',null,'目标：'+(f.target||'尚未记录')),
+				mode === 'pentest' ? React.createElement('p',null,'原题：' + sakerSafeFindingText(f.title || '')
+					+ ' · 原评级：' + (f.originalSeverityLabel || '未提供')
+					+ ' · 依据：' + sakerFindingReferenceLabel(f)) : null,
 				f.summary ? React.createElement('p',null,f.summary) : null,
 				React.createElement('p',null,findingSummary(f)),
 				expanded[0]===uid?React.createElement('div',{className:'dsh-task-actions'},React.createElement(Btn,{onClick:function(){onVerify(f);}},'复核状态'),React.createElement(Btn,{danger:true,onClick:function(){onDelete(f);}},confirmDel[0]===uid?'确认删除':'删除记录')):null):null,
@@ -7471,12 +7688,20 @@ function ModePage(props) {
 				React.createElement('option', { value: 'incomplete' }, '未确认记录'),
 				React.createElement('option', { value: 'all' }, '全部记录')) : null,
 			scope === 'all' ? React.createElement(RangePicker, { range: range[0], customFrom: customFrom[0], customTo: customTo[0], onChange: function (sel, cf, ct) { setRange(sel); setCustomFrom(cf); setCustomTo(ct); } }) : null,
-			meta.archetype !== "assets" && mode !== "av-evasion" && mode !== "ctf-solver" && mode !== "binary-analysis" ? React.createElement("select", { className: "dsh-rtr-select", value: severity[0], onChange: function (e) { setSeverity(e.target.value); } },
-				React.createElement("option", { value: "" }, meta.archetype === "ledger" ? "全部优先级" : "全部等级"),
-				SEVERITY_ORDER.map(function (s) { return React.createElement("option", { key: s, value: s }, SEVERITY_LABEL[s]); })) : null,
+			meta.archetype !== "assets" && mode !== "av-evasion" && mode !== "ctf-solver" && mode !== "binary-analysis" ? React.createElement("select", { className: "dsh-rtr-select", "aria-label": mode === "pentest" ? "按正式等级筛选发现" : "按等级筛选成果", value: severity[0], onChange: function (e) { setSeverity(e.target.value); } },
+				React.createElement("option", { value: "" }, meta.archetype === "ledger" ? "全部优先级" : mode === "pentest" ? "全部正式等级" : "全部等级"),
+				(mode === "pentest" ? ["critical", "high", "medium", "low", "none", "unrated"] : SEVERITY_ORDER).map(function (s) {
+					return React.createElement("option", { key: s, value: s }, mode === "pentest"
+						? (s === "unrated" ? "未定级" : s === "none" ? "无" : (SAKER_FORMAL_SEVERITY_LABELS[s] || SEVERITY_LABEL[s]))
+						: SEVERITY_LABEL[s]);
+				})) : null,
 			React.createElement("select", { className: "dsh-rtr-select", value: status[0], onChange: function (e) { setStatus(e.target.value); } },
-				React.createElement("option", { value: "" }, "全部状态"),
-				(STATUS_OPTIONS_OF[mode] || Object.keys(STATUS_LABEL)).map(function (s) { return React.createElement("option", { key: s, value: s }, statusLabelSetFor(meta.archetype, mode)[s] || STATUS_LABEL[s] || s); })),
+				React.createElement("option", { value: "" }, mode === "pentest" ? "全部主状态" : "全部状态"),
+				(mode === "pentest" ? ["review", "needs-grade", "confirmed", "excluded", "fixed", "unknown", "info"] : (STATUS_OPTIONS_OF[mode] || Object.keys(STATUS_LABEL))).map(function (s) {
+					return React.createElement("option", { key: s, value: s }, mode === "pentest"
+						? (SAKER_REVIEW_STATE_LABELS[s] || s)
+						: (statusLabelSetFor(meta.archetype, mode)[s] || STATUS_LABEL[s] || s));
+				})),
 			React.createElement("input", { className: "dsh-rtr-search", placeholder: "搜索名称/简介/地址/CWE", value: qDraft[0], onChange: function (e) { setQDraft(e.target.value); } }),
 			meta.archetype !== "timeline" ? React.createElement(Btn, { onClick: function () { setGrouped(!grouped[0]); } }, grouped[0] ? "平铺视图" : meta.groupLabel) : null,
 			React.createElement("span", { className: "dsh-rtr-spacer" }),
@@ -8159,6 +8384,96 @@ function attentionLabel(kind) {
 }
 function wbVerificationLabel(state) {
 	return ({ verified: "已验证", candidate: "待确认", "needs-recheck": "待复核", "not-reproduced": "未复现", fixed: "已处置" })[state] || state || "未知";
+}
+var SAKER_FORMAL_SEVERITY_LABELS = { critical: "严重", high: "高危", medium: "中危", low: "低危", none: "无" };
+var SAKER_FORMAL_SEVERITY_ORDER = ["critical", "high", "medium", "low", "none"];
+var SAKER_REVIEW_STATE_LABELS = { review: "待复核", "needs-grade": "待定级", confirmed: "已确认", excluded: "已排除", fixed: "已修复", unknown: "状态待核", info: "信息记录" };
+var SAKER_SOURCE_KIND_LABELS = { formal: "业务记录", sample: "样例", unverified: "来源待核" };
+function sakerFindingDisplayTitle(row) {
+	var p = row && row.presentation;
+	return maskSecrets(String((p && p.displayTitle) || row.displayTitle || row.title || "未命名发现")
+		.replace(/[\u0000-\u001f\u007f]+/g, " ").trim());
+}
+function sakerFindingFinalSeverity(row) {
+	if (row && row.presentation) return row.presentation.finalSeverity || null;
+	return row && row.finalSeverity !== undefined ? row.finalSeverity : null;
+}
+function sakerFindingSeverityLabel(row) {
+	var p = row && row.presentation;
+	if (p && p.finalSeverityLabel) return p.finalSeverityLabel;
+	if (row && row.finalSeverityLabel) return row.finalSeverityLabel;
+	var severity = sakerFindingFinalSeverity(row);
+	if (severity) return SAKER_FORMAL_SEVERITY_LABELS[severity] || severity;
+	var state = p && p.reviewState || row && row.reviewState;
+	if (state === "info") return "信息";
+	if (state === "excluded" || state === "fixed") return "—";
+	if (state === "unknown") return "状态待核";
+	return "未定级";
+}
+function sakerFindingReviewLabel(row) {
+	var p = row && row.presentation;
+	if (p && p.reviewStateLabel) return p.reviewStateLabel;
+	if (row && row.reviewStateLabel) return row.reviewStateLabel;
+	return SAKER_REVIEW_STATE_LABELS[row && row.reviewState] || "待复核";
+}
+function sakerFindingSourceLabel(row) {
+	var p = row && row.presentation;
+	var kind = (p && p.sourceKind) || row && row.sourceKind || "formal";
+	if (p && p.recordType === "info") return "信息记录";
+	return SAKER_SOURCE_KIND_LABELS[kind] || "业务记录";
+}
+function sakerFindingReferenceLabel(row) {
+	var p = row && row.presentation;
+	var state = (p && p.referenceState) || row && row.referenceState || "unknown";
+	return ({ available: "可查看", unresolved: "待解析", missing: "缺引用", none: "无原件", unknown: "状态未知" })[state] || "状态未知";
+}
+function sakerFindingReferenceOpenable(row) {
+	var p = row && row.presentation;
+	var state = (p && p.referenceState) || row && row.referenceState || "unknown";
+	return state === "available";
+}
+function sakerFindingDeliveryLabel(row) {
+	var p = row && row.presentation;
+	if (p && p.deliveryLabel) return p.deliveryLabel;
+	if (!row || !row.delivery) return "待计算";
+	return row.delivery.ready ? "可交付" : "待补齐";
+}
+function sakerSafeFindingText(value) {
+	return maskSecrets(String(value == null ? "" : value).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim());
+}
+function sakerMarkdownSafeText(value) {
+	return sakerSafeFindingText(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function sakerCleanTitlePart(value) {
+	return String(value == null ? "" : value).replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function sakerStripRepeat(value, suffix) {
+	var out = value;
+	while (suffix && out.slice(-suffix.length) === suffix) out = out.slice(0, -suffix.length).trim();
+	return out;
+}
+function sakerFormatFindingTitlePreview(parts, opts) {
+	parts = parts || {}; opts = opts || {};
+	var entity = sakerCleanTitlePart(parts.entity);
+	var system = sakerCleanTitlePart(parts.system);
+	var location = sakerCleanTitlePart(parts.location);
+	var issueType = sakerCleanTitlePart(parts.issueType);
+	var shortId = String(opts.shortId || "").slice(-6);
+	if (!entity && !system && !location && !issueType) return shortId ? "待整理记录 · " + shortId : "待整理记录";
+	var placeholders = [];
+	if (!entity) { entity = "单位待补"; placeholders.push("entity"); }
+	if (!system) { system = "系统待补"; placeholders.push("system"); }
+	else if (!/(系统|平台|门户|客户端)$/.test(system)) system += "系统";
+	if (!location) { location = "位置待补"; placeholders.push("location"); }
+	else if (opts.recordType !== "info") location = sakerStripRepeat(location, "处") + "处";
+	else location = sakerStripRepeat(location, "处");
+	if (!issueType) { issueType = "问题类型待补"; placeholders.push("issueType"); }
+	else issueType = sakerStripRepeat(issueType, "漏洞");
+	if (placeholders.length) return [entity, system, location, issueType].join("-");
+	if (opts.recordType === "info") return [entity, system, location, "信息记录"].join("-");
+	if (opts.reviewState === "excluded" || opts.reviewState === "fixed") return [entity, system, location, issueType].join("-");
+	if (opts.reviewState === "confirmed" || opts.reviewState === "needs-grade") return entity + "-" + system + "-" + location + "存在" + issueType + "漏洞";
+	return entity + "-" + system + "-" + location + "疑似存在" + issueType + "问题";
 }
 function wbReceiptCheckValue(row) {
 	var value = String((row && row.receiptCheck) || "");
@@ -10005,7 +10320,10 @@ function SakerWorkbenchPageLegacy(props) {
 				h("div", { className: "saker-wb-kpis" },
 					h("div", { className: "saker-wb-kpi" }, h("b", null, counts.assets || 0), h("span", null, "资产")),
 					h("div", { className: "saker-wb-kpi" }, h("b", null, counts.requests || 0), h("span", null, "请求")),
-					h("div", { className: "saker-wb-kpi" }, h("b", null, (task.findings || []).filter(function (row) { return row.verificationState === "verified"; }).length), h("span", null, "已验证发现")),
+					h("div", { className: "saker-wb-kpi" }, h("b", null, (task.findings || []).filter(function (row) {
+						return row.presentation && row.presentation.sourceKind === "formal"
+							&& row.presentation.recordType === "issue" && row.presentation.reviewState === "confirmed";
+					}).length), h("span", null, "已确认发现（正式）")),
 					h("div", { className: "saker-wb-kpi" }, h("b", null, counts.needsUser || 0), h("span", null, "待处理前提"))),
 				h("div", { className: "saker-wb-card" }, h("h3", null, "当前状态"), h("div", null, wbReasonLabel(task.status?.reason)),
 					h("div", { className: "saker-wb-sub" }, "工具 " + (task.cost?.toolCalls ?? task.policy?.used?.toolCalls ?? 0) + " 次 · 模型 " + (task.cost?.modelCalls ?? task.policy?.used?.modelCalls ?? 0) + " 次 · " + (task.policy?.budget?.minutes == null ? "时限不限" : "时限 " + task.policy.budget.minutes + " 分钟"))),
@@ -10100,10 +10418,10 @@ function SakerWorkbenchPageLegacy(props) {
 			});
 			body = h("div", null,
 				h(SakerListToolbar, { text: taskFindingText, onText: setTaskFindingText, placeholder: "搜索发现标题、摘要或目标",
-					filters: h("select", { "aria-label": "按验证状态筛选发现", value: taskFindingVerify,
+					filters: h("select", { "aria-label": "按原判断筛选发现", value: taskFindingVerify,
 						onChange: function (event) { setTaskFindingVerify(event.target.value); } },
-						h("option", { value: "" }, "全部状态"), h("option", { value: "verified" }, "已验证"), h("option", { value: "candidate" }, "待确认"),
-						h("option", { value: "needs-recheck" }, "待复核"), h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
+						h("option", { value: "" }, "全部原判断"), h("option", { value: "verified" }, "原判断已验证"), h("option", { value: "candidate" }, "原判断待确认"),
+						h("option", { value: "needs-recheck" }, "原判断待复核"), h("option", { value: "not-reproduced" }, "原判断未复现"), h("option", { value: "fixed" }, "原判断已处置")),
 					dirty: !!(taskFindingText || taskFindingVerify), onClear: function () { setTaskFindingText(""); setTaskFindingVerify(""); },
 					loadedLabel: "显示 " + taskFindings.length + " / 共 " + taskFindingsAll.length + " 条" }),
 				h(SakerFindingsTable, { rows: taskFindings, showRoot: false, onSelect: function (id) { setSelectedFinding(id); setSelectedFindingRoot(rootId); } }),
@@ -10187,7 +10505,7 @@ function SakerWorkbenchPageLegacy(props) {
 		content = h("div", null, h("div", { className: "saker-wb-kpis" },
 			h("div", { className: "saker-wb-kpi" }, h("b", null, summary.roots || 0), h("span", null, "业务任务")),
 			h("div", { className: "saker-wb-kpi" }, h("b", null, summary.activeRoots || 0), h("span", null, "进行中")),
-			h("div", { className: "saker-wb-kpi" }, h("b", null, summary.verified || 0), h("span", null, "已验证发现")),
+			h("div", { className: "saker-wb-kpi" }, h("b", null, summary.verified || 0), h("span", null, "已确认发现（正式）")),
 			h("div", { className: "saker-wb-kpi" }, h("b", null, summary.pending || 0), h("span", null, "待确认/待复核"))),
 			h("div", { className: "saker-dash-grid" },
 				h("div", { className: "saker-wb-card" },
@@ -10225,12 +10543,13 @@ function SakerWorkbenchPageLegacy(props) {
 	else if (view === "findings") content = h("div", null,
 		h(SakerListToolbar, { text: globalList.text, onText: function (value) { resetList("global.findings", { text: value }); }, placeholder: "搜索发现标题、摘要或目标",
 			filters: h("span", { className: "saker-wb-row" },
-				h("select", { "aria-label": "按验证状态筛选发现", value: globalList.verification, onChange: function (event) { resetList("global.findings", { verification: event.target.value }); } },
-					h("option", { value: "" }, "全部状态"), h("option", { value: "verified" }, "已验证"), h("option", { value: "candidate" }, "待确认"),
-					h("option", { value: "needs-recheck" }, "待复核"), h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
-				h("select", { "aria-label": "按严重度筛选发现", value: globalList.severity, onChange: function (event) { resetList("global.findings", { severity: event.target.value }); } },
-					h("option", { value: "" }, "全部严重度"), h("option", { value: "critical" }, "严重"), h("option", { value: "high" }, "高危"),
-					h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危"))),
+				h("select", { "aria-label": "按原判断筛选发现", value: globalList.verification, onChange: function (event) { resetList("global.findings", { verification: event.target.value }); } },
+					h("option", { value: "" }, "全部原判断"), h("option", { value: "verified" }, "原判断已验证"), h("option", { value: "candidate" }, "原判断待确认"),
+					h("option", { value: "needs-recheck" }, "原判断待复核"), h("option", { value: "not-reproduced" }, "原判断未复现"), h("option", { value: "fixed" }, "原判断已处置")),
+				h("select", { "aria-label": "按正式等级筛选发现", value: globalList.severity, onChange: function (event) { resetList("global.findings", { severity: event.target.value }); } },
+					h("option", { value: "" }, "全部正式等级"), h("option", { value: "critical" }, "严重"), h("option", { value: "high" }, "高危"),
+					h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危"), h("option", { value: "none" }, "无"),
+					h("option", { value: "unrated" }, "未定级"))),
 			dirty: !!(globalList.text || globalList.verification || globalList.severity),
 			onClear: function () { resetList("global.findings", { text: "", verification: "", severity: "" }); },
 			loadedLabel: global.loading ? "读取中…" : "当前 " + (global.data || []).length + " 条" + (global.meta && global.meta.page ? " · 共 " + global.meta.page.total + " 条" : "") }),
@@ -10384,6 +10703,7 @@ var SAKER_OVERVIEW_SEVERITY = {
 	high: { label: "高危", color: "#f48e48" },
 	medium: { label: "中危", color: "#4c7bef" },
 	low: { label: "低危", color: "#93addf" },
+	none: { label: "无", color: "#7f9c76" },
 	info: { label: "信息", color: "#8d9bb2" },
 	unrated: { label: "未评级", color: "#aab3c2" },
 };
@@ -10401,44 +10721,54 @@ function SakerOverviewSeverityDonut(props) {
 		offset += share;
 		return arc;
 	});
-	return h("svg", { role: "img", "aria-label": total + " 条已验证漏洞", viewBox: "0 0 164 146", className: "saker-ov-donut" },
+	return h("svg", { role: "img", "aria-label": total + " 条已确认问题（正式）", viewBox: "0 0 164 146", className: "saker-ov-donut" },
 		h("circle", { cx: 82, cy: 73, r: 52, fill: "none", stroke: "var(--saker-border-subtle)", strokeWidth: 17 }),
 		arcs,
 		h("text", { className: "saker-ov-donut-number", x: 82, y: 77, textAnchor: "middle" }, String(total)),
-		h("text", { className: "saker-ov-donut-caption", x: 82, y: 96, textAnchor: "middle" }, "已验证"));
+		h("text", { className: "saker-ov-donut-caption", x: 82, y: 96, textAnchor: "middle" }, "已确认"));
 }
 function SakerOverviewSeveritySummary(props) {
-	var keys = ["critical", "high", "medium", "low", "info", "unrated"];
+	var keys = ["critical", "high", "medium", "low", "none"];
 	var verified = props.verifiedGroups || [];
-	var pending = props.pendingGroups || [];
+	var reviewSummary = props.reviewSummary || {};
+	var states = reviewSummary.states || {};
 	function count(groups, severity) {
 		return Number((groups.find(function (group) { return group.severity === severity; }) || {}).total || 0);
 	}
 	function label(severity) {
-		return (SAKER_OVERVIEW_SEVERITY[severity] || SAKER_OVERVIEW_SEVERITY.unrated).label;
+		return (SAKER_OVERVIEW_SEVERITY[severity] || SAKER_OVERVIEW_SEVERITY.none).label;
 	}
-	function row(labelText, verification, groups) {
-		return h("tr", null,
-			h("th", { scope: "row" }, labelText),
-			keys.map(function (severity) {
-				var total = count(groups, severity);
-				return h("td", { key: severity },
-					h("button", { type: "button", className: "saker-ov-severity-count",
-						disabled: !total,
-						"aria-label": labelText + " " + label(severity) + " " + total + " 条",
-						onClick: function () { props.onOpenFindings({ verification: verification, severity: severity }); } },
-						String(total)));
-			}));
-	}
+	var pendingChips = [["review", "待复核"], ["needs-grade", "待定级"], ["unknown", "状态待核"],
+		["excluded", "已排除"], ["fixed", "已修复"]];
 	return h("table", { className: "saker-ov-severity-summary" },
 		h("thead", null, h("tr", null,
-			h("th", { scope: "col" }, "状态"),
+			h("th", { scope: "col" }, "正式等级"),
 			keys.map(function (severity) {
-				var item = SAKER_OVERVIEW_SEVERITY[severity] || SAKER_OVERVIEW_SEVERITY.unrated;
+				var item = SAKER_OVERVIEW_SEVERITY[severity] || SAKER_OVERVIEW_SEVERITY.none;
 				return h("th", { key: severity, scope: "col" },
 					h("span", { className: "saker-ov-severity" }, h("i", { style: { background: item.color } }), item.label));
 			}))),
-		h("tbody", null, row("已验证", "verified", verified), row("待复核", "needs-recheck", pending)));
+		h("tbody", null,
+			h("tr", null, h("th", { scope: "row" }, "已确认（正式）"),
+				keys.map(function (severity) {
+					var total = count(verified, severity);
+					return h("td", { key: severity },
+						h("button", { type: "button", className: "saker-ov-severity-count", disabled: !total,
+							"aria-label": "已确认 " + label(severity) + " " + total + " 条",
+							onClick: function () { props.onOpenFindings({ source: "formal", recordType: "issue", reviewState: "confirmed", severity: severity }); } },
+							String(total)));
+				})),
+			h("tr", null, h("th", { scope: "row" }, "其他主状态"),
+				h("td", { colSpan: keys.length },
+					h("div", { className: "saker-ov-reviewstates" },
+						pendingChips.map(function (entry) {
+							var total = Number(states[entry[0]] || 0);
+							return h("button", { key: entry[0], type: "button", className: "saker-wb-btn saker-ov-statebtn", disabled: !total,
+								"data-review-state": entry[0],
+								onClick: function () { props.onOpenFindings({ source: "formal", recordType: "issue", reviewState: entry[0] }); } },
+								entry[1] + " " + total);
+						}),
+						h("span", { className: "saker-wb-sub" }, "仅正式来源；待复核/待定级不计入中高危"))))));
 }
 function tokenUsageView(tokenInput, selectedDate, loading, error) {
 	var token = tokenInput || { days: [], totals: {}, available: false };
@@ -10658,6 +10988,10 @@ function SakerOverviewV2(props) {
 	var highVerified = (groups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
 	var criticalVerified = (groups.find(function (group) { return group.severity === "critical"; }) || {}).total || 0;
 	var highPending = (priorityGroups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
+	var reviewSummary = summary.reviewSummary || {};
+	var reviewStates = reviewSummary.states || {};
+	var confirmedCount = Number(reviewStates.confirmed || severity.total || 0);
+	var openReviewCount = Number(reviewStates.review || 0) + Number(reviewStates["needs-grade"] || 0) + Number(reviewStates.unknown || 0);
 	var tokenFields = [["inputTokens", "输入", "input"], ["cacheReadTokens", "缓存读", "read"],
 		["cacheWriteTokens", "缓存写", "write"], ["outputTokens", "输出", "output"]];
 	var maxDay = Math.max(1, ...(token.days || []).map(function (day) { return Number(day.totalTokens) || 0; }));
@@ -10683,11 +11017,12 @@ function SakerOverviewV2(props) {
 		return h("span", { className: "saker-ov-severity" }, h("i", { style: { background: item.color } }), item.label);
 	}
 	var metrics = [
-		{ id: "verified", label: "记录为已验证", total: summary.verifiedRecords ?? severity.total,
-			detail: "缺引用 " + (summary.missingReferences || 0) + " · 可交付 " + (summary.deliverable || 0),
-			icon: "findings", color: "#c96045", action: props.onOpenFindings.bind(null, { verification: "verified" }) },
-		{ id: "pending", label: "待复核发现", total: summary.pending || 0, detail: "高危 " + highPending + " 条",
-			icon: "attention", color: "#e3a13b", action: props.onOpenFindings.bind(null, { verification: "needs-recheck" }) },
+		{ id: "verified", label: "已确认问题（正式）", total: confirmedCount,
+			detail: "高危 " + highVerified + " · 严重 " + criticalVerified + " · 缺失 " + (summary.missingReferences || 0),
+			icon: "findings", color: "#c96045", action: props.onOpenFindings.bind(null, { source: "formal", recordType: "issue", reviewState: "confirmed" }) },
+		{ id: "pending", label: "待复核 / 待定级 / 状态待核", total: openReviewCount,
+			detail: "待复核 " + (reviewStates.review || 0) + " · 待定级 " + (reviewStates["needs-grade"] || 0) + " · 状态待核 " + (reviewStates.unknown || 0),
+			icon: "attention", color: "#e3a13b", action: props.onOpenFindings.bind(null, { source: "formal", recordType: "issue", reviewState: "pending" }) },
 		{ id: "assets", label: "资产", total: activity.assets || 0, detail: (activity.endpoints || 0) + " 个已记录接口",
 			icon: "assets", color: "#4c7bef", action: props.onOpenAssets },
 		{ id: "http", label: "HTTP 记录", total: activity.http?.all ?? activity.http?.total ?? 0,
@@ -10704,14 +11039,14 @@ function SakerOverviewV2(props) {
 				h("strong", null, fmt(metric.total)), h("span", { className: "saker-ov-meta" }, metric.detail)));
 	}));
 	var reviewLinks = h("div", { className: "saker-ov-reviewlinks", "aria-label": "发现审查入口" }, [
-		{ id: "verified", label: "记录为已验证", total: summary.verifiedRecords ?? severity.total,
-			conditions: { verification: "verified" } },
+		{ id: "verified", label: "已确认（正式）", total: confirmedCount,
+			conditions: { source: "formal", recordType: "issue", reviewState: "confirmed" } },
 		{ id: "missing", label: "缺引用", total: summary.missingReferences || 0,
-			conditions: { verification: "verified", evidence: "missing" } },
-		{ id: "pending", label: "待复核", total: summary.pending || 0,
-			conditions: { verification: "needs-recheck" } },
+			conditions: { source: "formal", recordType: "issue", evidence: "missing" } },
+		{ id: "pending", label: "待复核", total: reviewStates.review || 0,
+			conditions: { source: "formal", recordType: "issue", reviewState: "review" } },
 		{ id: "deliverable", label: "可交付", total: summary.deliverable || 0,
-			conditions: { verification: "verified", delivery: "ready" } },
+			conditions: { source: "formal", recordType: "issue", delivery: "ready" } },
 	].map(function (item) {
 		return h("button", { type: "button", key: item.id, className: "saker-ov-reviewlink",
 			"data-saker-review": item.id, onClick: function () { props.onOpenFindings(item.conditions); } },
@@ -10721,7 +11056,7 @@ function SakerOverviewV2(props) {
 		h("div", { className: "saker-ov-cardhead" }, h("h2", null, h("span", { className: "saker-ov-titleicon" },
 			h(SakerNavIcon, { name: "findings", size: 16 })), "漏洞等级")),
 		h("div", { className: "saker-ov-severitybody" },
-			h(SakerOverviewSeveritySummary, { verifiedGroups: groups, pendingGroups: priorityGroups,
+			h(SakerOverviewSeveritySummary, { verifiedGroups: groups, reviewSummary: reviewSummary,
 				onOpenFindings: props.onOpenFindings })));
 	var tokenEmptyBody = tokenStateCode === "loading" ? h("div", { className: "saker-ov-tokenempty" },
 		h("strong", null, "正在读取用量"),
@@ -10805,7 +11140,8 @@ function SakerOverviewV2(props) {
 					onClick: function () { setFindingView("priority"); } }, "优先复核")),
 			h("button", { type: "button", className: "saker-ov-textbtn",
 				onClick: function () { props.onOpenFindings(findingView === "priority"
-					? { verification: "needs-recheck", sortBy: "severity" } : {}); } }, "全部发现")),
+					? { source: "formal", recordType: "issue", reviewState: "pending", sortBy: "severity" }
+					: { source: "formal", recordType: "issue" }); } }, "全部发现")),
 		findingRows.length ? h("div", { className: "saker-ov-tablewrap" }, h("table", { className: "saker-ov-table" },
 			h("thead", null, h("tr", null,
 				h("th", { className: "saker-ov-col-record", style: { width: "30%" } }, "发现"),
@@ -10819,21 +11155,24 @@ function SakerOverviewV2(props) {
 				return h("tr", { key: rowKey },
 					h("td", { className: "saker-ov-col-record" }, h("button", { type: "button", className: "saker-ov-record",
 						"data-saker-row": titleMarker,
-						onClick: function () { props.onOpenFinding(row, titleMarker); } }, h("strong", null, row.title || row.findingId)),
+						title: sakerFindingDisplayTitle(row),
+						onClick: function () { props.onOpenFinding(row, titleMarker); } }, h("strong", null, sakerFindingDisplayTitle(row))),
 						h("span", { className: "saker-ov-mobile-scope" },
 							h("span", null, row.targetLabel || wbTargetLabel(row.target, "目标未记录")),
 							h("small", null, row.environmentId || "环境未记录"))),
-					h("td", { className: "saker-ov-col-severity" }, severityPill(row.severity)),
+					h("td", { className: "saker-ov-col-severity" }, h("span", { className: "saker-ov-severity" },
+						sakerFindingSeverityLabel(row))),
 					h("td", { className: "saker-ov-col-check" }, h("span", { className: "saker-ov-status " + statusClass(row.verificationState) },
-						statusLabel(row.verificationState))),
+						sakerFindingReviewLabel(row))),
 					h("td", { className: "saker-ov-col-scope" }, h("span", { className: "saker-ov-scope", title: row.target || "" },
 						h("span", null, row.targetLabel || wbTargetLabel(row.target, "目标未记录")),
 						h("small", null, row.environmentId ? " · " + row.environmentId : " · 环境未记录"))),
 					h("td", { className: "saker-ov-col-action" }, h("button", { type: "button", className: "saker-ov-textbtn",
 						"data-saker-row": "overview-original:" + rowKey,
-						disabled: row.evidenceState === "missing" || row.evidenceState === "none",
+						disabled: !sakerFindingReferenceOpenable(row),
+						title: "依据" + sakerFindingReferenceLabel(row),
 						onClick: function () { props.onOpenOriginal(row, "overview-original:" + rowKey); } },
-						row.evidenceHint || (row.evidenceState === "available" ? "查看依据" : "原件未保存"))));
+						sakerFindingReferenceOpenable(row) ? "查看依据" : "依据" + sakerFindingReferenceLabel(row))));
 			})))) : h("p", { className: "saker-ov-empty" },
 			findingView === "priority" ? "暂无待复核发现" : "暂无发现"));
 	var runtime = summary.runtimeStatus || {};
@@ -11511,7 +11850,7 @@ function SakerWorkbenchPage(props) {
 	var selectionKey = wbSelectionKey(selectedRef);
 
 	function listStateFor(name) {
-		return Object.assign({ text: "", state: "", status: "", receiptCheck: "", severity: "", verification: "", evidence: "", delivery: "", kind: "", sortBy: "updatedAt", unfiled: false, limit: 50, cursor: "", stack: [] }, listStates[name] || {});
+		return Object.assign({ text: "", state: "", status: "", receiptCheck: "", severity: "", verification: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", kind: "", sortBy: "updatedAt", unfiled: false, limit: 50, cursor: "", stack: [] }, listStates[name] || {});
 	}
 	function patchList(name, patch) {
 		invalidateRouteRestore();
@@ -12271,6 +12610,9 @@ function SakerWorkbenchPage(props) {
 		evidenceFilter.severity = evidenceList.severity;
 		evidenceFilter.evidence = evidenceList.evidence;
 		evidenceFilter.delivery = evidenceList.delivery;
+		evidenceFilter.source = evidenceList.source || "formal";
+		evidenceFilter.recordType = evidenceList.recordType || "issue";
+		evidenceFilter.reviewState = evidenceList.reviewState || "";
 	}
 	if (evidenceTab === "traffic") {
 		evidenceFilter.status = evidenceList.status;
@@ -12553,6 +12895,22 @@ function SakerWorkbenchPage(props) {
 						generation: currentOwnerRow.generation || 0,
 						roundId: detailRound, startedAt: currentOwnerRow.startedAt || 0,
 					}, payload);
+				},
+				onSaveName: function (payload) {
+					if (!currentOwnerRow || !detailRound) return Promise.reject(new Error("历史轮次只读，不能修改名称"));
+					return wbCommand(ctx, "finding.name.save", {
+						rootId: inspectorOwner, sessionId: inspectorOwner,
+						generation: currentOwnerRow.generation || 0,
+						roundId: detailRound, startedAt: currentOwnerRow.startedAt || 0,
+					}, payload);
+				},
+				onSaveFormalReview: function (payload) {
+					if (!currentOwnerRow || !detailRound) return Promise.reject(new Error("历史轮次只读，不能修改人工结论"));
+					return wbCommand(ctx, "finding.formal-review.save", {
+						rootId: inspectorOwner, sessionId: inspectorOwner,
+						generation: currentOwnerRow.generation || 0,
+						roundId: detailRound, startedAt: currentOwnerRow.startedAt || 0,
+					}, payload);
 				} });
 		}
 		if (["http", "model", "attempt", "role"].indexOf(selectedRef.kind) >= 0) {
@@ -12737,7 +13095,7 @@ function SakerWorkbenchPage(props) {
 					onClick: function () {
 						onNavigate("evidence");
 						setEvidenceTab("findings");
-						resetList("evidence.findings", { text: "", verification: "", severity: "", sortBy: "updatedAt" });
+						resetList("evidence.findings", { text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", kind: "", sortBy: "updatedAt" });
 					} }, "查看发现 →") : null) });
 		var homeTabs = h("div", { className: "saker-wb-tabbar saker-wb-home-tabs", role: "tablist", "aria-label": "目标分区" },
 			SAKER_HOME_TABS_V2.map(function (item) {
@@ -12760,7 +13118,7 @@ function SakerWorkbenchPage(props) {
 				function openGlobalFindings(conditions) {
 					onNavigate("evidence");
 					setEvidenceTab("findings");
-					resetList("evidence.findings", Object.assign({ text: "", verification: "", severity: "", sortBy: "updatedAt" }, conditions || {}));
+					resetList("evidence.findings", Object.assign({ text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", kind: "", sortBy: "updatedAt" }, conditions || {}));
 				}
 				homeBody = h(SakerOverviewV2, { summary: summary, tokenDay: tokenDay,
 					onSetTokenDay: setTokenDay,
@@ -12877,15 +13235,16 @@ function SakerWorkbenchPage(props) {
 			onText: function (value) { resetList(targetListName, { text: value }); },
 			placeholder: targetTab === "findings" ? "搜索标题、摘要或目标" : targetTab === "assets" ? "搜索资产、请求或文件" : "搜索轮次、目标或会话 ID",
 			filters: targetTab === "findings" ? h("div", { className: "saker-wb-row" },
-				h("select", { "aria-label": "按验证状态筛选发现", value: targetList.verification,
+				h("select", { "aria-label": "按原判断筛选发现", value: targetList.verification,
 					onChange: function (event) { resetList(targetListName, { verification: event.target.value }); } },
-					h("option", { value: "" }, "全部发现状态"), h("option", { value: "verified" }, "已验证"),
-					h("option", { value: "candidate" }, "待确认"), h("option", { value: "needs-recheck" }, "待复核"),
-					h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
-				h("select", { "aria-label": "按严重度筛选发现", value: targetList.severity,
+					h("option", { value: "" }, "全部原判断"), h("option", { value: "verified" }, "原判断已验证"),
+					h("option", { value: "candidate" }, "原判断待确认"), h("option", { value: "needs-recheck" }, "原判断待复核"),
+					h("option", { value: "not-reproduced" }, "原判断未复现"), h("option", { value: "fixed" }, "原判断已处置")),
+				h("select", { "aria-label": "按正式等级筛选发现", value: targetList.severity,
 					onChange: function (event) { resetList(targetListName, { severity: event.target.value }); } },
-					h("option", { value: "" }, "全部严重度"), h("option", { value: "critical" }, "严重"),
-					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危")),
+					h("option", { value: "" }, "全部正式等级"), h("option", { value: "critical" }, "严重"),
+					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危"),
+					h("option", { value: "none" }, "无"), h("option", { value: "unrated" }, "未定级")),
 				h("select", { "aria-label": "按等级或更新时间排序发现", value: targetList.sortBy,
 					onChange: function (event) { resetList(targetListName, { sortBy: event.target.value }); } },
 					h("option", { value: "updatedAt" }, "最近更新"), h("option", { value: "severity" }, "按等级"))) : null,
@@ -13077,23 +13436,40 @@ function SakerWorkbenchPage(props) {
 				evidenceTab === "traffic" ? "搜索 HTTP 请求、ID、账号或状态" : "搜索资产、请求、文件或检查项",
 			filters: evidenceTab === "findings" ? h("span", { className: "saker-wb-row" },
 				renderScopePicker("", true),
-				h("select", { value: evidenceList.verification, "aria-label": "按验证状态筛选发现",
-					onChange: function (event) { resetList("evidence.findings", { verification: event.target.value }); } },
-					h("option", { value: "" }, "全部发现状态"), h("option", { value: "verified" }, "已验证"),
-					h("option", { value: "candidate" }, "待确认"), h("option", { value: "needs-recheck" }, "待复核"),
-					h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
-				h("select", { value: evidenceList.severity, "aria-label": "按严重度筛选发现",
+				h("select", { value: evidenceList.source || "formal", "aria-label": "按来源筛选发现",
+					onChange: function (event) { resetList("evidence.findings", { source: event.target.value }); } },
+					h("option", { value: "formal" }, "正式来源"), h("option", { value: "sample" }, "样例"),
+					h("option", { value: "unverified" }, "来源待核"), h("option", { value: "all" }, "全部来源")),
+				h("select", { value: evidenceList.recordType || "issue", "aria-label": "按记录类型筛选发现",
+					onChange: function (event) { resetList("evidence.findings", { recordType: event.target.value }); } },
+					h("option", { value: "issue" }, "问题记录"), h("option", { value: "info" }, "信息记录"),
+					h("option", { value: "all" }, "全部类型")),
+				h("select", { value: evidenceList.reviewState || "", "aria-label": "按复核主状态筛选发现",
+					onChange: function (event) { resetList("evidence.findings", { reviewState: event.target.value }); } },
+					h("option", { value: "" }, "全部主状态"), h("option", { value: "review" }, "待复核"),
+					h("option", { value: "needs-grade" }, "待定级"), h("option", { value: "confirmed" }, "已确认"),
+					h("option", { value: "excluded" }, "已排除"), h("option", { value: "fixed" }, "已修复"),
+					h("option", { value: "unknown" }, "状态待核"), h("option", { value: "info" }, "信息")),
+				h("select", { value: evidenceList.severity, "aria-label": "按正式等级筛选发现",
 					onChange: function (event) { resetList("evidence.findings", { severity: event.target.value }); } },
-					h("option", { value: "" }, "全部严重度"), h("option", { value: "critical" }, "严重"),
-					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"), h("option", { value: "low" }, "低危")),
+					h("option", { value: "" }, "全部正式等级"), h("option", { value: "critical" }, "严重"),
+					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"),
+					h("option", { value: "low" }, "低危"), h("option", { value: "none" }, "无"),
+					h("option", { value: "unrated" }, "未定级")),
 				h("select", { value: evidenceList.evidence, "aria-label": "按依据状态筛选发现",
 					onChange: function (event) { resetList("evidence.findings", { evidence: event.target.value }); } },
-					h("option", { value: "" }, "全部依据"), h("option", { value: "available" }, "可查看依据"),
-					h("option", { value: "missing" }, "缺引用")),
+					h("option", { value: "" }, "全部依据"), h("option", { value: "available" }, "可查看"),
+					h("option", { value: "unresolved" }, "待解析"), h("option", { value: "missing" }, "缺引用"),
+					h("option", { value: "none" }, "无原件")),
 				h("select", { value: evidenceList.delivery, "aria-label": "按交付状态筛选发现",
 					onChange: function (event) { resetList("evidence.findings", { delivery: event.target.value }); } },
 					h("option", { value: "" }, "全部交付状态"), h("option", { value: "ready" }, "可交付"),
-					h("option", { value: "incomplete" }, "待补证")),
+					h("option", { value: "incomplete" }, "待补证"), h("option", { value: "unknown" }, "待计算")),
+				h("select", { value: evidenceList.verification, "aria-label": "按原判断筛选发现",
+					onChange: function (event) { resetList("evidence.findings", { verification: event.target.value }); } },
+					h("option", { value: "" }, "全部原判断"), h("option", { value: "verified" }, "原判断已验证"),
+					h("option", { value: "candidate" }, "待确认"), h("option", { value: "needs-recheck" }, "待复核"),
+					h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
 				h("select", { value: evidenceList.sortBy, "aria-label": "按等级或更新时间排序发现",
 					onChange: function (event) { resetList("evidence.findings", { sortBy: event.target.value }); } },
 					h("option", { value: "updatedAt" }, "最近更新"), h("option", { value: "severity" }, "按等级")))
@@ -13123,8 +13499,8 @@ function SakerWorkbenchPage(props) {
 							var round = selectedRef && selectedRef.kind === "asset" ? (selectedRef.roundId || selectedRoundId) : selectedRoundId;
 							openAssetMap(owner, round, findRoundRow(owner, round), "assetmap:evidence");
 						} }, "打开资产图")) : null,
-			dirty: !!(evidenceList.text || evidenceList.verification || evidenceList.severity || evidenceList.evidence || evidenceList.delivery || evidenceList.status || evidenceList.receiptCheck || evidenceList.kind || evidenceList.sortBy !== "updatedAt"),
-			onClear: function () { resetList("evidence." + evidenceTab, { text: "", verification: "", severity: "", evidence: "", delivery: "", status: "", receiptCheck: "", kind: "", sortBy: "updatedAt" }); },
+			dirty: !!(evidenceList.text || evidenceList.verification || evidenceList.severity || evidenceList.evidence || evidenceList.delivery || evidenceList.status || evidenceList.receiptCheck || evidenceList.kind || evidenceList.source && evidenceList.source !== "formal" || evidenceList.recordType && evidenceList.recordType !== "issue" || evidenceList.reviewState || evidenceList.sortBy !== "updatedAt"),
+			onClear: function () { resetList("evidence." + evidenceTab, { text: "", verification: "", severity: "", evidence: "", delivery: "", status: "", receiptCheck: "", kind: "", source: "formal", recordType: "issue", reviewState: "", sortBy: "updatedAt" }); },
 			loadedLabel: !evidenceQuery.data && !evidenceQuery.error ? "读取中…" : "当前 " + evidenceCountText + " 条" +
 				(evidenceQuery.meta && evidenceQuery.meta.page ? " · 共 " + evidenceQuery.meta.page.total + " 条" : ""),
 			pagination: renderPager("evidence." + evidenceTab, evidenceQuery, evidenceList.stack.length > 0, true, true) });
@@ -13611,19 +13987,17 @@ function SakerWorkbenchPage(props) {
 											? "已有可交付依据；打开详情查看复现步骤与交付条件。"
 											: row.delivery ? "尚未满足交付条件；打开详情核对缺失证据。"
 												: "未记录影响或利用路径；打开详情核对已有证据。");
-									var severityText = ({ critical: "严重", high: "高危", medium: "中危", low: "低危", info: "信息" })[row.severity]
-										|| row.severity || "未定级";
+									var severityText = sakerFindingSeverityLabel(row);
 									return h("article", { key: String(owner) + ":" + String(round) + ":" + String(findingId),
 										className: "saker-task-finding-card", "data-saker-overview-finding": findingId },
 										h("div", { className: "saker-task-finding-top" },
 											h("div", { className: "saker-task-finding-titlewrap" },
 												h("button", { type: "button", className: "saker-task-finding-title",
 													onClick: function () { openFinding(findingId, owner, round, "evidence"); } },
-													row.title || findingId),
-												h("span", { className: "saker-wb-chip " + (row.severity === "critical" || row.severity === "high" ? "bad" : "") }, severityText),
-												h("span", { className: "saker-wb-chip " + (row.verificationState === "verified" ? "ok"
-													: (row.verificationState === "candidate" || row.verificationState === "needs-recheck") ? "warn" : "") },
-													wbVerificationLabel(row.verificationState))),
+													sakerFindingDisplayTitle(row)),
+												h("span", { className: "saker-wb-chip " + (row.finalSeverity === "critical" || row.finalSeverity === "high" ? "bad" : "") }, "正式等级：" + severityText),
+												h("span", { className: "saker-wb-chip saker-finding-state state-" + String(row.reviewState || "review") },
+													sakerFindingReviewLabel(row))),
 											h("button", { type: "button", className: "saker-wb-btn",
 												onClick: function () { openFinding(findingId, owner, round, "evidence"); } }, "查看发现与依据")),
 										h("div", { className: "saker-task-finding-target" }, row.target ? "目标 · " + row.target : "目标未记录"),
@@ -13776,7 +14150,7 @@ function SakerWorkbenchPage(props) {
 					&& JSON.stringify(compareRefs(compareRowA)) === JSON.stringify(compareRefs(compareRowB));
 				var compareOptions = taskFindings.map(function (row) {
 					return h("option", { key: row.findingId || row.id, value: row.findingId || row.id },
-						(row.title || row.findingId || row.id).slice(0, 60));
+						sakerFindingDisplayTitle(row).slice(0, 60));
 				});
 				var comparePanel = compareOpen ? h("section", { className: "saker-wb-band saker-finding-compare", "data-saker-compare": "1" },
 					h("div", { className: "saker-wb-bandhead" }, h("h2", null, "对比两条发现"),
@@ -13794,10 +14168,11 @@ function SakerWorkbenchPage(props) {
 						compareRowA && compareRowB && compareScopeCompatible ? h("div", { className: "saker-compare-grid" },
 							[compareRowA, compareRowB].map(function (row, index) {
 								return h("section", { key: index, className: "saker-compare-card" },
-									h("h3", null, row.title || row.findingId),
+									h("h3", null, sakerFindingDisplayTitle(row)),
 									h("dl", { className: "saker-wb-metadl" },
-										h("dt", null, "等级"), h("dd", null, ({ critical: "严重", high: "高危", medium: "中危", low: "低危" })[row.severity] || row.severity || "未定级"),
-										h("dt", null, "复核"), h("dd", null, wbVerificationLabel(row.verificationState)),
+										h("dt", null, "正式等级"), h("dd", null, sakerFindingSeverityLabel(row)),
+										h("dt", null, "原评级"), h("dd", null, row.originalSeverityLabel || "未提供"),
+										h("dt", null, "主状态"), h("dd", null, sakerFindingReviewLabel(row)),
 										h("dt", null, "目标"), h("dd", null, compareValue(row, "target")),
 										h("dt", null, "项目 / 环境"), h("dd", null, [row.projectKey, row.environmentId].filter(Boolean).join(" · ") || "未记录"),
 										h("dt", null, "更新"), h("dd", null, wbTime(row.updatedAt))),
@@ -13819,11 +14194,11 @@ function SakerWorkbenchPage(props) {
 					h(SakerListToolbar, { text: taskFindingsList.text, onText: function (value) { resetList("task.findings", { text: value }); },
 						placeholder: "搜索发现标题、摘要或目标",
 						filters: h("span", { className: "saker-wb-row" },
-							h("select", { value: taskFindingsList.verification, "aria-label": "按验证状态筛选发现",
+							h("select", { value: taskFindingsList.verification, "aria-label": "按原判断筛选发现",
 								onChange: function (event) { resetList("task.findings", { verification: event.target.value }); } },
-								h("option", { value: "" }, "全部状态"), h("option", { value: "verified" }, "已验证"),
-								h("option", { value: "candidate" }, "待确认"), h("option", { value: "needs-recheck" }, "待复核"),
-								h("option", { value: "not-reproduced" }, "未复现"), h("option", { value: "fixed" }, "已处置")),
+								h("option", { value: "" }, "全部原判断"), h("option", { value: "verified" }, "原判断已验证"),
+								h("option", { value: "candidate" }, "原判断待确认"), h("option", { value: "needs-recheck" }, "原判断待复核"),
+								h("option", { value: "not-reproduced" }, "原判断未复现"), h("option", { value: "fixed" }, "原判断已处置")),
 							h("select", { value: taskFindingsList.sortBy, "aria-label": "按等级或更新时间排序发现",
 								onChange: function (event) { resetList("task.findings", { sortBy: event.target.value }); } },
 								h("option", { value: "updatedAt" }, "最近更新"), h("option", { value: "severity" }, "按等级")),
@@ -13843,7 +14218,7 @@ function SakerWorkbenchPage(props) {
 							setRootId(rootId);
 							setEvidenceTaskLevel(true);
 							setEvidenceTab("findings");
-							resetList("evidence.findings", { text: "", verification: "", severity: "", sortBy: "updatedAt" });
+							resetList("evidence.findings", { text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", kind: "", sortBy: "updatedAt" });
 						} }, "查看任务级发现")) : null,
 					h(SakerFindingsTable, { rows: taskFindings, showRoot: false, compact: true, rootId: rootId,
 						selectedKey: selectedRef && selectedRef.kind === "finding" ? selectionKey : "",
@@ -14019,6 +14394,23 @@ function SakerFindingInspector(props) {
 	var noteEditingState = useState(false), noteEditing = noteEditingState[0], setNoteEditing = noteEditingState[1];
 	var noteBusyState = useState(false), noteBusy = noteBusyState[0], setNoteBusy = noteBusyState[1];
 	var noteNoticeState = useState(""), noteNotice = noteNoticeState[0], setNoteNotice = noteNoticeState[1];
+	var nameEditingState = useState(false), nameEditing = nameEditingState[0], setNameEditing = nameEditingState[1];
+	var nameDraftState = useState({ entity: "", system: "", location: "", issueType: "" });
+	var nameDraft = nameDraftState[0], setNameDraft = nameDraftState[1];
+	var nameBusyState = useState(false), nameBusy = nameBusyState[0], setNameBusy = nameBusyState[1];
+	var nameNoticeState = useState(""), nameNotice = nameNoticeState[0], setNameNotice = nameNoticeState[1];
+	var formalDecisionState = useState("confirmed"), formalDecision = formalDecisionState[0], setFormalDecision = formalDecisionState[1];
+	var formalConfirmedState = useState(false), formalConfirmed = formalConfirmedState[0], setFormalConfirmed = formalConfirmedState[1];
+	var formalSeverityState = useState(""), formalSeverity = formalSeverityState[0], setFormalSeverity = formalSeverityState[1];
+	var formalSystemState = useState(""), formalSystem = formalSystemState[0], setFormalSystem = formalSystemState[1];
+	var formalScoreState = useState(""), formalScore = formalScoreState[0], setFormalScore = formalScoreState[1];
+	var formalVectorState = useState(""), formalVector = formalVectorState[0], setFormalVector = formalVectorState[1];
+	var formalRuleState = useState(""), formalRule = formalRuleState[0], setFormalRule = formalRuleState[1];
+	var formalDispositionState = useState(""), formalDisposition = formalDispositionState[0], setFormalDisposition = formalDispositionState[1];
+	var formalNoteState = useState(""), formalNote = formalNoteState[0], setFormalNote = formalNoteState[1];
+	var formalBusyState = useState(false), formalBusy = formalBusyState[0], setFormalBusy = formalBusyState[1];
+	var formalNoticeState = useState(""), formalNotice = formalNoticeState[0], setFormalNotice = formalNoticeState[1];
+	var nameRequest = useRef(""), formalRequest = useRef("");
 	var historySeq = useRef(0);
 	var historyCurrentRef = useRef({ owner: "", id: "", roundId: "" });
 	historyCurrentRef.current = { owner: owner, id: findingId, roundId: reviewRound };
@@ -14035,6 +14427,87 @@ function SakerFindingInspector(props) {
 		setNoteBusy(false);
 		setNoteNotice("");
 	}, [owner, findingId, reviewRound, data.note?.revision]);
+	useEffect(function () {
+		var latest = data.nameLatest && data.nameLatest.name || {};
+		setNameDraft({ entity: latest.entity || "", system: latest.system || "", location: latest.location || "", issueType: latest.issueType || "" });
+		setNameEditing(false);
+		setNameBusy(false);
+		setNameNotice("");
+		nameRequest.current = "";
+		setFormalDecision("confirmed");
+		setFormalConfirmed(false);
+		setFormalSeverity("");
+		setFormalSystem("");
+		setFormalScore("");
+		setFormalVector("");
+		setFormalRule("");
+		setFormalDisposition("");
+		setFormalNote("");
+		setFormalBusy(false);
+		setFormalNotice("");
+		formalRequest.current = "";
+	}, [owner, findingId, reviewRound, data.findingRevision, data.nameLatest && data.nameLatest.nameSeq, data.formalReview && data.formalReview.reviewSeq]);
+	function saveNameFields() {
+		if (nameBusy || !data.presentation || data.presentation.editable === false) return;
+		var requestId = nameRequest.current || ("finding-name-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10));
+		nameRequest.current = requestId;
+		setNameBusy(true); setNameNotice("");
+		Promise.resolve(props.onSaveName && props.onSaveName({
+			findingId: findingId, name: nameDraft,
+			expectedFindingRevision: data.findingRevision || data.revision || "",
+			expectedNameRevision: Number(data.nameLatest && data.nameLatest.nameSeq) || 0,
+			requestId: requestId,
+		})).then(function (response) {
+			if (!response || response.ok === false) throw Object.assign(new Error(response && response.error || "名称保存失败"), { code: response && response.code });
+			nameRequest.current = "";
+			setNameBusy(false); setNameEditing(false);
+			setNameNotice(response.idempotent ? "已取回同一请求的名称结果。" : "名称已保存；原题和正式等级没有改动。");
+			if (props.onRetry) props.onRetry();
+		}).catch(function (error) {
+			setNameBusy(false);
+			setNameNotice(error && (error.code === "NAME_CONFLICT" || error.code === "name-conflict")
+				? "名称已在另一窗口更新；本地草稿已保留，请刷新后重新核对。"
+				: "名称保存未确认：" + wbErrorText(error));
+		});
+	}
+	function saveFormalDecision() {
+		if (formalBusy || !data.presentation || data.presentation.editable === false) return;
+		if (formalDecision === "confirmed" && !formalConfirmed && !formalDisposition) {
+			setFormalNotice("请先勾选“确认问题存在”，或选择有效处置。默认不预选等级。");
+			return;
+		}
+		if ((formalSystem === "cvss-v4.0") && !String(formalScore || "").trim()) {
+			setFormalNotice("CVSS v4.0 需要填写已出具的分数；未填分数不会推定为无或中危。");
+			return;
+		}
+		if (formalDecision === "confirmed" && !formalConfirmed && formalDisposition === "excluded" && !formalNote.trim()) {
+			setFormalNotice("排除处置需要写明依据说明。"); return;
+		}
+		var requestId = formalRequest.current || ("finding-formal-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10));
+		formalRequest.current = requestId;
+		setFormalBusy(true); setFormalNotice("");
+		Promise.resolve(props.onSaveFormalReview && props.onSaveFormalReview({
+			findingId: findingId, decision: formalDecision, issueConfirmed: formalConfirmed,
+			formalSeverity: formalSeverity || "", ratingSystem: formalSystem || "",
+			ratingScore: formalScore, ratingVector: formalVector, ruleVersion: formalRule,
+			basisNote: formalNote, disposition: formalDisposition || "",
+			expectedFindingRevision: data.findingRevision || data.revision || "",
+			expectedBasisDigest: data.presentationBasisDigest !== undefined ? data.presentationBasisDigest : (data.basisDigest || ""),
+			expectedHeadSeq: Number(data.formalReview && data.formalReview.reviewSeq) || 0,
+			requestId: requestId,
+		})).then(function (response) {
+			if (!response || response.ok === false) throw Object.assign(new Error(response && response.error || "人工结论保存失败"), { code: response && response.code });
+			formalRequest.current = "";
+			setFormalBusy(false);
+			setFormalNotice(response.idempotent ? "已取回同一请求的人工结论。" : "人工结论已追加保存；历史记录未覆盖。");
+			if (props.onRetry) props.onRetry();
+		}).catch(function (error) {
+			setFormalBusy(false);
+			setFormalNotice(error && (error.code === "REVIEW_CONFLICT" || error.code === "BASIS_CONFLICT" || error.code === "PRESENTATION_CONFLICT")
+				? "人工结论冲突：原记录或依据已变化；本地选择已保留，请刷新后重新核对。"
+				: "人工结论保存未确认：" + wbErrorText(error));
+		});
+	}
 	function saveNote() {
 		if (noteBusy) return;
 		setNoteBusy(true); setNoteNotice("");
@@ -14121,12 +14594,16 @@ function SakerFindingInspector(props) {
 		if (state.error && !hasData) return h(SakerInspectorError, { message: "读取发现详情失败：" + state.error, onRetry: props.onRetry });
 		if (!hasData && state.loading) return h(SakerInspectorLoading, { label: "读取发现详情…" });
 		if (!hasData) return h("div", { className: "saker-wb-empty" }, "这条发现的详情不可用。");
+		var presentation = data.presentation || {};
 		var chips = h("div", { className: "saker-wb-chiprow" },
-			h("span", { className: "saker-wb-chip " + (data.verificationState === "verified" ? "ok" : data.verificationState === "candidate" || data.verificationState === "needs-recheck" ? "warn" : "") },
-				wbVerificationLabel(data.verificationState)),
-			h("span", { className: "saker-wb-chip " + (data.severity === "critical" || data.severity === "high" ? "bad" : "") }, SEVERITY_LABEL[data.severity] || data.severity || "未评级"),
-			data.reviewHead ? h("span", { className: "saker-wb-chip " + (data.reviewHead.current ? "ok" : "warn") }, data.reviewHead.decisionLabel || "已复核结论")
-				: h("span", { className: "saker-wb-chip" }, "未复核结论"),
+			h("span", { className: "saker-wb-chip saker-finding-state state-" + String(data.reviewState || "review") },
+				sakerFindingReviewLabel(data)),
+			h("span", { className: "saker-wb-chip saker-finding-severity " + (data.finalSeverity === "critical" || data.finalSeverity === "high" ? "bad" : data.finalSeverity === "medium" ? "warn" : "") },
+				"正式等级：" + sakerFindingSeverityLabel(data)),
+			h("span", { className: "saker-wb-chip" }, "原判：" + (data.originalSeverityLabel || "未提供")),
+			presentation.sourceKind && presentation.sourceKind !== "formal" ? h("span", { className: "saker-wb-chip warn" }, sakerFindingSourceLabel(data)) : null,
+			data.reviewHead ? h("span", { className: "saker-wb-chip " + (data.reviewHead.current ? "ok" : "warn") }, "证据复核：" + (data.reviewHead.decisionLabel || "已记录"))
+				: h("span", { className: "saker-wb-chip" }, "证据复核：未记录"),
 			h("span", { className: "saker-wb-sub" }, "依据 " + (resolvedRefs.length || refs.length) + " 条 · 复测 " + retests.length + " 次"));
 		if (tab === "evidence") {
 			return h("div", null, chips,
@@ -14174,6 +14651,70 @@ function SakerFindingInspector(props) {
 				reviewHistory.push(item);
 			});
 			return h("div", null, chips,
+				h("section", { className: "saker-wb-detailsec", "data-saker-formal-review": "1" },
+					h("h3", null, "人工正式定级"),
+					h("p", { className: "saker-wb-sub" }, "正式等级只来自当前有效的人工决定；原评级保留在历史。缺分值、未定级和“无”分别记录，默认不预选中危。"),
+					data.formalReview ? h("div", { className: "saker-wb-callout" },
+						"最近决定：" + (data.formalReview.decision === "confirmed" ? "已确认" : data.formalReview.decision === "revoked" ? "已撤销" : data.formalReview.decision === "insufficient" ? "依据不足" : "已覆盖")
+						+ " · 正式等级 " + (data.formalReview.formalSeverity ? (SAKER_FORMAL_SEVERITY_LABELS[data.formalReview.formalSeverity] || data.formalReview.formalSeverity) : "未定级")
+						+ " · " + (data.formalReview.current ? "当前有效" : (data.formalReview.reasonCode === "formal-basis-changed" ? "关键依据已变化" : "已失效"))) : null,
+					h("div", { style: { display: "grid", gap: "8px", margin: "8px 0" } },
+						h("label", { className: "saker-wb-sub" }, "人工结论",
+							h("select", { "aria-label": "人工结论", value: formalDecision, disabled: formalBusy || (data.presentation && data.presentation.editable === false),
+								onChange: function (event) { setFormalDecision(event.target.value); }, style: { display: "block", width: "100%" } },
+								h("option", { value: "confirmed" }, "确认问题存在"),
+								h("option", { value: "insufficient" }, "依据不足（转待复核）"),
+								h("option", { value: "revoked" }, "撤销先前结论"))),
+						h("label", { className: "saker-wb-sub" },
+							h("input", { type: "checkbox", "aria-label": "确认问题存在", checked: formalConfirmed, disabled: formalBusy || (data.presentation && data.presentation.editable === false),
+								onChange: function (event) { setFormalConfirmed(event.target.checked); } }), " 确认问题事实存在（确认事实不等于确认等级）"),
+						h("label", { className: "saker-wb-sub" }, "处置",
+							h("select", { "aria-label": "处置状态", value: formalDisposition, disabled: formalBusy || (data.presentation && data.presentation.editable === false),
+								onChange: function (event) { setFormalDisposition(event.target.value); }, style: { display: "block", width: "100%" } },
+								h("option", { value: "" }, "未处置 / 未解决"),
+								h("option", { value: "excluded" }, "已排除"),
+								h("option", { value: "fixed" }, "已修复"))),
+						h("label", { className: "saker-wb-sub" }, "正式等级",
+							h("select", { "aria-label": "正式等级", value: formalSeverity, disabled: formalBusy || (data.presentation && data.presentation.editable === false),
+								onChange: function (event) { setFormalSeverity(event.target.value); }, style: { display: "block", width: "100%" } },
+								h("option", { value: "" }, "未定级（不预选）"),
+								Object.keys(SAKER_FORMAL_SEVERITY_LABELS).map(function (key) {
+									return h("option", { key: key, value: key }, SAKER_FORMAL_SEVERITY_LABELS[key]);
+								}))),
+						h("label", { className: "saker-wb-sub" }, "评级规则来源",
+							h("select", { "aria-label": "评级规则来源", value: formalSystem, disabled: formalBusy || (data.presentation && data.presentation.editable === false),
+								onChange: function (event) { setFormalSystem(event.target.value); }, style: { display: "block", width: "100%" } },
+								h("option", { value: "" }, "未选择规则来源"),
+								h("option", { value: "cvss-v4.0" }, "CVSS v4.0（由已出具分数核对区间）"),
+								h("option", { value: "custom" }, "组织自定义规则"))),
+						h("div", { className: "saker-wb-formgrid" },
+							h("label", { className: "saker-wb-field" }, "正式评分", h("input", { "aria-label": "正式评分", value: formalScore, placeholder: "0–10，未定级留空",
+								onChange: function (event) { setFormalScore(event.target.value); } })),
+							h("label", { className: "saker-wb-field" }, "评分向量", h("input", { "aria-label": "评分向量", value: formalVector, maxLength: 800,
+								onChange: function (event) { setFormalVector(event.target.value); } })),
+							h("label", { className: "saker-wb-field" }, "规则版本", h("input", { "aria-label": "规则版本", value: formalRule, maxLength: 200,
+								onChange: function (event) { setFormalRule(event.target.value); } }))),
+						h("label", { className: "saker-wb-sub" }, "人工依据说明（1–4000 字）",
+							h("textarea", { "aria-label": "人工依据说明", value: formalNote, maxLength: 4000, rows: 3,
+								placeholder: "写明确认了什么、适用规则与版本、还缺什么；内容变化不会自动沿用旧等级。",
+								onChange: function (event) { setFormalNote(event.target.value); }, style: { display: "block", width: "100%" } })),
+						formalNotice ? h("div", { className: "saker-wb-callout", role: "status" }, formalNotice) : null,
+						h("div", { className: "saker-wb-row" },
+							h("button", { type: "button", className: "saker-wb-btn primary", disabled: formalBusy || (data.presentation && data.presentation.editable === false),
+								onClick: saveFormalDecision }, formalBusy ? "保存中…" : "保存人工结论"),
+							h("button", { type: "button", className: "saker-wb-btn", disabled: formalBusy || (data.presentation && data.presentation.editable === false),
+								onClick: function () { setFormalDecision("confirmed"); setFormalConfirmed(false); setFormalSeverity(""); setFormalSystem(""); setFormalScore(""); setFormalVector(""); setFormalRule(""); setFormalDisposition(""); setFormalNote(""); setFormalNotice(""); } }, "清空表单"))),
+					(data.formalHistory || []).length ? h("div", { className: "saker-wb-linklist", "data-saker-formal-history": "1" },
+						(data.formalHistory || []).map(function (item) {
+							return h("div", { key: String(item.reviewSeq), className: "saker-wb-history" },
+								h("small", null, "人工决定 #" + item.reviewSeq + " · " + (item.decision === "confirmed" ? "已确认" : item.decision === "revoked" ? "已撤销" : item.decision === "insufficient" ? "依据不足" : "已覆盖")
+									+ " · 正式等级 " + (item.formalSeverity ? (SAKER_FORMAL_SEVERITY_LABELS[item.formalSeverity] || item.formalSeverity) : "未定级")
+									+ (item.ratingSystem ? " · 规则 " + item.ratingSystem : " · 规则来源未记录")
+									+ (item.current ? " · 当前有效" : " · 已失效") + " · " + wbTime(item.createdAt)
+									+ (item.identityVerified ? " · 身份已核" : " · 身份未核")),
+								item.basisNote ? h("p", null, item.basisNote) : null,
+								item.disposition ? h("p", { className: "saker-wb-sub" }, "处置：" + (item.disposition === "excluded" ? "已排除" : "已修复")) : null);
+						})) : null),
 				h("h3", null, "复核这条结论"),
 				h("p", { className: "saker-wb-sub" },
 					data.reviewHead ? (data.reviewHead.decisionLabel + " · " + wbTime(data.reviewHead.createdAt)
@@ -14228,7 +14769,45 @@ function SakerFindingInspector(props) {
 				})) : h("div", { className: "saker-wb-empty" }, "还没有复测记录。"),
 				h("div", { className: "saker-wb-callout" }, "复测需要明确发起；打开详情或切换页签不会发送目标请求。"));
 		}
+		var previewTitle = sakerFormatFindingTitlePreview(nameDraft, { reviewState: data.reviewState, recordType: data.recordType, shortId: findingId.slice(-6) });
+		var nameEditor = nameEditing ? h("div", { className: "saker-wb-card", "data-saker-name-editor": "1", onKeyDown: function (event) {
+				if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setNameEditing(false); setNameNotice(""); }
+			} },
+			h("h3", null, "编辑名称"),
+			h("p", { className: "saker-wb-sub" }, "单位、系统、位置、问题类型分别保存；只改名称，不改原题、正式等级或证据。"),
+			h("div", { className: "saker-wb-formgrid" },
+				h("label", { className: "saker-wb-field" }, "单位", h("input", { "aria-label": "单位名称", value: nameDraft.entity || "", maxLength: 200,
+					onChange: function (event) { setNameDraft(Object.assign({}, nameDraft, { entity: event.target.value })); } })),
+				h("label", { className: "saker-wb-field" }, "系统", h("input", { "aria-label": "系统名称", value: nameDraft.system || "", maxLength: 240,
+					onChange: function (event) { setNameDraft(Object.assign({}, nameDraft, { system: event.target.value })); } })),
+				h("label", { className: "saker-wb-field" }, "位置", h("input", { "aria-label": "具体位置", value: nameDraft.location || "", maxLength: 300,
+					onChange: function (event) { setNameDraft(Object.assign({}, nameDraft, { location: event.target.value })); } })),
+				h("label", { className: "saker-wb-field" }, "问题类型", h("input", { "aria-label": "问题类型", value: nameDraft.issueType || "", maxLength: 200,
+					onChange: function (event) { setNameDraft(Object.assign({}, nameDraft, { issueType: event.target.value })); } }))),
+			h("p", { className: "saker-wb-sub" }, "实时预览："), h("p", { className: "saker-wb-summary", "data-saker-name-preview": "1" }, previewTitle),
+			nameNotice ? h("div", { className: "saker-wb-callout", role: "status" }, nameNotice) : null,
+			h("div", { className: "saker-wb-row" },
+				h("button", { type: "button", className: "saker-wb-btn primary", disabled: nameBusy, onClick: saveNameFields }, nameBusy ? "保存中…" : "保存名称"),
+				h("button", { type: "button", className: "saker-wb-btn", disabled: nameBusy, onClick: function () { setNameEditing(false); setNameNotice(""); } }, "取消"))) : null;
+		var formalSummary = data.formalReview ? h("p", { className: "saker-wb-sub" }, "最近人工结论：" + (data.formalReview.decision === "confirmed" ? "已确认" : data.formalReview.decision === "revoked" ? "已撤销" : data.formalReview.decision === "insufficient" ? "依据不足" : "已覆盖")
+			+ (data.formalReview.ruleVersion ? " · 规则 " + data.formalReview.ruleVersion : " · 规则来源未记录")
+			+ (data.formalReview.current ? " · 当前有效" : " · 已失效")) : h("p", { className: "saker-wb-sub" }, "尚无人工作出的正式等级决定；不沿用原评级作为终审等级。");
 		return h("div", null, chips,
+			h("section", { className: "saker-wb-detailsec", "data-saker-finding-presentation": "1" },
+				h("h3", null, "当前结论"),
+				h("div", { className: "saker-wb-row", style: { alignItems: "flex-start" } },
+					h("strong", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, sakerSafeFindingText(data.displayTitle || sakerFindingDisplayTitle(data))),
+					data.presentation && data.presentation.editable !== false ? h("button", { type: "button", className: "saker-wb-btn", onClick: function () { setNameNotice(""); setNameEditing(!nameEditing); } }, nameEditing ? "取消编辑名称" : "编辑名称") : h("span", { className: "saker-wb-sub" }, "历史轮次只读")),
+				nameEditor || null,
+				data.presentation && data.presentation.originalTitle && data.presentation.originalTitle !== data.displayTitle
+					? h("p", { className: "saker-wb-sub" }, "原题：" + sakerSafeFindingText(data.presentation.originalTitle)) : null,
+				h("p", { className: "saker-wb-sub" }, "正式等级：" + sakerFindingSeverityLabel(data) + " · 主状态：" + sakerFindingReviewLabel(data)
+					+ " · 来源：" + sakerFindingSourceLabel(data) + " · 交付：" + sakerFindingDeliveryLabel(data)
+					+ (data.titleState === "incomplete" || data.titleState === "empty" ? " · 待整理" : "")),
+				formalSummary,
+				h("div", { className: "saker-wb-row" },
+					h("button", { type: "button", className: "saker-wb-btn", onClick: function () { if (props.onTab) props.onTab("history"); } }, "人工正式定级与历史")),
+				nameNotice && !nameEditing ? h("div", { className: "saker-wb-callout", role: "status" }, nameNotice) : null),
 			h("p", { className: "saker-wb-summary" }, data.summary || data.description || "没有可读摘要。"),
 			h("section", { className: "saker-wb-detailsec", "data-saker-finding-note": "1" },
 				h("h3", null, "个人备注"),
@@ -14251,7 +14830,9 @@ function SakerFindingInspector(props) {
 			h("dl", { className: "saker-wb-metadl" },
 				h("dt", null, "任务"), h("dd", null, owner || "未记录"),
 				h("dt", null, "目标"), h("dd", null, data.target || "未知"),
-				h("dt", null, "发现状态"), h("dd", null, wbVerificationLabel(data.verificationState)),
+				h("dt", null, "主状态"), h("dd", null, sakerFindingReviewLabel(data)),
+				h("dt", null, "正式等级"), h("dd", null, sakerFindingSeverityLabel(data)),
+				h("dt", null, "原评级"), h("dd", null, data.originalSeverityLabel || "未提供"),
 				h("dt", null, "范围"), h("dd", null, "当前发现所属任务；未记录的版本和环境保持未知"),
 				h("dt", null, "更新时间"), h("dd", null, wbTime(data.updatedAt))),
 			data.description ? h("section", { className: "saker-wb-detailsec" }, h("h3", null, "结论与影响"),
@@ -14267,7 +14848,7 @@ function SakerFindingInspector(props) {
 	return h(SakerDetailFrame, {
 		label: "发现详情",
 		eyebrow: (props.selected.id || "发现") + " · 发现",
-		title: data.title || "发现详情",
+		title: sakerSafeFindingText(data.displayTitle || (data.presentation && data.presentation.displayTitle) || data.title || "发现详情"),
 		headingRef: props.headingRef,
 		onClose: props.onClose,
 		back: props.back,
@@ -14706,7 +15287,7 @@ function SakerFindingDetail(props) {
 	var receipts = data.receipts || [];
 	return h("div", { className: "saker-wb-card", style: { marginTop: "12px" } },
 		h("div", { className: "saker-wb-row", style: { alignItems: "flex-start" } },
-			h("div", { style: { flex: 1, minWidth: 0 } }, h("h3", { style: { margin: 0 } }, "发现详情"),
+			h("div", { style: { flex: 1, minWidth: 0 } }, h("h3", { style: { margin: 0, overflowWrap: "anywhere" } }, sakerSafeFindingText(data.displayTitle || sakerFindingDisplayTitle(data))),
 				h("div", { className: "saker-wb-sub" }, (data.findingId || props.selected) + " · " + (data.target || "无目标"))),
 			h("button", { className: "saker-wb-btn", onClick: props.onClose }, "关闭")),
 		state.loading ? "读取中…" : h("div", null,
@@ -14716,9 +15297,12 @@ function SakerFindingDetail(props) {
 				h("button", { className: "saker-wb-btn", style: { marginTop: "8px" }, onClick: props.onRetry }, "重试")) : null,
 			state.data ? h("div", null,
 				h("div", { className: "saker-wb-row", style: { flexWrap: "wrap", margin: "8px 0" } },
-					h("span", { className: "saker-wb-chip " + (data.verificationState === "verified" ? "ok" : "warn") }, wbVerificationLabel(data.verificationState)),
-					h("span", { className: "saker-wb-chip " + (data.severity === "critical" || data.severity === "high" ? "bad" : "") }, data.severity || "未评级"),
+					h("span", { className: "saker-wb-chip" }, sakerFindingReviewLabel(data)),
+					h("span", { className: "saker-wb-chip " + (data.finalSeverity === "critical" || data.finalSeverity === "high" ? "bad" : "") }, "正式等级：" + sakerFindingSeverityLabel(data)),
+					h("span", { className: "saker-wb-chip" }, "原判：" + (data.originalSeverityLabel || "未提供")),
 					h("span", { className: "saker-wb-sub" }, "依据 " + refs.length + " 条 · 复测 " + retests.length + " 次")),
+				data.presentation && data.presentation.originalTitle && data.presentation.originalTitle !== data.displayTitle
+					? h("p", { className: "saker-wb-sub" }, "原题：" + sakerSafeFindingText(data.presentation.originalTitle)) : null,
 				h("p", { style: { margin: "4px 0" } }, data.summary || ""),
 				h("div", { className: "saker-wb-row", style: { flexWrap: "wrap", margin: "8px 0" } },
 					props.onOpenConversation ? h("button", { className: "saker-wb-btn", onClick: props.onOpenConversation }, "返回原会话") : null,
@@ -15499,7 +16083,11 @@ function SakerKnowledgePage(props) {
 	var prefNoticeState = useState(""), prefNotice = prefNoticeState[0], setPrefNotice = prefNoticeState[1];
 	var prefDraftEnabledState = useState(false), prefDraftEnabled = prefDraftEnabledState[0], setPrefDraftEnabled = prefDraftEnabledState[1];
 	var prefDraftStrategyState = useState("web-first"), prefDraftStrategy = prefDraftStrategyState[0], setPrefDraftStrategy = prefDraftStrategyState[1];
+	var prefOwnerState = useState(""), prefOwner = prefOwnerState[0], setPrefOwner = prefOwnerState[1];
+	var prefPendingState = useState(null), prefPending = prefPendingState[0], setPrefPending = prefPendingState[1];
+	var prefUncertainState = useState(false), prefUncertain = prefUncertainState[0], setPrefUncertain = prefUncertainState[1];
 	var prefLoader = useRef(0), prefSaver = useRef(0), prefRootRef = useRef(rootId), prefMounted = useRef(true), prefEpoch = useRef(0);
+	var prefPendingRef = useRef(null);
 	var textState = useState(""), text = textState[0], setText = textState[1];
 	var debouncedState = useState(""), debounced = debouncedState[0], setDebounced = debouncedState[1];
 	var tabState = useState("public"), tab = tabState[0], setTab = tabState[1];
@@ -16185,13 +16773,14 @@ function SakerKnowledgePage(props) {
 	}
 	function loadKnowledgePreference() {
 		if (!props.settingsMode || !rootId) {
-			setPref(null); setPrefError(""); setPrefBusy(false);
+			setPref(null); setPrefOwner(""); setPrefError(""); setPrefBusy(false); setPrefUncertain(false); setPrefPending(null); prefPendingRef.current = null;
 			return Promise.resolve();
 		}
 		var target = rootId;
 		prefRootRef.current = target;
 		prefMounted.current = true;
 		var seq = ++prefLoader.current;
+		setPref(null); setPrefOwner(""); setPrefUncertain(false); setPrefPending(null); prefPendingRef.current = null;
 		setPrefBusy(true); setPrefError(""); setPrefNotice("");
 		return api("chat.settings", { sessionId: target }).then(function (value) {
 			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
@@ -16199,13 +16788,13 @@ function SakerKnowledgePage(props) {
 			var view = value.settingsView || null;
 			var knowledge = view && view.effective && view.effective.knowledge;
 			if (!knowledge) throw Error("读取资料权限失败：设置缺少 knowledge");
-			setPref(view);
+			setPref(view); setPrefOwner(target);
 			setPrefDraftEnabled(knowledge.state === "on");
 			setPrefDraftStrategy(knowledge.strategy || "web-first");
 			setPrefError("");
 		}).catch(function (failure) {
 			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
-			setPref(null);
+			setPref(null); setPrefOwner("");
 			setPrefError((failure && failure.message) || String(failure));
 		}).finally(function () {
 			if (prefMounted.current && seq === prefLoader.current && prefRootRef.current === target) setPrefBusy(false);
@@ -16215,9 +16804,11 @@ function SakerKnowledgePage(props) {
 		prefMounted.current = true;
 		if (!props.settingsMode || !rootId) {
 			prefLoader.current++; prefSaver.current++;
-			setPref(null); setPrefError(""); setPrefBusy(false);
+			setPref(null); setPrefOwner(""); setPrefError(""); setPrefBusy(false); setPrefUncertain(false); setPrefPending(null); prefPendingRef.current = null;
 			return undefined;
 		}
+		// Never render the previous session's confirmed permission while loading a new session.
+		setPref(null); setPrefOwner(""); setPrefUncertain(false); setPrefPending(null); prefPendingRef.current = null;
 		loadKnowledgePreference();
 		return function () {
 			prefMounted.current = false;
@@ -16225,25 +16816,97 @@ function SakerKnowledgePage(props) {
 			prefSaver.current++;
 		};
 	}, [rootId, props.settingsMode, props.tick]);
+	function applyKnowledgeView(view, target) {
+		var knowledge = view && view.effective && view.effective.knowledge;
+		if (!knowledge) return null;
+		setPref(view); setPrefOwner(target);
+		setPrefDraftEnabled(knowledge.state === "on");
+		setPrefDraftStrategy(knowledge.strategy || "web-first");
+		return knowledge;
+	}
+	function reconcileKnowledgePreference(target, seq, pending) {
+		if (!pending || String(pending.target) !== String(target)) return;
+		setPrefNotice("结果待核对：正在查询提交结果与当前有效权限…");
+		function alive() { return prefMounted.current && seq === prefLoader.current && prefRootRef.current === target; }
+		return Promise.allSettled([
+			api("task.settings-result", { sessionId: target, requestId: pending.requestId }),
+			api("chat.settings", { sessionId: target }),
+		]).then(function (results) {
+			if (!alive()) return;
+			var result = results[0] && results[0].status === "fulfilled" ? results[0].value : null;
+			var current = results[1] && results[1].status === "fulfilled" ? results[1].value : null;
+			var view = current && current.ok !== false ? current.settingsView : null;
+			var knowledge = view ? applyKnowledgeView(view, target) : null;
+			var confirmedSaved = !!result && result.status === "committed" && result.settingsView;
+			if (knowledge) {
+				var effective = (knowledge.state === "on") === (pending.desiredEnabled === true)
+					&& (knowledge.strategy || "web-first") === pending.desiredStrategy;
+				if (effective) {
+					setPrefPending(null); prefPendingRef.current = null; setPrefUncertain(false);
+					setPrefError("");
+					setPrefNotice(confirmedSaved
+						? "已核对：当前有效资料权限与保存选择一致；保存结果已确认。"
+						: "已核对当前有效资料权限：" + (knowledge.state === "on" ? "允许" : knowledge.state === "off" ? "关闭" : "尚未明确选择") + "。");
+				} else {
+					setPrefPending(null); prefPendingRef.current = null; setPrefUncertain(false);
+					setPrefNotice("");
+					setPrefError("结果待核对：当前有效权限仍为" + (knowledge.state === "on" ? "允许" : knowledge.state === "off" ? "关闭" : "尚未明确选择")
+						+ "（" + (knowledge.enabled === true ? "可读取" : "不可读取") + "），未按所选生效。");
+				}
+			} else {
+				setPrefUncertain(true);
+				setPrefPending(pending);
+				prefPendingRef.current = pending;
+				setPrefNotice("");
+				setPrefError("结果待核对：未能读取当前有效权限，不能确认" + (pending.desiredEnabled ? "已允许资料读取" : "资料读取已关闭") + "；可再次点击核对保存结果。");
+			}
+		}).catch(function (failure) {
+			if (!alive()) return;
+			setPrefUncertain(true);
+			setPrefPending(pending);
+			prefPendingRef.current = pending;
+			setPrefNotice("");
+			setPrefError("结果待核对：" + ((failure && failure.message) || String(failure)) + "；未确认前不会宣称保存成功。");
+		}).finally(function () {
+			if (alive()) setPrefBusy(false);
+		});
+	}
 	function saveKnowledgePreference() {
 		if (!rootId || !pref || prefBusy) return;
 		var target = rootId;
+		if (prefOwner !== target) return;
+		var existingPending = prefPendingRef.current;
+		if (existingPending && String(existingPending.target) === String(target)) {
+			var verifySeq = ++prefLoader.current;
+			setPrefBusy(true); setPrefError(""); setPrefNotice("结果待核对：正在核对保存结果…");
+			reconcileKnowledgePreference(target, verifySeq, existingPending).catch(function (failure) {
+				if (verifySeq === prefLoader.current && prefRootRef.current === target) {
+					setPrefUncertain(true);
+					setPrefError("结果待核对：" + ((failure && failure.message) || String(failure)));
+					setPrefBusy(false);
+				}
+			});
+			return;
+		}
 		prefRootRef.current = target;
 		var seq = ++prefLoader.current;
 		++prefSaver.current;
+		var requestId = "knowledge-access-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+		var pending = { target: target, requestId: requestId, desiredEnabled: prefDraftEnabled === true,
+			desiredStrategy: prefDraftStrategy || "web-first" };
 		setPrefBusy(true); setPrefError(""); setPrefNotice("");
 		api("task.settings", {
 			sessionId: target,
-			requestId: "knowledge-access-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10),
+			requestId: requestId,
 			expected: { settingsRevision: pref.settingsRevision, sceneRevision: pref.sceneRevision, roundId: pref.roundId },
-			patch: { knowledge: { enabled: prefDraftEnabled === true, strategy: prefDraftStrategy || "web-first" } }
+			patch: { knowledge: { enabled: pending.desiredEnabled, strategy: pending.desiredStrategy } }
 		}).then(function (value) {
 			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
 			if (!value || value.ok === false) throw Error((value && value.error) || "保存资料权限失败");
 			var view = value.settingsView;
 			var knowledge = view && view.effective && view.effective.knowledge;
 			if (!knowledge) throw Error("保存后未读到权威设置");
-			setPref(view);
+			setPref(view); setPrefOwner(target);
 			setPrefDraftEnabled(knowledge.state === "on");
 			setPrefDraftStrategy(knowledge.strategy || "web-first");
 			if (value.applied === false || value.notEffective === true) {
@@ -16254,12 +16917,13 @@ function SakerKnowledgePage(props) {
 			}
 		}).catch(function (failure) {
 			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
-			setPrefError("未生效：" + ((failure && failure.message) || String(failure)));
-		}).finally(function () {
-			if (prefMounted.current && seq === prefLoader.current && prefRootRef.current === target) setPrefBusy(false);
+			// A missing response is uncertain, not proof that nothing was written.
+			setPrefPending(pending); prefPendingRef.current = pending; setPrefUncertain(true);
+			reconcileKnowledgePreference(target, seq, pending);
 		});
 	}
-	var knowledgeInfo = pref && pref.effective && pref.effective.knowledge || null;
+	var prefOwned = pref && prefOwner === rootId ? pref : null;
+	var knowledgeInfo = prefOwned && prefOwned.effective && prefOwned.effective.knowledge || null;
 	var knowledgeRead = knowledgeInfo && knowledgeInfo.read || {};
 	var modelRead = knowledgeRead.model || {};
 	var uiRead = knowledgeRead.ui || {};
@@ -16267,19 +16931,19 @@ function SakerKnowledgePage(props) {
 		h("div", { className: "saker-kb-preference-head" },
 			h("div", null, h("strong", null, "本会话资料访问"),
 				h("p", null, "资料库可用不代表同意模型读取；只有明确允许后才自动查询。关闭只影响资料查询，不会断开目标网络测试。"))),
-		prefBusy && !pref ? h("p", { role: "status", className: "saker-settings-sub" }, "正在读取资料权限…") : null,
-		!pref && prefError ? h("div", { role: "alert", className: "saker-wb-error" }, "读取资料权限失败 · 重试",
+		prefBusy && !prefOwned && !prefUncertain ? h("p", { role: "status", className: "saker-settings-sub" }, "正在读取资料权限…") : null,
+		!prefOwned && prefError && !prefUncertain ? h("div", { role: "alert", className: "saker-wb-error" }, "读取资料权限失败 · 重试",
 			h("button", { type: "button", className: "saker-settings-button", onClick: function () { loadKnowledgePreference(); } }, "重试资料权限")) : null,
-		pref && !knowledgeInfo ? h("p", { role: "alert", className: "saker-wb-error" }, "读取资料权限失败：设置缺少 knowledge") : null,
+		prefOwned && !knowledgeInfo ? h("p", { role: "alert", className: "saker-wb-error" }, "读取资料权限失败：设置缺少 knowledge") : null,
 		knowledgeInfo ? h(React.Fragment, null,
-			h("label", { className: "saker-check" }, h("input", { type: "checkbox", "aria-label": "允许本会话使用资料", checked: prefDraftEnabled === true, disabled: prefBusy, onChange: function (event) { setPrefDraftEnabled(event.target.checked); } }),
+			h("label", { className: "saker-check" }, h("input", { type: "checkbox", "aria-label": "允许本会话使用资料", checked: prefDraftEnabled === true, disabled: prefBusy || prefUncertain, onChange: function (event) { setPrefDraftEnabled(event.target.checked); } }),
 				"允许本会话使用资料"),
 			h("label", { className: "saker-kb-preference-strategy" }, h("span", null, "查询顺序"),
-				h("select", { "aria-label": "资料查询顺序", value: prefDraftStrategy, disabled: prefBusy, onChange: function (event) { setPrefDraftStrategy(event.target.value); } },
+				h("select", { "aria-label": "资料查询顺序", value: prefDraftStrategy, disabled: prefBusy || prefUncertain, onChange: function (event) { setPrefDraftStrategy(event.target.value); } },
 					h("option", { value: "web-first" }, "先联网，再查资料"),
 					h("option", { value: "knowledge-first" }, "先查资料，再联网"),
 					h("option", { value: "knowledge-only" }, "只查本地资料（仅限资料查询，不影响联网测试）"))),
-			h("p", { className: "saker-settings-sub" }, "当前已保存：" + (knowledgeInfo.state === "on" ? "允许" : knowledgeInfo.state === "off" ? "关闭" : "尚未明确选择") +
+			h("p", { className: "saker-settings-sub" }, (prefUncertain ? "结果待核对（下列为上次确认值）：" : "当前已保存：") + (knowledgeInfo.state === "on" ? "允许" : knowledgeInfo.state === "off" ? "关闭" : "尚未明确选择") +
 				" · 当前有效权限：" + (knowledgeInfo.enabled === true ? "可读取" : knowledgeInfo.globalAllowed === false ? "全局限制为关闭" : "不可读取") +
 				" · 资料库：" + (knowledgeInfo.available === true ? "可用" : "不可用")),
 			knowledgeInfo.warning ? h("p", { role: "status", className: "saker-settings-sub" }, knowledgeInfo.warning) : null,
@@ -16288,7 +16952,7 @@ function SakerKnowledgePage(props) {
 			h("p", { className: "saker-settings-sub" }, "关闭即对后续模型请求生效；此前已进入会话的正文无法靠关闭撤回。"),
 			h("div", { className: "saker-settings-actions" },
 				h("button", { type: "button", className: "saker-settings-button primary", disabled: prefBusy, onClick: saveKnowledgePreference },
-					prefBusy ? "保存中…" : "保存本会话资料偏好")),
+					prefBusy ? "保存中…" : prefUncertain && prefPending ? "核对保存结果" : "保存本会话资料偏好")),
 			prefNotice ? h("p", { role: "status", className: "saker-settings-sub" }, prefNotice) : null,
 			prefError ? h("div", { role: "alert", className: "saker-wb-error" }, prefError) : null) : null) : null;
 	var headerActions = canManage ? h("div", { className: "saker-settings-header-actions" },
@@ -16378,88 +17042,105 @@ function SakerKnowledgePage(props) {
 }
 function SakerFindingsTable(props) {
 	var rows = props.rows || [];
-	if (!rows.length) return h("div", { className: "saker-wb-empty" }, "当前范围没有发现。未测缺口不是发现。");
+	if (!rows.length) return h("div", { className: "saker-wb-empty" }, props.filtered ? "没有匹配的发现。当前筛选条件已保留。" : "当前范围没有发现。未测缺口不是发现。");
 	var showRoot = props.showRoot !== false;
 	var compact = props.compact === true;
 	var columns = compact
 		? [
-			{ label: "发现", className: "saker-col-finding", width: "56%" },
+			{ label: "问题名称", className: "saker-col-finding", width: "56%" },
 			{ label: "等级", className: "saker-col-severity", width: "14%" },
-			{ label: "交付", className: "saker-col-delivery", width: "30%" }
+			{ label: "状态", className: "saker-col-state", width: "30%" }
 		]
 		: [
-			{ label: "发现", className: "saker-col-finding", width: "30%" },
-			{ label: "等级", className: "saker-col-severity", width: "9%" },
-			{ label: "原判断", className: "saker-col-original", width: "11%" },
-			{ label: "依据", className: "saker-col-evidence", width: "12%" },
-			{ label: "人工复核", className: "saker-col-review", width: "12%" },
-			{ label: "交付", className: "saker-col-delivery", width: "11%" },
-			{ label: "目标／环境", className: "saker-col-target", width: "15%" }
+			{ label: "问题名称", className: "saker-col-finding", width: "58%" },
+			{ label: "等级", className: "saker-col-severity", width: "12%" },
+			{ label: "状态", className: "saker-col-state", width: "16%" },
+			{ label: "更新时间", className: "saker-col-updated", width: "14%" }
 		];
-	function reviewLabel(row) {
-		if (!row.userReview) return "未复核";
-		return ({ supported: "支持", insufficient: "依据不足", superseded: "已更正" })[row.userReview.decision] || row.userReview.decision;
+	function selectRow(row) {
+		var findingId = row.findingId || row.id;
+		if (props.onSelect) props.onSelect(findingId, row.sessionId || row.rootId || props.rootId, row.roundId || "");
 	}
-	function deliveryLabel(row) {
-		if (!row.delivery) return "待计算";
-		return row.delivery.ready ? "可交付" : "待补证";
+	function reasonText(row) {
+		var code = row.presentation && row.presentation.reasonCode;
+		return ({
+			"no-formal-review": "尚无人工结论", "formal-review-stale": "依据已变化", "formal-basis-changed": "依据已变化",
+			"formal-review-revoked": "人工结论已撤销", "evidence-insufficient": "依据不足", "source-unverified": "来源待核",
+			"rating-system-unknown": "规则来源待补", "formal-grade-missing": "正式等级待补",
+			"invalid-rating-score": "评分不一致", "rating-mismatch": "评分与原等级冲突",
+			"review-read-failed": "复核读取失败", "version-unresolved": "版本归属待核",
+			"disposition-excluded": "已排除", "disposition-fixed": "已修复",
+		})[code] || (code && String(code).startsWith("history") ? "历史资料不足" : "");
 	}
-	function deliveryTitle(row) {
-		return row.delivery && row.delivery.missing && row.delivery.missing.length
-			? row.delivery.missing.join("；") : (row.delivery?.ready ? "当前材料满足交付条件" : "材料或复核尚未满足交付条件");
-	}
-	return h("table", { className: "saker-wb-table saker-findings-table" + (compact ? " is-compact" : "") },
-		h("colgroup", null, columns.map(function (column, index) {
-			return h("col", { key: index, className: column.className, style: { width: column.width } });
-		})),
-		h("thead", null, h("tr", null, columns.map(function (column) {
-			return h("th", { key: column.label, className: column.className }, column.label);
-		}))),
-		h("tbody", null, rows.map(function (row) {
-			var findingId = row.findingId || row.id;
-			var ownerId = row.sessionId || row.rootId || props.rootId || "";
-			var ownerLabel = props.rootLabel ? props.rootLabel(ownerId) : "";
-			var environment = row.environmentId || row.attribution?.environmentId || "";
-			var subline = [
-				row.target ? "目标 " + row.target : "",
-				environment ? "环境 " + environment : "",
-				showRoot && ownerLabel ? "任务 " + ownerLabel : ""
-			].filter(Boolean).join(" · ") || "范围未记录";
-			var targetEnv = [row.targetLabel || wbTargetLabel(row.target, "范围未记录"), environment].filter(Boolean).join(" · ");
-			var selectionKey = "finding:" + String(row.sessionId || row.rootId || props.rootId || "") + ":" +
-				String(row.roundId || "") + ":" + findingId;
-			var hasOriginal = row.evidenceState === "available" || row.evidenceState === "unresolved"
-				|| (Array.isArray(row.evidenceRefs) && row.evidenceRefs.length > 0);
-			return h("tr", { key: String(row.sessionId || row.rootId || "") + "/" + String(row.roundId || "") + "/" + findingId, tabIndex: 0,
-				"data-saker-row": selectionKey, className: props.selectedKey === selectionKey ? "selected" : "",
-				onClick: function () { props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId, row.roundId || ""); },
-				onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId, row.roundId || ""); } } },
-				h("td", { className: "saker-col-finding" }, h("div", { className: "saker-wb-cell-main", title: row.title }, row.title),
-					(row.note?.body || compact) ? h("div", { className: "saker-wb-cell-sub", title: row.note?.body || subline },
-						row.note?.body ? "备注：" + row.note.body : subline) : null,
-					compact ? null : h("div", { className: "saker-wb-cell-sub saker-findings-mobile-scope", title: targetEnv }, targetEnv)),
-				h("td", { className: "saker-col-severity" }, h("span", { className: "saker-sev sev-" + String(row.severity || "unknown") },
-					({ critical: "严重", high: "高危", medium: "中危", low: "低危", info: "信息" })[row.severity] || "未定级")),
-				compact ? null : h("td", { className: "saker-col-original" },
-					h("span", { className: "saker-wb-chip " + (row.verificationState === "verified" ? "ok"
-						: (row.verificationState === "candidate" || row.verificationState === "needs-recheck") ? "warn" : "") },
-						wbVerificationLabel(row.verificationState))),
-				compact ? null : h("td", { className: "saker-col-evidence" },
-					h("button", { type: "button", className: "saker-wb-linkbtn", disabled: !hasOriginal,
-						title: hasOriginal ? "打开保存的依据" : "这条发现没有可打开的保存原件",
-						onClick: function (event) {
-							event.stopPropagation();
-							if (props.onOpenOriginal) props.onOpenOriginal(row);
-							else props.onSelect && props.onSelect(findingId, row.sessionId || row.rootId, row.roundId || "");
-						} }, row.evidenceHint || (hasOriginal ? "查看依据" : "原件未保存")),
-					row.referenceState === "missing" || row.referenceState === "unresolved"
-						? h("span", { className: "saker-wb-cell-sub" }, row.referenceState === "missing" ? "缺引用" : "待解析") : null),
-				compact ? null : h("td", { className: "saker-col-review", title: row.userReview?.note || "" }, reviewLabel(row)),
-				h("td", { className: "saker-col-delivery", title: deliveryTitle(row) },
-					h("span", { className: "saker-wb-chip " + (row.delivery?.ready ? "ok" : row.delivery ? "warn" : "") },
-						deliveryLabel(row))),
-				compact ? null : h("td", { className: "saker-col-target", title: targetEnv }, targetEnv));
-		})));
+	return h("div", { className: "saker-wb-table-wrap saker-findings-wrap" },
+		h("table", { className: "saker-wb-table saker-findings-table" + (compact ? " is-compact" : ""), "aria-label": "发现列表" },
+			h("colgroup", null, columns.map(function (column, index) {
+				return h("col", { key: index, className: column.className, style: { width: column.width } });
+			})),
+			h("thead", null, h("tr", null, columns.map(function (column) {
+				return h("th", { key: column.label, className: column.className }, column.label);
+			}))),
+			h("tbody", null, rows.map(function (row) {
+				var findingId = row.findingId || row.id;
+				var ownerId = row.sessionId || row.rootId || props.rootId || "";
+				var ownerLabel = props.rootLabel ? props.rootLabel(ownerId) : "";
+				var environment = row.environmentId || row.attribution?.environmentId || "";
+				var p = row.presentation || {};
+				var displayTitle = sakerFindingDisplayTitle(row);
+				var severity = sakerFindingFinalSeverity(row);
+				var severityLabel = sakerFindingSeverityLabel(row);
+				var reviewLabel = sakerFindingReviewLabel(row);
+				var sourceLabel = sakerFindingSourceLabel(row);
+				var referenceLabel = sakerFindingReferenceLabel(row);
+				var openable = sakerFindingReferenceOpenable(row);
+				var originalTitle = sakerSafeFindingText(row.title || p.originalTitle || "");
+				var noteBody = row.note && row.note.body ? sakerSafeFindingText(row.note.body) : "";
+				var scopeParts = [sourceLabel];
+				if (p.titleState === "incomplete" || p.titleState === "empty") scopeParts.push("待整理");
+				if (showRoot && ownerLabel) scopeParts.push("任务 " + ownerLabel);
+				else if (row.target) scopeParts.push("目标 " + row.target);
+				if (environment) scopeParts.push("环境 " + environment);
+				scopeParts.push("依据 " + referenceLabel);
+				var delivery = sakerFindingDeliveryLabel(row);
+				if (delivery === "待补齐" || delivery === "待计算") scopeParts.push("交付 " + delivery);
+				var reason = reasonText(row);
+				if (reason && ["review", "needs-grade", "unknown"].indexOf(p.reviewState) >= 0) scopeParts.push(reason);
+				var subline = scopeParts.filter(Boolean).join(" · ") + (compact ? " · " + wbTime(row.updatedAt) : "");
+				var selectionKey = wbFindingRowKey(row);
+				var severityTone = severity === "critical" || severity === "high" ? "bad" : severity === "medium" ? "warn" : "";
+				return h("tr", { key: p.snapshotKey || String(ownerId) + "/" + String(row.roundId || "") + "/" + findingId + "/" + String(row.updatedAt || ""),
+					tabIndex: 0, "data-saker-row": selectionKey, "data-saker-snapshot-key": p.snapshotKey || "",
+					"data-finding-review-state": p.reviewState || "", "data-finding-source": p.sourceKind || "formal",
+					className: props.selectedKey === selectionKey ? "selected" : "",
+					onClick: function (event) {
+						if (event && event.target !== event.currentTarget && event.target && event.target.closest
+							&& event.target.closest("button,a,input,select,textarea")) return;
+						selectRow(row);
+					},
+					onKeyDown: function (event) {
+						if (event.target !== event.currentTarget) return;
+						if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); selectRow(row); }
+					} },
+					h("td", { className: "saker-col-finding" },
+						h("div", { className: "saker-wb-cell-main saker-finding-display-title", title: displayTitle }, displayTitle),
+						h("div", { className: "saker-wb-cell-sub saker-finding-subline", title: subline }, subline),
+						originalTitle && originalTitle !== displayTitle ? h("div", { className: "saker-wb-cell-sub saker-finding-original", title: originalTitle }, "原题：" + (originalTitle.length > 160 ? originalTitle.slice(0, 160) + "…" : originalTitle)) : null,
+						noteBody ? h("div", { className: "saker-wb-cell-sub saker-finding-note", title: noteBody }, "备注：" + (noteBody.length > 160 ? noteBody.slice(0, 160) + "…" : noteBody)) : null,
+						props.onOpenOriginal ? h("button", { type: "button", className: "saker-wb-linkbtn saker-finding-evidence-btn", disabled: !openable,
+							title: openable ? "打开保存的依据" : "依据" + referenceLabel,
+							onClick: function (event) { event.stopPropagation(); if (openable) props.onOpenOriginal(row); },
+							onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); } },
+							openable ? "查看依据" : "依据" + referenceLabel) : null,
+						displayTitle.length > 40 ? h("button", { type: "button", className: "saker-wb-linkbtn saker-finding-copy-btn",
+							onClick: function (event) { event.stopPropagation(); try { navigator.clipboard.writeText(displayTitle); } catch (_error) {} },
+							onKeyDown: function (event) { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); } }, "复制名称") : null),
+					h("td", { className: "saker-col-severity" },
+						h("span", { className: "saker-sev saker-finding-severity " + severityTone + (severity ? " sev-" + severity : " sev-unrated"), title: "正式等级" }, severityLabel)),
+					h("td", { className: "saker-col-state" },
+						h("span", { className: "saker-wb-chip saker-finding-state state-" + String(p.reviewState || "review"), title: reason || reviewLabel }, reviewLabel),
+						compact ? null : h("div", { className: "saker-wb-cell-sub saker-finding-state-note" }, [reason, delivery].filter(Boolean).join(" · ") || " ")),
+					compact ? null : h("td", { className: "saker-col-updated saker-finding-updated" }, wbTime(row.updatedAt)));
+			}))));
 }
 function SakerTrafficTable(props) {
 	var rows = props.rows || [];

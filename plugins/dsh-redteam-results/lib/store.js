@@ -16,6 +16,7 @@ import { RESEARCH_SCHEMA } from './research.js';
 import { EXECUTION_RECEIPT_SCHEMA } from './execution-receipts.js';
 import { migrateExecutionReceiptIndex } from './execution-receipt-index.js';
 import { FINDING_EVIDENCE_REVIEW_SCHEMA } from './finding-evidence-reviews.js';
+import { FINDING_PRESENTATION_SCHEMA, writeFindingMeta } from './finding-presentation-store.js';
 import { FINDING_NOTES_SCHEMA } from './finding-notes.js';
 import { attachDeliveryEvidence } from './delivery-evidence.js';
 import { EFFECT_VERIFICATION_SCHEMA } from './effect-verifications.js';
@@ -101,6 +102,7 @@ ${METHOD_CLASSIFICATION_SCHEMA}
 ${RESEARCH_SCHEMA}
 ${EXECUTION_RECEIPT_SCHEMA}
 ${FINDING_EVIDENCE_REVIEW_SCHEMA}
+${FINDING_PRESENTATION_SCHEMA}
 ${FINDING_NOTES_SCHEMA}
 ${EFFECT_VERIFICATION_SCHEMA}
 ${EFFECT_JOB_SCHEMA}
@@ -725,6 +727,12 @@ export function openStore(dbPath) {
 
 const nowIso = () => new Date().toISOString();
 const cleanEnum = (v, allowed, fallback) => (allowed.includes(v) ? v : fallback);
+const cleanOriginalSeverity = (v, fallback = "") => {
+	if (v === undefined || v === null || String(v).trim() === "") return fallback;
+	const normalized = String(v).trim().toLowerCase();
+	if (!SEVERITIES.includes(normalized)) throw new Error(`severity 只能是 ${SEVERITIES.join("/")}；收到 ${JSON.stringify(v)}`);
+	return normalized;
+};
 const cleanText = (v, max = 20000) => {
 	const s = typeof v === "string" ? v.trim() : "";
 	return s.length > max ? s.slice(0, max) : s;
@@ -856,7 +864,7 @@ export function registerFinding(store, sessionId, mode, input) {
 	const f = {
 	id, seq, mode,
 	title: cleanText(input.title, 200) || "未命名发现",
-	severity: cleanEnum(input.severity, SEVERITIES, "medium"),
+	severity: cleanOriginalSeverity(input.severity, ""),
 	status,
 	evidenceLevel: cleanEnum(input.evidenceLevel, EVIDENCE_LEVELS, "unknown"),
 	type: cleanText(input.type, 60),
@@ -883,6 +891,8 @@ export function registerFinding(store, sessionId, mode, input) {
 	f.sampleHash, f.family, f.packer, f.iocs, f.detectionRule, f.timelineAt, f.entry, f.identity, f.permission, f.resource, f.auditMode,
 	f.secondRating, f.secondRatingNote, f.proofKind, f.reproduction, evidenceRefs
 	);
+	if (input.sourceKind !== undefined || input.recordType !== undefined)
+		writeFindingMeta(store, sessionId, id, { sourceKind: input.sourceKind, recordType: input.recordType });
 	return f;
 	}
 
@@ -940,7 +950,7 @@ export function updateFinding(store, sessionId, mode, id, patch = {}) {
 			: "";
 	const next = {
 	title: cleanText(patch.title, 200) || prev.title,
-	severity: cleanEnum(patch.severity, SEVERITIES, prev.severity),
+	severity: patch.severity === undefined ? prev.severity : cleanOriginalSeverity(patch.severity, ""),
 	status: nextStatus,
 	evidenceLevel: cleanEnum(patch.evidenceLevel, EVIDENCE_LEVELS, prev.evidenceLevel),
 	type: patch.type !== undefined ? cleanText(patch.type, 60) : prev.type,
@@ -971,6 +981,8 @@ export function updateFinding(store, sessionId, mode, id, patch = {}) {
 	next.cwe, next.patch, next.sourceOrigin, next.sampleHash, next.family, next.packer, next.iocs, next.detectionRule, next.timelineAt,
 	next.entry, next.identity, next.permission, next.resource, next.auditMode, next.secondRating, next.secondRatingNote, next.proofKind, next.reproduction, evidenceRefs, sessionId, id
 	);
+	if (patch.sourceKind !== undefined || patch.recordType !== undefined)
+		writeFindingMeta(store, sessionId, id, { sourceKind: patch.sourceKind, recordType: patch.recordType });
 	return getFinding(store, sessionId, id);
 	}
 

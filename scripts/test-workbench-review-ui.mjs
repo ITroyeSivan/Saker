@@ -75,7 +75,7 @@ await test('导出预览显示引用质量与人工复核计数，详情标签�
   assert(source.includes('人工复核'))
   assert(source.includes('wbEvidenceQualityLabel'))
   assert(source.includes('wbEvidenceRefKindLabel'))
-  assert(source.includes('SEVERITY_LABEL[data.severity]'))
+  assert(source.includes('sakerFindingSeverityLabel(data)'))
 })
 
 console.log(failed ? '\n' + failed + ' workbench review UI checks failed' : '\nworkbench review UI wiring passed')

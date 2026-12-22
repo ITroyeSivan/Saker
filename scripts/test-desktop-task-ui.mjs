@@ -1744,9 +1744,10 @@ try {
   });
   await test('窄主区证据行隐藏独立目标列，并保留目标与任务的可读次行', async () => {
     assert(source.includes('var compact = props.compact === true;'),'narrow evidence table must switch layout from measured width');
-    assert(source.includes('label: "发现", className: "saker-col-finding"'),'narrow evidence table keeps the finding as its primary column');
-    assert(source.includes('saker-findings-mobile-scope'),'narrow evidence table keeps target and environment in the finding subline');
-    assert(source.includes('.saker-findings-table:not(.is-compact) .saker-col-target'),'narrow evidence table hides the standalone target column');
+    assert(source.includes('label: "问题名称", className: "saker-col-finding"'),'narrow evidence table keeps the finding as its primary column');
+    assert(source.includes('saker-finding-subline'),'narrow evidence table keeps source, task, target and environment in the finding subline');
+    assert(source.includes('@container (max-width:979px)'),'narrow evidence table reflows by its measured available width');
+    assert(source.includes('@container (max-width:719px)'),'narrow evidence table turns into cards below 720px');
     assert(source.includes('.saker-wb-task-table .saker-col-project'),'narrow task table hides the standalone project column');
     assert(source.includes('.saker-wb-task-table .saker-col-updated'),'narrow task table moves update time into the task subline');
     assert(source.includes('var compactRows = containerWidth > 0 && containerWidth < 700'),'the page passes the measured compact state');
@@ -1774,12 +1775,12 @@ try {
   await test('执行表使用已定义的选中键，页面有可恢复的错误边界', async () => {
     assert(!source.includes('className: selectedKey === key'),'execution table must not reference the undefined selectedKey');
     assert(source.includes('className: selectionKey === key'),'execution rows must use the existing selection key');
-    assert.match(source, /id: "verified", label: "记录为已验证", total: summary\.verifiedRecords \?\? severity\.total,/, 'the first overview row starts with verified records');
+    assert.match(source, /id: "verified", label: "已确认问题（正式）", total: confirmedCount,/, 'the first overview row counts formal confirmed records');
     assert.match(source, /missingReferences/, 'overview must expose missing-reference count');
     assert.match(source, /deliverable/, 'overview must expose deliverable count');
-    assert.match(source, /id: "pending", label: "待复核发现", total: summary\.pending \|\| 0,/, 'pending findings use the shared needs-recheck predicate');
+    assert.match(source, /id: "pending", label: "待复核 \/ 待定级 \/ 状态待核", total: openReviewCount,/, 'pending review totals share the formal review state definition');
     assert(source.includes('onClick: metric.action'),'the overview counts must stay clickable into the same filter');
-    assert(source.includes('props.onOpenFindings.bind(null, { verification: "verified" })'),'the verified count opens the same filtered finding list');
+    assert(source.includes('props.onOpenFindings.bind(null, { source: "formal", recordType: "issue", reviewState: "confirmed" })'),'the confirmed count opens the same filtered finding list');
     assert(source.includes('"data-saker-overview": "tokens"'),'the overview keeps the token total and day chart');
     assert(source.includes('class SakerRenderBoundary extends React.Component'),'Saker needs a page-level render error boundary');
     assert(source.includes('当前页加载失败') && source.includes('返回测试任务'),'render errors keep retry and return actions');

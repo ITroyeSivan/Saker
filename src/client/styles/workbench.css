@@ -2812,3 +2812,62 @@ html[data-ds-theme-source="dark"] .saker-wb{
   .saker-task-finding-top>.saker-wb-btn{width:max-content;max-width:100%}
   .saker-task-finding-answers{grid-template-columns:minmax(0,1fr)}
 }
+
+/* 发现页：规范名称、正式等级、主状态四列；作用域仅限发现表。 */
+.saker-findings-wrap{width:100%;max-width:100%;overflow-x:hidden}
+.saker-wb-v2 .saker-findings-table{table-layout:fixed;width:100%}
+.saker-wb-v2 .saker-findings-table col.saker-col-finding{width:58%!important}
+.saker-wb-v2 .saker-findings-table col.saker-col-severity{width:12%!important}
+.saker-wb-v2 .saker-findings-table col.saker-col-state{width:16%!important}
+.saker-wb-v2 .saker-findings-table col.saker-col-updated{width:14%!important}
+.saker-wb-v2 .saker-findings-table th,
+.saker-wb-v2 .saker-findings-table td{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;vertical-align:top;height:auto;min-width:0;overflow-wrap:anywhere}
+.saker-wb-v2 .saker-findings-table .saker-finding-display-title{
+  white-space:normal!important;overflow:visible!important;text-overflow:clip!important;
+  font-weight:650;line-height:1.5;overflow-wrap:anywhere;word-break:break-word
+}
+.saker-wb-v2 .saker-findings-table .saker-finding-subline,
+.saker-wb-v2 .saker-findings-table .saker-finding-original,
+.saker-wb-v2 .saker-findings-table .saker-finding-note,
+.saker-wb-v2 .saker-findings-table .saker-finding-state-note{
+  white-space:normal!important;overflow:visible!important;text-overflow:clip!important;
+  line-height:1.5;overflow-wrap:anywhere;color:var(--sk-muted,var(--saker-muted))
+}
+.saker-wb-v2 .saker-findings-table .saker-finding-original{opacity:.86}
+.saker-wb-v2 .saker-findings-table .saker-finding-evidence-btn{
+  margin-top:4px;height:auto;padding:0;border:0;background:transparent;color:var(--sk-accent,var(--saker-accent));
+  font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);text-decoration:underline;cursor:pointer
+}
+.saker-wb-v2 .saker-findings-table .saker-finding-evidence-btn:disabled{color:var(--sk-muted,var(--saker-muted));text-decoration:none;cursor:default}
+.saker-wb-v2 .saker-findings-table .saker-sev,
+.saker-wb-v2 .saker-findings-table .saker-wb-chip{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+.saker-wb-v2 .saker-findings-table .saker-finding-state{background:transparent;border:1px solid var(--sk-line,var(--dsh-border));color:inherit;height:auto;min-height:24px;padding:2px 6px;line-height:1.5}
+.saker-wb-v2 .saker-findings-table .saker-finding-state.state-confirmed{color:var(--sk-ok,var(--saker-ok))}
+.saker-wb-v2 .saker-findings-table .saker-finding-state.state-review,
+.saker-wb-v2 .saker-findings-table .saker-finding-state.state-needs-grade,
+.saker-wb-v2 .saker-findings-table .saker-finding-state.state-unknown{color:var(--sk-warn,var(--saker-warn))}
+.saker-wb-v2 .saker-findings-table .saker-finding-severity.sev-bad{background:var(--sk-red-soft,rgba(200,64,64,.12));color:var(--sk-red,#b42318)}
+.saker-wb-v2 .saker-findings-table .saker-finding-severity.sev-warn{background:var(--sk-warn-soft,rgba(180,110,20,.12));color:var(--sk-warn,#8a4b08)}
+.saker-wb-v2 .saker-findings-table .saker-finding-severity.sev-unrated{background:var(--sk-subtle,rgba(127,127,127,.08));color:var(--sk-muted,var(--saker-muted))}
+@container (max-width:979px){
+  .saker-wb-v2 .saker-findings-table col.saker-col-updated,
+  .saker-wb-v2 .saker-findings-table th.saker-col-updated,
+  .saker-wb-v2 .saker-findings-table td.saker-col-updated{display:none}
+  .saker-wb-v2 .saker-findings-table col.saker-col-finding{width:62%!important}
+  .saker-wb-v2 .saker-findings-table col.saker-col-severity{width:15%!important}
+  .saker-wb-v2 .saker-findings-table col.saker-col-state{width:23%!important}
+}
+@container (max-width:719px){
+  .saker-wb-v2 .saker-findings-table,
+  .saker-wb-v2 .saker-findings-table tbody,
+  .saker-wb-v2 .saker-findings-table tr,
+  .saker-wb-v2 .saker-findings-table td{display:block;width:100%}
+  .saker-wb-v2 .saker-findings-table colgroup,
+  .saker-wb-v2 .saker-findings-table thead{display:none}
+  .saker-wb-v2 .saker-findings-table tr{margin:0 0 10px;padding:10px 12px;border:1px solid var(--sk-line,var(--dsh-border));border-radius:10px;background:var(--sk-surface,Canvas)}
+  .saker-wb-v2 .saker-findings-table td{padding:3px 0;border:0}
+  .saker-wb-v2 .saker-findings-table td.saker-col-severity,
+  .saker-wb-v2 .saker-findings-table td.saker-col-state{display:inline-block;width:auto;margin:4px 12px 0 0}
+  .saker-wb-v2 .saker-findings-table td.saker-col-updated{display:block;color:var(--sk-muted,var(--saker-muted));font-size:var(--dsh-content-font-size-secondary,13px)}
+  .saker-wb-v2 .saker-findings-table .saker-finding-state-note{display:none}
+}

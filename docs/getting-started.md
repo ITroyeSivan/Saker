@@ -1,12 +1,12 @@
 # 桌面端安装与首次配置
 
-当前版本：Saker **0.9.116**。安装器同时接受 0.2.2-rc.5、0.2.2-rc.2、0.2.2-rc.1、0.2.1-rc.5、0.2.1-rc.2、0.2.0-rc.2、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4；正式 0.3.0 与后续未知 RC 不按相近版本号推断支持。
+当前版本：Saker **0.9.117**。安装器同时接受 0.2.2-rc.5、0.2.2-rc.2、0.2.2-rc.1、0.2.1-rc.5、0.2.1-rc.2、0.2.0-rc.2、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4；正式 0.3.0 与后续未知 RC 不按相近版本号推断支持。
 
 [官方 Desktop](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) · [源码仓库](https://github.com/ITroyeSivan/Saker)
 
 ## 使用发布包安装
 
-从 [Releases](https://github.com/ITroyeSivan/Saker/releases/latest) 下载并解压 `Saker-0.9.116-desktop.zip`。
+从 [Releases](https://github.com/ITroyeSivan/Saker/releases/latest) 下载并解压 `Saker-0.9.117-desktop.zip`。
 完成官方 Desktop 的初始化与模型配置，完全退出应用，在解压目录打开 PowerShell：
 
 ```powershell

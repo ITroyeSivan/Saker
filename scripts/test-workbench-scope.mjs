@@ -202,7 +202,20 @@ await test('unknown command: retry keeps the original commandId and queries it f
 })
 
 await test('findings: local F001 from two roots get distinct React keys', () => {
-  const ctx = context({ wbTime: x => x, wbVerificationLabel: x => x, wbTargetLabel: x => x })
+  const ctx = context({
+    wbTime: x => x, wbVerificationLabel: x => x, wbTargetLabel: x => x,
+    wbFindingRowKey: row => ['finding', row?.sessionId || row?.rootId || '', row?.roundId || '',
+      row?.findingId || row?.id || ''].join(':'),
+    sakerFindingDisplayTitle: row => String(row?.presentation?.displayTitle || row?.displayTitle || row?.title || '—'),
+    sakerFindingFinalSeverity: row => row?.presentation?.finalSeverity || row?.finalSeverity || null,
+    sakerFindingSeverityLabel: row => String(row?.presentation?.finalSeverityLabel || row?.finalSeverityLabel || '未定级'),
+    sakerFindingReviewLabel: row => String(row?.presentation?.reviewStateLabel || row?.reviewStateLabel || '待复核'),
+    sakerFindingSourceLabel: row => row?.presentation?.sourceKind === 'sample' ? '样例' : '业务记录',
+    sakerFindingReferenceLabel: row => String(row?.presentation?.referenceLabel || '状态未知'),
+    sakerFindingReferenceOpenable: row => (row?.presentation?.referenceState || row?.referenceState) === 'available',
+    sakerFindingDeliveryLabel: row => String(row?.presentation?.deliveryLabel || row?.deliveryLabel || '待计算'),
+    sakerSafeFindingText: value => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(),
+  })
   vm.runInContext(fn('SakerFindingsTable'), ctx)
   const tree = ctx.SakerFindingsTable({ rows: [
     { sessionId: 'A', findingId: 'F001', title: 'A' }, { sessionId: 'B', findingId: 'F001', title: 'B' }], showRoot: true })
@@ -214,6 +227,17 @@ await test('findings: local F001 from two roots get distinct React keys', () => 
 await test('findings: 43-row page rows open a detail identity and the return control closes it', () => {
   const ctx = context({
     wbTime: x => x, wbVerificationLabel: x => x, wbTargetLabel: x => x,
+    wbFindingRowKey: row => ['finding', row?.sessionId || row?.rootId || '', row?.roundId || '',
+      row?.findingId || row?.id || ''].join(':'),
+    sakerFindingDisplayTitle: row => String(row?.presentation?.displayTitle || row?.displayTitle || row?.title || '—'),
+    sakerFindingFinalSeverity: row => row?.presentation?.finalSeverity || row?.finalSeverity || null,
+    sakerFindingSeverityLabel: row => String(row?.presentation?.finalSeverityLabel || row?.finalSeverityLabel || '未定级'),
+    sakerFindingReviewLabel: row => String(row?.presentation?.reviewStateLabel || row?.reviewStateLabel || '待复核'),
+    sakerFindingSourceLabel: row => row?.presentation?.sourceKind === 'sample' ? '样例' : '业务记录',
+    sakerFindingReferenceLabel: row => String(row?.presentation?.referenceLabel || '状态未知'),
+    sakerFindingReferenceOpenable: row => (row?.presentation?.referenceState || row?.referenceState) === 'available',
+    sakerFindingDeliveryLabel: row => String(row?.presentation?.deliveryLabel || row?.deliveryLabel || '待计算'),
+    sakerSafeFindingText: value => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(),
   })
   vm.runInContext(fn('SakerFindingsTable'), ctx)
   vm.runInContext(fn('SakerDetailFrame'), ctx)
@@ -228,7 +252,7 @@ await test('findings: 43-row page rows open a detail identity and the return con
   const bodyRows = walk(tree, node => node.type === 'tr').slice(1)
   assert.equal(bodyRows.length, 43)
   const headers = walk(tree, node => node.type === 'th').map(text)
-  for (const label of ['发现', '等级', '原判断', '依据', '人工复核', '交付', '目标／环境']) assert(headers.includes(label), label)
+  for (const label of ['问题名称', '等级', '状态', '更新时间']) assert(headers.includes(label), label)
   assert.equal(walk(bodyRows[0], node => node.type === 'td').length, headers.length,
     'table headers and data cells must stay one-to-one (no implicit squeezed column)')
   const compactTree = ctx.SakerFindingsTable({ rows: rows.slice(0, 1), showRoot: true, compact: true })
@@ -236,7 +260,7 @@ await test('findings: 43-row page rows open a detail identity and the return con
   const compactRow = walk(compactTree, node => node.type === 'tr')[1]
   assert.equal(walk(compactRow, node => node.type === 'td').length, compactHeaders.length,
     'compact table headers and data cells must stay one-to-one')
-  for (const label of ['发现', '等级', '交付']) assert(compactHeaders.includes(label), label)
+  for (const label of ['问题名称', '等级', '状态']) assert(compactHeaders.includes(label), label)
   bodyRows[0].props.onClick()
   assert.deepEqual(opened, ['F0', 'ROOT', 'R1'])
   let closed = false

@@ -154,7 +154,7 @@ await test('dashboard context usage is metadata-only, field-driven and never gue
   assert.match(mismatched.data.contextUsage.binding.reason, /不匹配/)
 })
 
-await test('legacy severity values share one classification for summary and filters', () => {
+await test('legacy severity values never become an invented formal grade: unrated and review stay explicit', () => {
   const legacyStore = openStore(':memory:')
   const rootId = 'legacy-severity-root'
   startTaskPolicy(legacyStore, rootId, { mode: 'regular', target: 'https://legacy.example', budget: { workers: 0 } })
@@ -165,12 +165,12 @@ await test('legacy severity values share one classification for summary and filt
       '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', seq)
   }
   const summary = workbenchQuery({}, legacyStore, { kind: 'dashboard.summary', context: { timezone: 'UTC' } })
-  assert.equal(summary.data.findingSeverities.groups.find(group => group.severity === 'high').total, 2)
-  assert.equal(summary.data.findingSeverities.groups.find(group => group.severity === 'unrated').total, 1)
+  assert.equal(summary.data.findingSeverities.groups.find(group => group.severity === 'high').total, 0)
+  assert.equal(summary.data.reviewSummary.states.review, 3)
   const high = workbenchQuery({}, legacyStore, { kind: 'findings.list', filter: { severity: 'high' } })
   const unrated = workbenchQuery({}, legacyStore, { kind: 'findings.list', filter: { severity: 'unrated' } })
-  assert.deepEqual(high.data.map(row => row.findingId).sort(), ['F-H1', 'F-H2'])
-  assert.deepEqual(unrated.data.map(row => row.findingId), ['F-U1'])
+  assert.deepEqual(high.data.map(row => row.findingId), [])
+  assert.deepEqual(unrated.data.map(row => row.findingId).sort(), ['F-H1', 'F-H2', 'F-U1'])
 })
 
 await test('dashboard token usage splits at the requested timezone day boundary', () => {

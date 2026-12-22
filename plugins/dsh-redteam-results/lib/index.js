@@ -151,6 +151,7 @@ import { sessionWorkingDirectory, ensureWorkingDirectory } from 'dsh-saker/worki
 import { readInventory } from 'dsh-saker/asset-inventory';
 import { saveChecks, readChecks, compactChecks, renderCheckedTsv, checkedKey } from './checked.js';
 import { workbenchQuery, workbenchCommand } from './workbench.js';
+import { attachFindingPresentations, findingPresentationDetail } from './finding-presentation-store.js';
 import { pauseRootForNativeStop } from './native-stop.js';
 import { openStore, registerFinding, updateFinding, removeFinding, getFinding, allFindings, listFindings, listFindingsAll, groupByTarget, groupByTargetAll, computeStats, computeStatsAll, modeCounts, modeCountsAll, ledgerOverview, ledgerOverviewAll, getMeta, setMeta, SEVERITIES, STATUSES, REGISTER_STATUSES, MODE_STATUSES, ALL_STATUSES, EVIDENCE_LEVELS, SOURCE_ORIGINS, SECOND_RATINGS, secondReviewError, secondReviewVerdict, statusesOf } from "./store.js";
 
@@ -2919,6 +2920,11 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 	}
 	if (endpoint === "findings.list") {
 		const mode = String(p.mode ?? "redteam");
+		const attachList = (list, fallbackSessionId = "", historical = false) => {
+			if (!list || !Array.isArray(list.rows)) return list;
+			const rows = list.rows.map(row => ({ ...row, sessionId: row.sessionId || fallbackSessionId || "" }));
+			return { ...list, rows: attachFindingPresentations(st, rows, { historical, rootId: fallbackSessionId || "" }) };
+		};
 		// 列表行带复测摘要（第 9.2 节）：三结论的最新一次 + 次数，不覆盖历史发现。
 		// 同时带「复测中」标记（第 5.3 节）：复核消息已投递但还没有复测结论。
 		const verifyCache = new Map();
@@ -2927,30 +2933,76 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 			? { ...list, rows: list.rows.map(row => { const sid = String(row.sessionId || fallbackSessionId || '');
 				return { ...row, retest: retestSummary(st, sid, row.id), verifying: verifyingFor(sid).has(String(row.id)) }; }) }
 			: list;
+		if (mode === "pentest" && p.presentation === true) {
+			const sessionId = String(p.sessionId ?? "");
+			if (!sessionId && p.scope !== "all") throw new Error("sessionId required");
+			let rows = [];
+			if (p.scope === "all") {
+				const owners = st.db.prepare("SELECT DISTINCT session_id FROM findings WHERE mode='pentest'").all().map(row => String(row.session_id || '')).filter(Boolean);
+				const from = String(p.from || ''), to = String(p.to || '');
+				for (const owner of owners) {
+					let list = allFindings(st, owner, "pentest").map(row => ({ ...row, sessionId: owner }))
+						.filter(row => (!from || row.createdAt >= from) && (!to || row.createdAt <= to));
+					list = attachRetests(owner, { rows: list }).rows;
+					rows.push(...list);
+				}
+				rows = attachFindingPresentations(st, rows, { rootId: '' });
+			} else {
+				rows = attachRetests(sessionId, { rows: allFindings(st, sessionId, "pentest").map(row => ({ ...row, sessionId })) }).rows;
+				rows = attachFindingPresentations(st, rows, { rootId: sessionId });
+			}
+			const delivery = String(p.delivery || "all").toLowerCase();
+			if (delivery !== "all") rows = rows.filter(row => delivery === "ready"
+				? row.delivery?.ready === true : row.delivery?.ready !== true);
+			const severity = String(p.severity || "").trim().toLowerCase();
+			if (severity === "unrated") rows = rows.filter(row => !row.finalSeverity
+				&& !["info", "excluded", "fixed"].includes(row.reviewState));
+			else if (severity) rows = rows.filter(row => row.finalSeverity === severity);
+			const status = String(p.status || "").trim().toLowerCase();
+			if (status) rows = rows.filter(row => row.reviewState === status);
+			const needle = String(p.q ?? "").trim().toLowerCase();
+			if (needle) rows = rows.filter(row => [row.presentation?.searchText || "", row.summary || "",
+				row.target || "", row.type || ""].join(" ").toLowerCase().includes(needle));
+			const size = Math.max(1, Math.min(100, Number(p.pageSize) || 50));
+			const total = rows.length;
+			const pages = Math.max(1, Math.ceil(total / size));
+			const current = Math.min(pages, Math.max(1, Number(p.page) || 1));
+			return {
+				list: { rows: rows.slice((current - 1) * size, current * size), total, page: current, pageSize: size, pages },
+				stats: p.scope === 'all' ? computeStatsAll(st, mode, { from: String(p.from || ''), to: String(p.to || '') }) : computeStats(st, sessionId, mode),
+				counts: p.scope === 'all' ? modeCountsAll(st) : modeCounts(st, sessionId),
+				meta: p.scope === 'all' ? undefined : getMeta(st, sessionId),
+				ordinaryReports: (() => { try { return listOrdinaryReports(st, sessionId, { limit: 20 }) } catch { return [] } })(),
+			};
+		}
 		if (p.scope === "all") {
 			// 跨会话模式页：该模式全表 + created_at 范围过滤；counts=全时域侧栏计数；行带 sessionId；
 			// meta 取请求会话（标签页所属会话）——模式页元数据栏不为空。
 			const range = { from: String(p.from ?? ""), to: String(p.to ?? "") };
-			const out = { list: attachRetests(String(p.sessionId ?? ''), listFindingsAll(st, mode, { ...p, ...range })), stats: computeStatsAll(st, mode, range), counts: modeCountsAll(st), meta: p.sessionId ? getMeta(st, String(p.sessionId)) : undefined };
+			const out = { list: attachList(attachRetests(String(p.sessionId ?? ''), listFindingsAll(st, mode, { ...p, ...range }))), stats: computeStatsAll(st, mode, range), counts: modeCountsAll(st), meta: p.sessionId ? getMeta(st, String(p.sessionId)) : undefined };
 			return out;
 		}
 		const sessionId = String(p.sessionId ?? "");
 		if (!sessionId) throw new Error("sessionId required");
-		return { list: attachRetests(sessionId, listFindings(st, sessionId, mode, p)), stats: computeStats(st, sessionId, mode),
+		return { list: attachList(attachRetests(sessionId, listFindings(st, sessionId, mode, p)), sessionId), stats: computeStats(st, sessionId, mode),
 			counts: modeCounts(st, sessionId), meta: getMeta(st, sessionId),
 			ordinaryReports: listOrdinaryReports(st, sessionId, { limit: 20 }) };
 	}
 	if (endpoint === "findings.groups") {
 		const mode = String(p.mode ?? "redteam");
+		const attachGroups = (groups, fallbackSessionId = "") => Array.isArray(groups)
+			? groups.map(group => ({ ...group, items: attachFindingPresentations(st,
+				(group.items || []).map(row => ({ ...row, sessionId: row.sessionId || fallbackSessionId || "" })),
+				{ rootId: fallbackSessionId || "" }) })) : groups;
 		if (p.scope === "all") {
 			const range = { from: String(p.from ?? ""), to: String(p.to ?? "") };
 			// 分组视图带统计（四档卡/状态 chips 在分组态不再全零）+ 请求会话 meta
-			const out = { groups: groupByTargetAll(st, mode, { ...p, ...range }), stats: computeStatsAll(st, mode, range), meta: p.sessionId ? getMeta(st, String(p.sessionId)) : undefined };
+			const out = { groups: attachGroups(groupByTargetAll(st, mode, { ...p, ...range })), stats: computeStatsAll(st, mode, range), meta: p.sessionId ? getMeta(st, String(p.sessionId)) : undefined };
 			return out;
 		}
 		const sessionId = String(p.sessionId ?? "");
 		if (!sessionId) throw new Error("sessionId required");
-		return { groups: groupByTarget(st, sessionId, mode, p), stats: computeStats(st, sessionId, mode), meta: getMeta(st, sessionId),
+		return { groups: attachGroups(groupByTarget(st, sessionId, mode, p), sessionId), stats: computeStats(st, sessionId, mode), meta: getMeta(st, sessionId),
 			ordinaryReports: listOrdinaryReports(st, sessionId, { limit: 20 }) };
 	}
 	if (endpoint === "counts.all") {

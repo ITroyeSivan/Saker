@@ -369,5 +369,218 @@ await test('R6 status labels separate reply from task and remove internal revisi
   assert(source.includes('.dsh-chat-task-detail-body>*{flex:0 0 auto;min-width:0}'));
 });
 
-console.log(failed ? `\n${failed} UI R3/R5/R6 checks failed` : '\nUI R3/R5/R6 checks passed');
+function knowledgeView(sessionId, revision, knowledge) {
+  return { sessionId, rootSessionId: sessionId, sceneId: 'free', roundId: sessionId + ':0',
+    phase: 'preparing', settingsRevision: revision, sceneRevision: 0,
+    effective: { knowledge: { ...knowledge, read: { model: { status: 'unknown' }, ui: { status: 'unknown' } } } },
+    capabilities: {}, warnings: [] };
+}
+
+await test('F1 lost knowledge preference response is reconciled from result query and current state', async () => {
+  let committed = false
+  let saveCalls = 0
+  let resultCalls = 0
+  let currentCalls = 0
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint === 'chat.settings') {
+      currentCalls += 1
+      return { ok: true, settingsView: knowledgeView('f1', committed ? 3 : 2, committed
+        ? { state: 'on', enabled: true, available: true, globalAllowed: true, strategy: 'web-first', warning: '', needsConfirmation: false }
+        : { state: 'off', enabled: false, available: true, globalAllowed: true, strategy: 'web-first', warning: '', needsConfirmation: false }) }
+    }
+    if (endpoint === 'task.settings') {
+      saveCalls += 1
+      committed = true
+      throw new Error('connection dropped after commit')
+    }
+    if (endpoint === 'task.settings-result') {
+      resultCalls += 1
+      return { ok: true, status: 'committed', requestId: payload.requestId,
+        settingsView: knowledgeView('f1', 3, { state: 'on', enabled: true, available: true, globalAllowed: true, strategy: 'web-first' }) }
+    }
+    if (endpoint === 'knowledge.status') return { ok: true, legacy: { available: true, documents: 0 } }
+    if (endpoint === 'knowledge.list' || endpoint === 'knowledge.package-batches') return { ok: true, rows: [], nextOffset: null, nextCursor: null, total: 0 }
+    return { ok: true, rows: [] }
+  }
+  const page = mount(Ui.SakerKnowledgePage, { settingsMode: true, rootId: 'f1', sessionLabel: 'f1', scopeReady: true, tick: 0 })
+  await flush(12)
+  let tree = page.render()
+  let box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.checked, false)
+  box.props.onChange({ target: { checked: true } })
+  tree = page.render()
+  button(tree, '保存本会话资料偏好').props.onClick()
+  await flush(20)
+  tree = page.render()
+  assert.equal(saveCalls, 1, 'a lost response must not be retried as a second write')
+  assert.equal(resultCalls, 1, 'the saved request id is queried')
+  assert(currentCalls >= 2, 'current authoritative settings are read back independently')
+  box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.checked, true)
+  assert(!textOf(tree).includes('未生效'))
+  assert(/已核对/.test(textOf(tree)))
+
+  // Reverse direction: server committed off, response lost; page must show off, not allowed.
+  committed = true
+  let save2 = 0
+  let result2 = 0
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint === 'chat.settings') return { ok: true, settingsView: knowledgeView('f1b', committed ? 3 : 2, committed
+      ? { state: 'off', enabled: false, available: true, globalAllowed: true, strategy: 'knowledge-first', warning: '', needsConfirmation: false }
+      : { state: 'on', enabled: true, available: true, globalAllowed: true, strategy: 'knowledge-first', warning: '', needsConfirmation: false }) }
+    if (endpoint === 'task.settings') { save2 += 1; committed = true; throw new Error('lost response') }
+    if (endpoint === 'task.settings-result') { result2 += 1; return { ok: true, status: 'committed', requestId: payload.requestId,
+      settingsView: knowledgeView('f1b', 3, { state: 'off', enabled: false, available: true, globalAllowed: true, strategy: 'knowledge-first' }) } }
+    if (endpoint === 'knowledge.status') return { ok: true, legacy: { available: true, documents: 0 } }
+    if (endpoint === 'knowledge.list' || endpoint === 'knowledge.package-batches') return { ok: true, rows: [], nextOffset: null, nextCursor: null, total: 0 }
+    return { ok: true, rows: [] }
+  }
+  committed = false
+  const reverse = mount(Ui.SakerKnowledgePage, { settingsMode: true, rootId: 'f1b', sessionLabel: 'f1b', scopeReady: true, tick: 0 })
+  await flush(12)
+  tree = reverse.render()
+  box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.checked, true)
+  box.props.onChange({ target: { checked: false } })
+  tree = reverse.render()
+  button(tree, '保存本会话资料偏好').props.onClick()
+  await flush(20)
+  tree = reverse.render()
+  assert.equal(save2, 1); assert.equal(result2, 1)
+  box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.checked, false)
+  assert(textOf(tree).includes('当前有效权限：不可读取'))
+  page.hooks.unmount(); reverse.hooks.unmount()
+})
+
+await test('F1 unverified readback stays "result pending", never claims off or success', async () => {
+  let committed = false
+  sandbox.__TestApi = async (endpoint) => {
+    if (endpoint === 'chat.settings') {
+      if (!committed) return { ok: true, settingsView: knowledgeView('f1c', 2, { state: 'on', enabled: true, available: true, globalAllowed: true, strategy: 'web-first' }) }
+      throw new Error('settings read offline')
+    }
+    if (endpoint === 'task.settings') { committed = true; throw new Error('lost response') }
+    if (endpoint === 'task.settings-result') throw new Error('result lookup offline')
+    if (endpoint === 'knowledge.status') return { ok: true, legacy: { available: true, documents: 0 } }
+    if (endpoint === 'knowledge.list' || endpoint === 'knowledge.package-batches') return { ok: true, rows: [], nextOffset: null, nextCursor: null, total: 0 }
+    return { ok: true, rows: [] }
+  }
+  const page = mount(Ui.SakerKnowledgePage, { settingsMode: true, rootId: 'f1c', sessionLabel: 'f1c', scopeReady: true, tick: 0 })
+  await flush(12)
+  let tree = page.render()
+  let box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.checked, true)
+  box.props.onChange({ target: { checked: false } })
+  tree = page.render()
+  button(tree, '保存本会话资料偏好').props.onClick()
+  await flush(20)
+  tree = page.render()
+  const text = textOf(tree)
+  assert(text.includes('结果待核对'))
+  assert(text.includes('不能确认资料读取已关闭'))
+  assert(text.includes('上次确认值'))
+  box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.disabled, true)
+  assert(text.includes('核对保存结果'))
+  page.hooks.unmount()
+})
+
+await test('F2 execution mode lost response reads back actual value, no resubmit; unknown on failed readback', async () => {
+  let committed = false
+  let writes = 0
+  let statusCalls = 0
+  sandbox.__TestApi = async (endpoint) => {
+    if (endpoint === 'task.status') {
+      statusCalls += 1
+      if (committed && statusCalls >= 2) return { ok: true, executionMode: 'collaborative', policy: { policyRev: 4 }, settingsView: { settingsRevision: 4 } }
+      return { ok: true, executionMode: 'normal', policy: { policyRev: 1 }, settingsView: { settingsRevision: 1 } }
+    }
+    if (endpoint === 'task.execution-mode') { writes += 1; committed = true; throw new Error('response lost after commit') }
+    throw new Error('unexpected ' + endpoint)
+  }
+  const chip = mount(Ui.ExecutionModeChip, { sessionId: 'f2' })
+  await flush()
+  let tree = chip.render()
+  selectByLabel(tree, '执行模式').props.onChange({ target: { value: 'collaborative' } })
+  tree = chip.render()
+  await flush(20)
+  tree = chip.render()
+  assert.equal(writes, 1, 'no automatic second write')
+  assert.equal(selectByLabel(tree, '执行模式').props.value, 'collaborative')
+  assert(!textOf(tree).includes('结果待核对'))
+  assert(!textOf(tree).includes('未生效'))
+
+  let modeWrites = 0
+  let readCount = 0
+  sandbox.__TestApi = async (endpoint) => {
+    if (endpoint === 'task.status') {
+      readCount += 1
+      if (readCount === 1) return { ok: true, executionMode: 'normal', policy: { policyRev: 1 } }
+      throw new Error('status read offline')
+    }
+    if (endpoint === 'task.execution-mode') { modeWrites += 1; throw new Error('response lost') }
+    throw new Error('unexpected ' + endpoint)
+  }
+  const unknown = mount(Ui.ExecutionModeChip, { sessionId: 'f2b' })
+  await flush()
+  tree = unknown.render()
+  selectByLabel(tree, '执行模式').props.onChange({ target: { value: 'collaborative' } })
+  tree = unknown.render()
+  await flush(20)
+  tree = unknown.render()
+  assert.equal(modeWrites, 1)
+  assert(textOf(tree).includes('状态未知'))
+  assert(textOf(tree).includes('结果待核对'))
+  assert(!textOf(tree).includes('未按预期生效'))
+  chip.hooks.unmount(); unknown.hooks.unmount()
+})
+
+await test('F3 switching knowledge sessions never renders the previous session permission while B loads', async () => {
+  let resolveA, resolveB
+  const calls = []
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint === 'chat.settings') {
+      calls.push(payload.sessionId)
+      return new Promise(resolve => {
+        if (payload.sessionId === 'f3-a') resolveA = resolve
+        else if (payload.sessionId === 'f3-b') resolveB = resolve
+      })
+    }
+    if (endpoint === 'knowledge.status') return { ok: true, legacy: { available: true, documents: 0 } }
+    if (endpoint === 'knowledge.list' || endpoint === 'knowledge.package-batches') return { ok: true, rows: [], nextOffset: null, nextCursor: null, total: 0 }
+    return { ok: true, rows: [] }
+  }
+  const props = { settingsMode: true, rootId: 'f3-a', sessionLabel: 'A', scopeReady: true, tick: 0 }
+  const page = mount(Ui.SakerKnowledgePage, props)
+  await flush(12)
+  resolveA({ ok: true, settingsView: knowledgeView('f3-a', 2, { state: 'on', enabled: true, available: true, globalAllowed: true, strategy: 'web-first' }) })
+  await flush(12)
+  let tree = page.render()
+  let box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.checked, true)
+  props.rootId = 'f3-b'
+  tree = page.render()
+  tree = page.render()
+  // Before B's request resolves the previous A snapshot is hidden.
+  assert.equal(nodes(tree).some(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料'), false)
+  assert(textOf(tree).includes('正在读取资料权限'))
+  assert(!textOf(tree).includes('当前有效权限：可读取'))
+  resolveB({ ok: true, settingsView: knowledgeView('f3-b', 2, { state: 'off', enabled: false, available: true, globalAllowed: true, strategy: 'web-first' }) })
+  await flush(12)
+  tree = page.render()
+  box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.checked, false)
+  assert(textOf(tree).includes('当前有效权限：不可读取'))
+  // A late response for A must not overwrite B.
+  if (typeof resolveA === 'function') resolveA({ ok: false, error: 'late old response' })
+  await flush(6)
+  tree = page.render()
+  box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
+  assert.equal(box.props.checked, false)
+  assert(textOf(tree).includes('当前有效权限：不可读取'))
+  page.hooks.unmount()
+})
+
+console.log(failed ? `\n${failed} UI R3/R5/R6/F checks failed` : '\nUI R3/R5/R6/F checks passed');
 process.exit(failed ? 1 : 0);
