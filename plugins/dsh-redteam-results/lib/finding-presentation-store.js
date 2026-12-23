@@ -2,7 +2,8 @@
 // formal severity decisions. Original finding rows, evidence reviews and notes
 // are never overwritten by these helpers.
 import { createHash } from 'node:crypto'
-import { FORMAL_SEVERITIES, normalizeFormalSeverity, parseCvssV4Score, toFindingPresentation } from './finding-presentation.js'
+import { FORMAL_SEVERITIES, normalizeFormalSeverity, normalizeSourceKind, parseCvssV4Score, toFindingPresentation } from './finding-presentation.js'
+import { redactSensitiveText } from './redaction.js'
 
 export const FINDING_PRESENTATION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS saker_finding_meta (
@@ -15,6 +16,7 @@ CREATE TABLE IF NOT EXISTS saker_finding_names (
  round_id TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL, input_digest TEXT NOT NULL,
  finding_revision TEXT NOT NULL, entity TEXT NOT NULL DEFAULT '', system_name TEXT NOT NULL DEFAULT '',
  location TEXT NOT NULL DEFAULT '', issue_type TEXT NOT NULL DEFAULT '',
+ substantive INTEGER NOT NULL DEFAULT 1,
  author TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
  PRIMARY KEY(session_id, finding_id, name_seq));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_saker_finding_names_request
@@ -32,11 +34,15 @@ CREATE TABLE IF NOT EXISTS saker_finding_formal_reviews (
  PRIMARY KEY(session_id, finding_id, review_seq));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_saker_finding_formal_reviews_request
  ON saker_finding_formal_reviews(session_id, finding_id, request_id);
+CREATE TABLE IF NOT EXISTS saker_finding_access (
+ session_id TEXT NOT NULL, finding_id TEXT NOT NULL,
+ visible INTEGER NOT NULL DEFAULT 1, authorized INTEGER NOT NULL DEFAULT 1,
+ updated_at TEXT NOT NULL, PRIMARY KEY(session_id, finding_id));
 `
 
 const sha = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex')
-const cleanText = (value, max = 200) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
-const cleanMultiline = (value, max = 2000) => String(value ?? '').replace(/\u0000/g, '').trim().slice(0, max)
+const cleanText = (value, max = 200) => redactSensitiveText(value).slice(0, max)
+const cleanMultiline = (value, max = 2000) => redactSensitiveText(value, { multiline: true }).slice(0, max)
 const json = (value, fallback) => { try { return JSON.parse(value) } catch { return fallback } }
 const conflict = (message, code = 'PRESENTATION_CONFLICT', details = {}) =>
   Object.assign(new Error(message), { code, details })
@@ -53,22 +59,58 @@ export function writeFindingMeta(store, rootId, findingId, { sourceKind, recordT
   const id = String(findingId || '')
   if (!root || !id) return
   const existing = store.db.prepare('SELECT source_kind,record_type,round_id FROM saker_finding_meta WHERE session_id=? AND finding_id=?').get(root, id)
-  const source = sourceKind === undefined ? (existing?.source_kind || 'formal')
-    : (String(sourceKind) === 'sample' || String(sourceKind) === 'unverified' ? String(sourceKind) : 'formal')
+  const source = sourceKind === undefined ? (existing?.source_kind || 'unverified')
+    : normalizeSourceKind(sourceKind)
   const type = recordType === undefined ? (existing?.record_type || 'issue')
     : (String(recordType) === 'info' ? 'info' : 'issue')
   store.db.prepare(`INSERT INTO saker_finding_meta(session_id,finding_id,source_kind,record_type,round_id,updated_at)
-    VALUES(?,?,?,?,?,?) ON CONFLICT(session_id,finding_id) DO UPDATE SET
+    VALUES(@root,@id,@source,@type,@round,@at) ON CONFLICT(session_id,finding_id) DO UPDATE SET
     source_kind=excluded.source_kind, record_type=excluded.record_type,
     round_id=CASE WHEN excluded.round_id<>'' THEN excluded.round_id ELSE round_id END, updated_at=excluded.updated_at`)
-    .run(root, id, source, type, String(roundId || ''), nowIso())
+    .run({root,id,source,type,round:String(roundId || ''),at:nowIso()})
 }
 
 export function readFindingMeta(store, rootId, findingId) {
+  return store.db.prepare('SELECT source_kind,record_type,round_id FROM saker_finding_meta WHERE session_id=? AND finding_id=?')
+    .get(String(rootId || ''), String(findingId || '')) || null
+}
+
+export function writeFindingAccess(store, rootId, findingId, { visible = true, authorized = true } = {}) {
+  const root = String(rootId || '')
+  const id = String(findingId || '')
+  if (!root || !id) return
+  store.db.prepare(`INSERT INTO saker_finding_access(session_id,finding_id,visible,authorized,updated_at)
+    VALUES(?,?,?,?,?) ON CONFLICT(session_id,finding_id) DO UPDATE SET
+    visible=excluded.visible, authorized=excluded.authorized, updated_at=excluded.updated_at`)
+    .run(root, id, visible === true ? 1 : 0, authorized === true ? 1 : 0, nowIso())
+}
+
+export function readFindingAccess(store, rootId, findingId) {
+  return store.db.prepare('SELECT visible,authorized FROM saker_finding_access WHERE session_id=? AND finding_id=?')
+    .get(String(rootId || ''), String(findingId || '')) || null
+}
+
+export function findingAccessAllowed(store, rootId, findingId, ctx = null) {
+  const owner = String(rootId || '')
+  const id = String(findingId || '')
   try {
-    return store.db.prepare('SELECT source_kind,record_type,round_id FROM saker_finding_meta WHERE session_id=? AND finding_id=?')
-      .get(String(rootId || ''), String(findingId || '')) || null
-  } catch { return null }
+    if (ctx && typeof ctx.canViewFinding === 'function') {
+      return ctx.canViewFinding({ sessionId: owner, findingId: id }) === true
+    }
+  } catch { /* Cordis throws for services not injected into this context. */ }
+  try {
+    if (ctx && ctx.findingAccess && typeof ctx.findingAccess.canView === 'function') {
+      return ctx.findingAccess.canView({ sessionId: owner, findingId: id }) === true
+    }
+  } catch { /* optional host access service is unavailable */ }
+  const access = readFindingAccess(store, owner, id)
+  return !access || (Number(access.visible) !== 0 && Number(access.authorized) !== 0)
+}
+
+export function assertFindingVisible(store, rootId, findingId, ctx = null) {
+  if (!findingAccessAllowed(store, rootId, findingId, ctx)) {
+    throw Object.assign(new Error('finding not found'), { code: 'MISSING_PREREQUISITE' })
+  }
 }
 
 function orphanInputDigest(kind, payload) {
@@ -101,18 +143,73 @@ export function formalBasisDigest(finding = {}) {
   })
 }
 
+function formalContentDigest(finding = {}) {
+  const refs = Array.isArray(finding.evidenceRefs) ? finding.evidenceRefs
+    : Array.isArray(finding.evidence_refs) ? finding.evidence_refs
+      : (() => { const parsed = json(finding.evidence_refs, []); return Array.isArray(parsed) ? parsed : [] })()
+  const stableRefs = refs.map(ref => [String(ref?.kind || ''), String(ref?.id || ''), String(ref?.revision || '')])
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+  return sha({
+    legacy: formalBasisDigest(finding),
+    status: cleanText(finding.status, 80),
+    validity: cleanText(finding.validity ?? finding.valid, 120),
+    responsibility: cleanText(finding.owner ?? finding.responsible ?? finding.responsibility, 300),
+    system: cleanText(finding.system ?? finding.systemName, 300),
+    component: cleanText(finding.component ?? finding.asset ?? finding.service, 300),
+    baseline: cleanText(finding.baseline, 4000),
+    diffEvidence: cleanText(finding.diffEvidence ?? finding.diff_evidence, 4000),
+    markerEcho: cleanText(finding.markerEcho ?? finding.marker_echo, 4000),
+    chainVerdict: cleanText(finding.chainVerdict ?? finding.chain_verdict, 4000),
+    secondRating: cleanText(finding.secondRating ?? finding.second_rating, 80),
+    evidenceRefs: stableRefs,
+  })
+}
+
+export function formalContentBasisDigest(finding = {}) {
+  return formalContentDigest(finding)
+}
+
+export function nameBasisFingerprint(name = null) {
+  if (!name) return 'none'
+  const values = name.name || name
+  return sha({
+    seq: Number(name.nameSeq || name.revision || 0) || 0,
+    entity: cleanText(values.entity, 200),
+    system: cleanText(values.system ?? values.systemName, 240),
+    location: cleanText(values.location, 300),
+    issueType: cleanText(values.issueType ?? values.issue_type, 200),
+  })
+}
+
+export function versionedFormalBasisDigest(finding = {}, name = null) {
+  return 'v3:' + formalContentDigest(finding) + ':' + nameBasisFingerprint(name)
+}
+
+function basisMatches(rowBasis, currentLegacy, currentVersioned) {
+  const stored = String(rowBasis || '')
+  if (!stored) return true
+  if (stored.startsWith('v2:') || stored.startsWith('v3:')) return stored === currentVersioned
+  return stored === currentLegacy
+}
+
 function nameRowView(row) {
   return {
     nameSeq: Number(row.name_seq) || 0, revision: Number(row.name_seq) || 0,
     roundId: row.round_id || '', requestId: row.request_id,
     findingRevision: row.finding_revision,
-    name: { entity: row.entity || '', system: row.system_name || '', location: row.location || '', issueType: row.issue_type || '' },
+    name: { entity: redactSensitiveText(row.entity || ''), system: redactSensitiveText(row.system_name || ''),
+      location: redactSensitiveText(row.location || ''), issueType: redactSensitiveText(row.issue_type || '') },
+    substantive: row.substantive === undefined ? true : Number(row.substantive) !== 0,
     author: row.author || '', identityVerified: false, createdAt: row.created_at,
   }
 }
 
 function formalRowView(row, currentBasis = null) {
-  const basisCurrent = currentBasis === null || String(row.basis_digest || '') === String(currentBasis)
+  const legacy = currentBasis && typeof currentBasis === 'object' ? currentBasis.legacy : currentBasis
+  const versioned = currentBasis && typeof currentBasis === 'object' ? currentBasis.versioned : null
+  const basisCurrent = currentBasis === null
+    || (versioned !== null ? basisMatches(row.basis_digest, legacy, versioned)
+      : String(row.basis_digest || '') === String(legacy))
   const revoked = row.decision === 'revoked' || row.decision === 'superseded'
   return {
     reviewSeq: Number(row.review_seq) || 0, revision: Number(row.review_seq) || 0,
@@ -123,7 +220,7 @@ function formalRowView(row, currentBasis = null) {
     formalSeverity: normalizeFormalSeverity(row.formal_severity),
     ratingSystem: row.rating_system || '', ratingScore: row.rating_score ?? '',
     ratingVector: row.rating_vector || '', ruleVersion: row.rule_version || '',
-    basisNote: row.basis_note || '', disposition: row.disposition || '',
+    basisNote: redactSensitiveText(row.basis_note || ''), disposition: row.disposition || '',
     author: row.author || '', identityVerified: Number(row.identity_verified) === 1,
     createdAt: row.created_at,
     current: basisCurrent && !revoked,
@@ -137,32 +234,49 @@ function readFindingRow(store, rootId, findingId) {
   return store.db.prepare('SELECT * FROM findings WHERE session_id=? AND id=?').get(String(rootId || ''), String(findingId || ''))
 }
 
-function readNameRows(store, rootId, findingId, { historical = false, roundId = '' } = {}) {
+function readNameRows(store, rootId, findingId, { historical = false, roundId = '', asOfCutoff = '' } = {}) {
   const db = store.db
-  const rows = historical && roundId
-    ? db.prepare('SELECT * FROM saker_finding_names WHERE session_id=? AND finding_id=? AND round_id=? ORDER BY name_seq DESC').all(rootId, findingId, roundId)
-    : db.prepare('SELECT * FROM saker_finding_names WHERE session_id=? AND finding_id=? ORDER BY name_seq DESC').all(rootId, findingId)
-  return rows.map(nameRowView)
+  const params = [rootId, findingId]
+  let sql = 'SELECT * FROM saker_finding_names WHERE session_id=? AND finding_id=?'
+  if (historical && roundId) { sql += ' AND round_id=?'; params.push(roundId) }
+  if (historical && asOfCutoff) { sql += ' AND created_at<=?'; params.push(String(asOfCutoff)) }
+  return db.prepare(sql + ' ORDER BY name_seq DESC').all(...params).map(nameRowView)
 }
 
-function readFormalRows(store, rootId, findingId, { historical = false, roundId = '', currentBasis = null } = {}) {
+function readFormalRows(store, rootId, findingId, { historical = false, roundId = '', currentBasis = null, asOfCutoff = '' } = {}) {
   const db = store.db
-  const rows = historical && roundId
-    ? db.prepare('SELECT * FROM saker_finding_formal_reviews WHERE session_id=? AND finding_id=? AND round_id=? ORDER BY review_seq DESC').all(rootId, findingId, roundId)
-    : db.prepare('SELECT * FROM saker_finding_formal_reviews WHERE session_id=? AND finding_id=? ORDER BY review_seq DESC').all(rootId, findingId)
-  return rows.map(row => formalRowView(row, currentBasis))
+  const params = [rootId, findingId]
+  let sql = 'SELECT * FROM saker_finding_formal_reviews WHERE session_id=? AND finding_id=?'
+  if (historical && roundId) { sql += ' AND round_id=?'; params.push(roundId) }
+  if (historical && asOfCutoff) { sql += ' AND created_at<=?'; params.push(String(asOfCutoff)) }
+  return db.prepare(sql + ' ORDER BY review_seq DESC').all(...params).map(row => formalRowView(row, currentBasis))
+}
+
+function latestSubstantiveName(names = []) {
+  return names.find(item => item && item.substantive !== false) || null
+}
+
+function basisContext(finding, names = []) {
+  const legacy = finding ? formalBasisDigest(finding) : null
+  const name = latestSubstantiveName(names)
+  return {
+    legacy,
+    versioned: legacy ? versionedFormalBasisDigest(finding, name) : null,
+    name,
+  }
 }
 
 export function readFindingPresentationMeta(store, rootId, findingId, options = {}) {
   const root = String(rootId || '')
   const id = String(findingId || '')
   const finding = readFindingRow(store, root, id)
-  const basis = finding ? formalBasisDigest(finding) : null
   const names = readNameRows(store, root, id, options)
-  const reviews = readFormalRows(store, root, id, { ...options, currentBasis: basis })
+  const context = basisContext(finding, names)
+  const reviews = readFormalRows(store, root, id, { ...options, currentBasis: context })
   return {
     findingRevision: String(finding?.updated_at || ''),
-    basisDigest: basis,
+    basisDigest: context.legacy,
+    versionedBasisDigest: context.versioned,
     nameHistory: names,
     nameLatest: names[0] || null,
     formalHistory: reviews,
@@ -176,8 +290,8 @@ export function readFindingNames(store, rootId, findingId, options = {}) {
 
 export function readFindingFormalReviews(store, rootId, findingId, options = {}) {
   const finding = readFindingRow(store, rootId, findingId)
-  const basis = finding ? formalBasisDigest(finding) : null
-  return readFormalRows(store, rootId, findingId, { ...options, currentBasis: basis })
+  const names = readNameRows(store, rootId, findingId, options)
+  return readFormalRows(store, rootId, findingId, { ...options, currentBasis: basisContext(finding, names) })
 }
 
 function normalizedName(input = {}) {
@@ -189,6 +303,32 @@ function normalizedName(input = {}) {
   }
 }
 
+function editDistance(left, right) {
+  const a = Array.from(String(left || '')), b = Array.from(String(right || ''))
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i += 1) {
+    let previous = row[0]
+    row[0] = i
+    for (let j = 1; j <= b.length; j += 1) {
+      const saved = row[j]
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1))
+      previous = saved
+    }
+  }
+  return row[b.length]
+}
+
+function normalizeNameClass(payload, current, name) {
+  const requested = String(payload.editKind || payload.changeKind || '').toLowerCase()
+  const nonSubstantive = payload.nonSubstantive === true || ['alias', 'typo', 'correction'].includes(requested)
+  if (!nonSubstantive) return true
+  const oldEntity = String(current?.entity || '')
+  const nextEntity = String(name.entity || '')
+  if (oldEntity && nextEntity && oldEntity !== nextEntity && editDistance(oldEntity, nextEntity) > 1)
+    throw conflict('更换责任单位属于实质变更，不能按别名或错字豁免', 'SUBSTANTIVE_CHANGE_REQUIRED')
+  return false
+}
+
 export function saveFindingName(store, payload = {}, author = 'desktop-user') {
   const root = String(payload.rootId || payload.sessionId || '')
   const findingId = String(payload.findingId || payload.findingRef?.id || '')
@@ -197,9 +337,10 @@ export function saveFindingName(store, payload = {}, author = 'desktop-user') {
   const roundId = String(payload.roundId || '')
   const name = normalizedName(payload.name || payload.fields || payload)
   const finding = readFindingRow(store, root, findingId)
-  if (!finding) throw conflict('finding not found', 'MISSING_PREREQUISITE')
+  if (!finding || !findingAccessAllowed(store, root, findingId)) throw conflict('finding not found', 'MISSING_PREREQUISITE')
   const currentRows = readNameRows(store, root, findingId)
-  const inputDigest = orphanInputDigest('name', [root, findingId, roundId, name.entity, name.system, name.location, name.issueType])
+  const substantive = normalizeNameClass(payload, currentRows[0]?.name || {}, name)
+  const inputDigest = orphanInputDigest('name', [root, findingId, roundId, substantive, name.entity, name.system, name.location, name.issueType])
   const existing = store.db.prepare('SELECT * FROM saker_finding_names WHERE session_id=? AND finding_id=? AND request_id=?')
     .get(root, findingId, requestId)
   if (existing) {
@@ -223,14 +364,24 @@ export function saveFindingName(store, payload = {}, author = 'desktop-user') {
       store.db.exec('COMMIT')
       return { ok: true, idempotent: true, name: nameRowView(existing), nameRevision: Number(existing.name_seq) || 0 }
     }
-    const seq = (Number(currentRows[0]?.nameSeq) || 0) + 1
+    const lockedFinding = readFindingRow(store, root, findingId)
+    const lockedRows = readNameRows(store, root, findingId)
+    if (payload.expectedFindingRevision !== undefined && String(payload.expectedFindingRevision) !== String(lockedFinding?.updated_at || ''))
+      throw conflict('这条发现或它的依据已在另一窗口更新；请刷新后重新确认', 'PRESENTATION_CONFLICT',
+        { currentRevision: lockedFinding?.updated_at || '' })
+    if (payload.expectedNameRevision !== undefined && Number.isFinite(expectedNameSeq)
+      && expectedNameSeq !== (lockedRows[0]?.nameSeq || 0))
+      throw conflict('名称已在另一窗口更新', 'NAME_CONFLICT', { current: lockedRows[0] || null })
+    const seq = (Number(lockedRows[0]?.nameSeq) || 0) + 1
     const createdAt = nowIso()
     store.db.prepare(`INSERT INTO saker_finding_names
-      (session_id,finding_id,name_seq,round_id,request_id,input_digest,finding_revision,entity,system_name,location,issue_type,author,created_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(root, findingId, seq, roundId, requestId, inputDigest, String(finding.updated_at || ''), name.entity, name.system, name.location, name.issueType, cleanText(author, 80) || 'desktop-user', createdAt)
+      (session_id,finding_id,name_seq,round_id,request_id,input_digest,finding_revision,entity,system_name,location,issue_type,substantive,author,created_at)
+      VALUES(@root,@id,@seq,@round,@request,@digest,@findingRevision,@entity,@system,@location,@issueType,@substantive,@author,@createdAt)`)
+      .run({root,id:findingId,seq,round:roundId,request:requestId,digest:inputDigest,findingRevision:String(lockedFinding?.updated_at || ''),
+        entity:name.entity,system:name.system,location:name.location,issueType:name.issueType,substantive:substantive?1:0,
+        author:cleanText(author,80)||'desktop-user',createdAt})
     store.db.exec('COMMIT')
-    return { ok: true, idempotent: false, name: { nameSeq: seq, revision: seq, roundId, requestId, findingRevision: String(finding.updated_at || ''), name, author: cleanText(author, 80) || 'desktop-user', identityVerified: false, createdAt }, nameRevision: seq }
+    return { ok: true, idempotent: false, name: { nameSeq: seq, revision: seq, roundId, requestId, findingRevision: String(lockedFinding?.updated_at || ''), name, author: cleanText(author, 80) || 'desktop-user', identityVerified: false, createdAt }, nameRevision: seq }
   } catch (error) {
     try { store.db.exec('ROLLBACK') } catch { /* already committed */ }
     throw error
@@ -257,15 +408,23 @@ function normalizeFormalInput(payload = {}) {
   const ratingScore = rawScore === undefined || rawScore === null ? '' : String(rawScore).trim()
   if (decision === 'confirmed' && issueConfirmed === false && disposition === '')
     throw conflict('确认决定需要 issueConfirmed=true 或明确处置', 'INVALID_FORMAL_REVIEW')
+  const ruleVersion = cleanText(payload.ruleVersion ?? payload.rule_version, 200)
+  const basisNote = cleanMultiline(payload.basisNote ?? payload.note ?? payload.reason, 4000)
+  if (decision === 'confirmed' && issueConfirmed && !basisNote)
+    throw conflict('确认问题事实需要人工依据说明', 'INVALID_FORMAL_REVIEW')
+  if (decision === 'confirmed' && formalSeverity && !ratingSystem)
+    throw conflict('正式定级需要明确的评级制度', 'INVALID_FORMAL_REVIEW')
+  if (decision === 'confirmed' && formalSeverity && !ruleVersion)
+    throw conflict('正式定级需要制度或规则版本', 'INVALID_FORMAL_REVIEW')
+  if (decision === 'confirmed' && formalSeverity && !basisNote)
+    throw conflict('正式定级需要人工依据说明', 'INVALID_FORMAL_REVIEW')
   if (ratingSystem.toLowerCase() === 'cvss-v4.0' || ratingSystem.toLowerCase() === 'cvss4' || ratingSystem.toLowerCase() === 'cvss_v4') {
     const parsed = parseCvssV4Score(ratingScore, formalSeverity || null)
     if (!parsed.valid) throw conflict(`CVSS v4.0 评分无效：${parsed.reason}`, 'INVALID_CVSS')
     formalSeverity = parsed.derivedSeverity
   } else if (formalSeverity && !ratingSystem) {
-    // Persisted but intentionally unresolved until a rule source is supplied.
-    ratingSystem = ''
+    throw conflict('正式定级需要明确的评级制度', 'INVALID_FORMAL_REVIEW')
   }
-  const basisNote = cleanMultiline(payload.basisNote ?? payload.note ?? payload.reason, 4000)
   if (decision === 'confirmed' && disposition === 'excluded' && !basisNote)
     throw conflict('排除处置需要依据说明', 'INVALID_FORMAL_REVIEW')
   if (decision === 'confirmed' && disposition === 'fixed' && !basisNote)
@@ -273,7 +432,7 @@ function normalizeFormalInput(payload = {}) {
   return {
     decision, issueConfirmed, formalSeverity: formalSeverity || '', ratingSystem,
     ratingScore, ratingVector: cleanText(payload.ratingVector ?? payload.rating_vector, 800),
-    ruleVersion: cleanText(payload.ruleVersion ?? payload.rule_version, 200),
+    ruleVersion,
     basisNote, disposition,
     author: cleanText(payload.author, 80) || 'desktop-action',
   }
@@ -286,9 +445,15 @@ export function saveFindingFormalReview(store, payload = {}, author = 'desktop-a
   const requestId = requestIdOf(payload.requestId)
   const roundId = String(payload.roundId || '')
   const finding = readFindingRow(store, root, findingId)
-  if (!finding) throw conflict('finding not found', 'MISSING_PREREQUISITE')
-  const basisDigest = formalBasisDigest(finding)
-  const input = normalizeFormalInput({ ...payload, author: author || payload.author })
+  if (!finding || !findingAccessAllowed(store, root, findingId)) throw conflict('finding not found', 'MISSING_PREREQUISITE')
+  const actor = cleanText(author || payload.author, 80) || 'desktop-action'
+  if (author && payload.author && cleanText(payload.author, 80) !== cleanText(author, 80))
+    throw conflict('提交者身份与可信调用者不一致', 'IDENTITY_MISMATCH')
+  const identityVerified = actor !== 'desktop-action' && actor !== 'desktop-user'
+  const legacyBasis = formalBasisDigest(finding)
+  const name = latestSubstantiveName(readNameRows(store, root, findingId, { historical: Boolean(roundId), roundId }))
+  const basisDigest = versionedFormalBasisDigest(finding, name)
+  const input = normalizeFormalInput({ ...payload, author: actor })
   const inputDigest = orphanInputDigest('formal', [root, findingId, roundId, input.decision, input.issueConfirmed,
     input.formalSeverity, input.ratingSystem, input.ratingScore, input.ratingVector, input.ruleVersion, input.basisNote, input.disposition])
   const existing = store.db.prepare('SELECT * FROM saker_finding_formal_reviews WHERE session_id=? AND finding_id=? AND request_id=?')
@@ -301,7 +466,7 @@ export function saveFindingFormalReview(store, payload = {}, author = 'desktop-a
   if (payload.expectedFindingRevision !== undefined && String(payload.expectedFindingRevision) !== String(finding.updated_at || ''))
     throw conflict('这条发现或它的内容已在另一窗口更新', 'PRESENTATION_CONFLICT', { currentRevision: finding.updated_at || '' })
   if (payload.expectedBasisDigest !== undefined && String(payload.expectedBasisDigest)
-    && String(payload.expectedBasisDigest) !== basisDigest)
+    && ![basisDigest, legacyBasis].includes(String(payload.expectedBasisDigest)))
     throw conflict('复核依据已变化；请重新核对后提交', 'BASIS_CONFLICT', { currentBasisDigest: basisDigest })
   const currentRows = readFormalRows(store, root, findingId, { currentBasis: basisDigest })
   const headSeq = currentRows[0]?.reviewSeq || 0
@@ -318,25 +483,40 @@ export function saveFindingFormalReview(store, payload = {}, author = 'desktop-a
       store.db.exec('COMMIT')
       return { ok: true, idempotent: true, formalReview: formalRowView(existing, basisDigest), reviewRevision: Number(existing.review_seq) || 0 }
     }
-    const seq = headSeq + 1
+    const lockedFinding = readFindingRow(store, root, findingId)
+    if (payload.expectedFindingRevision !== undefined && String(payload.expectedFindingRevision) !== String(lockedFinding?.updated_at || ''))
+      throw conflict('这条发现或它的内容已在另一窗口更新', 'PRESENTATION_CONFLICT',
+        { currentRevision: lockedFinding?.updated_at || '' })
+    const lockedNames = readNameRows(store, root, findingId, { historical: Boolean(roundId), roundId })
+    const lockedLegacy = formalBasisDigest(lockedFinding)
+    const lockedBasis = versionedFormalBasisDigest(lockedFinding, latestSubstantiveName(lockedNames))
+    if (payload.expectedBasisDigest !== undefined && String(payload.expectedBasisDigest)
+      && ![lockedBasis, lockedLegacy].includes(String(payload.expectedBasisDigest)))
+      throw conflict('复核依据已变化；请重新核对后提交', 'BASIS_CONFLICT', { currentBasisDigest: lockedBasis })
+    const lockedContext = { legacy: lockedLegacy, versioned: lockedBasis }
+    const lockedRows = readFormalRows(store, root, findingId, { currentBasis: lockedContext })
+    const lockedHeadSeq = lockedRows[0]?.reviewSeq || 0
+    if (payload.expectedHeadSeq !== undefined && Number.isFinite(expectedHead) && expectedHead !== lockedHeadSeq)
+      throw conflict('人工复核历史已在另一窗口更新', 'REVIEW_CONFLICT', { current: lockedRows[0] || null })
+    const seq = lockedHeadSeq + 1
     const createdAt = nowIso()
     store.db.prepare(`INSERT INTO saker_finding_formal_reviews
       (session_id,finding_id,review_seq,round_id,request_id,input_digest,finding_revision,basis_digest,decision,issue_confirmed,
        formal_severity,rating_system,rating_score,rating_vector,rule_version,basis_note,disposition,author,identity_verified,created_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(root, findingId, seq, roundId, requestId, inputDigest, String(finding.updated_at || ''), basisDigest, input.decision,
+      .run(root, findingId, seq, roundId, requestId, inputDigest, String(lockedFinding?.updated_at || ''), lockedBasis, input.decision,
         input.issueConfirmed ? 1 : 0, input.formalSeverity || '', input.ratingSystem || '', input.ratingScore || '',
         input.ratingVector || '', input.ruleVersion || '', input.basisNote || '', input.disposition || '',
-        input.author || 'desktop-action', 0, createdAt)
+        actor, identityVerified ? 1 : 0, createdAt)
     store.db.exec('COMMIT')
     const formalReview = {
-      reviewSeq: seq, revision: seq, roundId, requestId, findingRevision: String(finding.updated_at || ''),
-      basisDigest, decision: input.decision, issueConfirmed: input.issueConfirmed,
+      reviewSeq: seq, revision: seq, roundId, requestId, findingRevision: String(lockedFinding?.updated_at || ''),
+      basisDigest: lockedBasis, decision: input.decision, issueConfirmed: input.issueConfirmed,
       formalSeverity: input.formalSeverity || null, ratingSystem: input.ratingSystem || '',
       ratingScore: input.ratingScore || '', ratingVector: input.ratingVector || '',
       ruleVersion: input.ruleVersion || '', basisNote: input.basisNote || '',
-      disposition: input.disposition || '', author: input.author || 'desktop-action',
-      identityVerified: false, createdAt, current: input.decision !== 'revoked' && input.decision !== 'superseded',
+      disposition: input.disposition || '', author: actor,
+      identityVerified, createdAt, current: input.decision !== 'revoked' && input.decision !== 'superseded',
       stale: false, revoked: input.decision === 'revoked',
     }
     return { ok: true, idempotent: false, formalReview, reviewRevision: seq }
@@ -344,6 +524,21 @@ export function saveFindingFormalReview(store, payload = {}, author = 'desktop-a
     try { store.db.exec('ROLLBACK') } catch { /* already committed */ }
     throw error
   }
+}
+
+export function readFindingNameRequest(store, rootId, findingId, requestId) {
+  const row = store.db.prepare('SELECT * FROM saker_finding_names WHERE session_id=? AND finding_id=? AND request_id=?')
+    .get(String(rootId || ''), String(findingId || ''), String(requestId || ''))
+  return row ? nameRowView(row) : null
+}
+
+export function readFindingFormalRequest(store, rootId, findingId, requestId) {
+  const row = store.db.prepare('SELECT * FROM saker_finding_formal_reviews WHERE session_id=? AND finding_id=? AND request_id=?')
+    .get(String(rootId || ''), String(findingId || ''), String(requestId || ''))
+  if (!row) return null
+  const finding = readFindingRow(store, rootId, findingId)
+  const names = readNameRows(store, rootId, findingId, { historical: Boolean(row.round_id), roundId: row.round_id || '' })
+  return formalRowView(row, basisContext(finding, names))
 }
 
 function latestByKey(rows, owner, id) {
@@ -357,116 +552,145 @@ export function attachFindingPresentations(store, rows, options = {}) {
   if (!Array.isArray(rows) || !rows.length) return rows || []
   const historical = options.historical === true
   const roundFilter = historical ? String(options.roundId || '') : ''
-  const keys = new Map()
-  for (const row of rows) {
-    const owner = String(row.sessionId || row.session_id || options.rootId || '')
-    const id = String(row.findingId || row.id || '')
-    if (owner && id) keys.set(owner + '\0' + id, { owner, id })
-  }
+  const keyOf = row => String(row.sessionId || row.session_id || options.rootId || '') + '\0'
+    + String(row.findingId || row.id || '')
   const byOwner = new Map()
-  for (const { owner, id } of keys.values()) {
-    if (!byOwner.has(owner)) byOwner.set(owner, [])
-    byOwner.get(owner).push(id)
-  }
-  const nameRows = []
-  const formalRows = []
-  const basisMap = new Map()
   for (const row of rows) {
     const owner = String(row.sessionId || row.session_id || options.rootId || '')
     const id = String(row.findingId || row.id || '')
     if (!owner || !id) continue
-    if (typeof row.basisDigest === 'string') basisMap.set(owner + '\0' + id, row.basisDigest)
+    if (!byOwner.has(owner)) byOwner.set(owner, new Set())
+    byOwner.get(owner).add(id)
   }
-  const metaMap = new Map()
-  const readErrors = new Map()
   const queryIn = (table, owner, ids, roundColumn = null, orderBy = '') => {
-    const placeholders = ids.map(() => '?').join(',')
+    const marks = Array.from({ length: ids.length }, () => '?').join(',')
     const params = [owner, ...ids]
-    let sql = `SELECT * FROM ${table} WHERE session_id=? AND finding_id IN (${placeholders})`
-    if (roundColumn && roundFilter) { sql += ` AND ${roundColumn}=?`; params.push(roundFilter) }
+    let sql = 'SELECT * FROM ' + table + ' WHERE session_id=? AND finding_id IN (' + marks + ')'
+    if (roundColumn && roundFilter) { sql += ' AND ' + roundColumn + '=?'; params.push(roundFilter) }
+    if (roundColumn && roundFilter && options.asOfCutoff) { sql += ' AND created_at<=?'; params.push(String(options.asOfCutoff)) }
     return store.db.prepare(sql + (orderBy ? ' ORDER BY ' + orderBy : '')).all(...params)
   }
-  for (const [owner, ids] of byOwner) {
+  const metaMap = new Map()
+  const accessMap = new Map()
+  const sourceErrors = new Map()
+  const nameRows = []
+  const nameErrors = new Map()
+  const reviewErrors = new Map()
+  const formalRows = []
+  const basisMap = new Map()
+  const contentMap = new Map()
+  for (const row of rows) {
+    const key = keyOf(row)
+    if (typeof row.basisDigest === 'string' && row.basisDigest) basisMap.set(key, row.basisDigest)
+    if (typeof row.contentDigest === 'string' && row.contentDigest) contentMap.set(key, row.contentDigest)
+  }
+  for (const [owner, idSet] of byOwner) {
+    const ids = [...idSet]
     for (let chunkStart = 0; chunkStart < ids.length; chunkStart += 400) {
       const chunk = ids.slice(chunkStart, chunkStart + 400)
       try {
-        for (const row of store.db.prepare(`SELECT session_id,finding_id,source_kind,record_type,round_id FROM saker_finding_meta WHERE session_id=? AND finding_id IN (${chunk.map(() => '?').join(',')})`)
-          .all(owner, ...chunk)) metaMap.set(String(row.session_id) + '\0' + String(row.finding_id), row)
-      } catch { /* metadata is optional; formal/issue defaults */ }
-      try {
-        for (const row of queryIn('saker_finding_names', owner, chunk, 'round_id', 'name_seq DESC')) nameRows.push(row)
-      } catch { /* invalid name history does not hide the record */ }
-      try {
-        const missing = chunk.filter(id => !basisMap.has(owner + '\0' + id))
-        if (missing.length) {
-          const basisSql = `SELECT * FROM findings WHERE session_id=? AND id IN (${missing.map(() => '?').join(',')})`
-          for (const row of store.db.prepare(basisSql).all(owner, ...missing)) {
-            const basis = formalBasisDigest(row)
-            basisMap.set(owner + '\0' + String(row.id), basis)
-          }
-        }
-      } catch { /* compare with no basis => review unknown below if formal data is unreadable */ }
-      try {
-        for (const row of queryIn('saker_finding_formal_reviews', owner, chunk, 'round_id', 'review_seq DESC')) {
-          formalRows.push({ ...row, __basis: basisMap.get(owner + '\0' + String(row.finding_id)) ?? null })
-        }
+        for (const row of queryIn('saker_finding_meta', owner, chunk))
+          metaMap.set(String(row.session_id) + '\0' + String(row.finding_id), row)
       } catch (batchError) {
-        // Isolate an unreadable formal-review row without discarding the rest of
-        // the visible findings. This fallback only runs after the batch failure.
         for (const id of chunk) {
           try {
-            for (const row of queryIn('saker_finding_formal_reviews', owner, [id], 'round_id', 'review_seq DESC')) {
-              formalRows.push({ ...row, __basis: basisMap.get(owner + '\0' + String(row.finding_id)) ?? null })
-            }
-          } catch (error) {
-            readErrors.set(owner + '\0' + id, String(error?.message || batchError || error))
+            const row = queryIn('saker_finding_meta', owner, [id])[0]
+            if (row) metaMap.set(String(row.session_id) + '\0' + String(row.finding_id), row)
+          } catch (error) { sourceErrors.set(owner + '\0' + id, String(error?.message || batchError || error)) }
+        }
+      }
+      try {
+        for (const row of queryIn('saker_finding_access', owner, chunk))
+          accessMap.set(String(row.session_id) + '\0' + String(row.finding_id), row)
+      } catch {
+        for (const id of chunk) accessMap.set(owner + '\0' + id, { visible: 0, authorized: 0, __readError: 1 })
+      }
+      try {
+        for (const row of queryIn('saker_finding_names', owner, chunk, 'round_id', 'name_seq DESC'))
+          nameRows.push(row)
+      } catch (batchError) {
+        for (const id of chunk) {
+          try {
+            for (const row of queryIn('saker_finding_names', owner, [id], 'round_id', 'name_seq DESC'))
+              nameRows.push(row)
+          } catch (error) { nameErrors.set(owner + '\0' + id, String(error?.message || batchError || error)) }
+        }
+      }
+      try {
+        const missing = chunk.filter(id => !basisMap.has(owner + '\0' + id) || !contentMap.has(owner + '\0' + id))
+        if (missing.length) {
+          const marks = Array.from({ length: missing.length }, () => '?').join(',')
+          for (const row of store.db.prepare('SELECT * FROM findings WHERE session_id=? AND id IN (' + marks + ')')
+            .all(owner, ...missing)) {
+            const rowKey = owner + '\0' + String(row.id)
+            if (!basisMap.has(rowKey)) basisMap.set(rowKey, formalBasisDigest(row))
+            if (!contentMap.has(rowKey)) contentMap.set(rowKey, formalContentDigest(row))
           }
+        }
+      } catch (batchError) {
+        for (const id of chunk) reviewErrors.set(owner + '\0' + id, String(batchError?.message || batchError))
+      }
+      try {
+        for (const row of queryIn('saker_finding_formal_reviews', owner, chunk, 'round_id', 'review_seq DESC'))
+          formalRows.push(row)
+      } catch (batchError) {
+        for (const id of chunk) {
+          try {
+            for (const row of queryIn('saker_finding_formal_reviews', owner, [id], 'round_id', 'review_seq DESC'))
+              formalRows.push(row)
+          } catch (error) { reviewErrors.set(owner + '\0' + id, String(error?.message || batchError || error)) }
         }
       }
     }
   }
   nameRows.sort((a, b) => Number(b.name_seq) - Number(a.name_seq))
   formalRows.sort((a, b) => Number(b.review_seq) - Number(a.review_seq))
-  return rows.map(row => {
+  const allowed = row => {
+    const key = keyOf(row)
+    if (options.canView && options.canView({ sessionId: String(row.sessionId || row.session_id || options.rootId || ''),
+      findingId: String(row.findingId || row.id || '') }) !== true) return false
+    const access = accessMap.get(key)
+    if (!access) return true
+    return Number(access.visible) !== 0 && Number(access.authorized) !== 0 && !access.__readError
+  }
+  return rows.filter(row => options.enforceAccess === false || allowed(row)).map(row => {
     const owner = String(row.sessionId || row.session_id || options.rootId || '')
     const id = String(row.findingId || row.id || '')
     const key = owner + '\0' + id
-    const latestName = latestByKey(nameRows, owner, id)
-    const latestFormal = latestByKey(formalRows, owner, id)
-    const formalReview = latestFormal ? formalRowView(latestFormal, basisMap.get(key) ?? null) : null
+    const meta = metaMap.get(key) || null
+    const namesForRow = nameRows.filter(item => String(item.session_id) === owner && String(item.finding_id) === id)
+    const latestName = namesForRow[0] || null
+    const substantiveName = namesForRow.find(item => Number(item.substantive) !== 0) || null
+    const formalForRow = formalRows.filter(item => String(item.session_id) === owner && String(item.finding_id) === id)
+    const latestFormal = formalForRow[0] || null
+    const legacy = basisMap.get(key) || null
+    const contentDigest = contentMap.get(key) || legacy
+    const versioned = contentDigest
+      ? 'v3:' + contentDigest + ':' + nameBasisFingerprint(substantiveName ? nameRowView(substantiveName) : null) : null
+    const basis = legacy ? { legacy, versioned } : null
+    const conflict = formalForRow.length > 1
+      && String(formalForRow[0].basis_digest) === String(formalForRow[1].basis_digest)
+      && String(formalForRow[0].created_at) === String(formalForRow[1].created_at)
+      && (formalForRow[0].decision !== formalForRow[1].decision
+        || formalForRow[0].formal_severity !== formalForRow[1].formal_severity)
+    const formalReview = latestFormal ? { ...formalRowView(latestFormal, basis), conflict } : null
     const nameMeta = latestName ? nameRowView(latestName).name : undefined
-    if (readErrors.has(key)) {
-      const failurePresentation = toFindingPresentation({
-        ...row, sessionId: owner, findingId: id,
-        sourceKind: row.sourceKind ?? row.presentation?.sourceKind ?? metaMap.get(key)?.source_kind,
-        recordType: row.recordType ?? row.presentation?.recordType ?? metaMap.get(key)?.record_type,
-      }, { ...options, nameMeta, formalReview: null, reviewReadError: readErrors.get(key),
-        roundId: row.roundId || options.roundId || '', historical })
-      return {
-        ...row, presentation: { ...failurePresentation, reviewState: 'unknown', reviewStateLabel: '状态待核', finalSeverity: null, finalSeverityLabel: '状态待核' },
-        displayTitle: failurePresentation.displayTitle || row.title || id,
-        finalSeverity: null, finalSeverityLabel: '状态待核',
-        originalSeverity: failurePresentation.originalSeverity, originalSeverityLabel: failurePresentation.originalSeverityLabel,
-        reviewState: 'unknown', reviewStateLabel: '状态待核', sourceKind: failurePresentation.sourceKind,
-        recordType: failurePresentation.recordType, titleState: failurePresentation.titleState,
-        referenceState: failurePresentation.referenceState, referenceLabel: failurePresentation.referenceLabel,
-        deliveryState: failurePresentation.deliveryState, deliveryLabel: failurePresentation.deliveryLabel,
-        reviewReadError: readErrors.get(key),
-        formalReview: null,
-      }
-    }
+    const sourceKind = row.sourceKind ?? row.presentation?.sourceKind ?? meta?.source_kind ?? 'unverified'
+    const sourceReadError = sourceErrors.get(key) || ''
+    const readError = reviewErrors.get(key) || nameErrors.get(key) || ''
     const presentation = toFindingPresentation({
       ...row, sessionId: owner, findingId: id,
-      sourceKind: row.sourceKind ?? row.presentation?.sourceKind ?? metaMap.get(key)?.source_kind,
-      recordType: row.recordType ?? row.presentation?.recordType ?? metaMap.get(key)?.record_type,
+      sourceKind, sourceReadError,
+      recordType: row.recordType ?? row.presentation?.recordType ?? meta?.record_type,
     }, {
       ...options, nameMeta, formalReview, roundId: row.roundId || options.roundId || '',
-      reviewReadError: row.reviewReadError || options.reviewReadError || '',
+      reviewReadError: readError || row.reviewReadError || options.reviewReadError || '',
+      sourceReadError,
       historical, historicalAvailable: historical ? !!latestName || !!latestFormal || options.historicalAvailable === true : true,
+      reviewConflict: conflict,
     })
     return {
-      ...row,
-      presentation,
+      ...row, presentation,
       displayTitle: presentation.displayTitle,
       finalSeverity: presentation.finalSeverity,
       finalSeverityLabel: presentation.finalSeverityLabel,
@@ -475,13 +699,15 @@ export function attachFindingPresentations(store, rows, options = {}) {
       reviewState: presentation.reviewState,
       reviewStateLabel: presentation.reviewStateLabel,
       sourceKind: presentation.sourceKind,
+      sourceReadError,
       recordType: presentation.recordType,
       titleState: presentation.titleState,
-      referenceState: presentation.referenceState === 'unknown' ? (row.referenceState || 'unknown') : presentation.referenceState,
+      referenceState: presentation.referenceState,
       referenceLabel: presentation.referenceLabel,
       deliveryState: presentation.deliveryState,
       deliveryLabel: presentation.deliveryLabel,
       formalReview,
+      reviewReadError: readError || row.reviewReadError || '',
     }
   })
 }
@@ -492,19 +718,47 @@ export function findingPresentationDetail(store, rootId, findingId, row, options
   const root = String(rootId || '')
   const id = String(findingId || row?.findingId || row?.id || '')
   const finding = readFindingRow(store, root, id)
-  const basis = options.historical === true && row && Object.prototype.hasOwnProperty.call(row, 'description')
-    ? formalBasisDigest(row)
-    : finding ? formalBasisDigest(finding) : null
   const historical = options.historical === true
   const roundId = String(options.roundId || '')
-  const names = readNameRows(store, root, id, { historical, roundId })
-  const formal = readFormalRows(store, root, id, { historical, roundId, currentBasis: basis })
+  const asOfCutoff = historical ? String(options.asOfCutoff || '') : ''
+  let names = [], nameReadError = ''
+  try {
+    names = readNameRows(store, root, id, { historical, roundId, asOfCutoff })
+  } catch (error) {
+    nameReadError = String(error?.message || error)
+  }
+  const basisView = options.historical === true && row && Object.prototype.hasOwnProperty.call(row, 'description')
+    ? {
+        legacy: formalBasisDigest(row),
+        versioned: versionedFormalBasisDigest(row, latestSubstantiveName(names)),
+      }
+    : basisContext(finding, names)
+  const basis = basisView.versioned || basisView.legacy || null
+  let formal = [], reviewReadError = ''
+  try {
+    formal = readFormalRows(store, root, id, { historical, roundId, currentBasis: basisView, asOfCutoff })
+  } catch (error) {
+    reviewReadError = String(error?.message || error)
+  }
+  if (!reviewReadError && nameReadError) reviewReadError = nameReadError
+  const reviewConflict = formal.length > 1
+    && formal[0].basisDigest === formal[1].basisDigest
+    && String(formal[0].createdAt || '') === String(formal[1].createdAt || '')
+    && (formal[0].decision !== formal[1].decision || formal[0].formalSeverity !== formal[1].formalSeverity)
+  if (reviewConflict && formal[0]) formal[0] = { ...formal[0], conflict: true }
+  let meta = null, sourceReadError = ''
+  try {
+    meta = readFindingMeta(store, root, id)
+  } catch (error) {
+    sourceReadError = String(error?.message || error)
+  }
   const presentation = toFindingPresentation({
     ...(row || {}), sessionId: root, findingId: id,
-    sourceKind: row?.sourceKind ?? row?.presentation?.sourceKind ?? readFindingMeta(store, root, id)?.source_kind,
-    recordType: row?.recordType ?? row?.presentation?.recordType ?? readFindingMeta(store, root, id)?.record_type,
+    sourceKind: row?.sourceKind ?? row?.presentation?.sourceKind ?? meta?.source_kind,
+    recordType: row?.recordType ?? row?.presentation?.recordType ?? meta?.record_type,
   }, {
-    ...options, nameMeta: names[0]?.name, formalReview: formal[0] || null,
+    ...options, nameMeta: names[0]?.name, formalReview: formal[0] || null, reviewConflict,
+    reviewReadError, sourceReadError,
     roundId, historical, historicalAvailable: historical ? names.length > 0 || formal.length > 0 : true,
   })
   const revision = historical && row && (row.updatedAt || row.updated_at)
@@ -512,6 +766,7 @@ export function findingPresentationDetail(store, rootId, findingId, row, options
     : String(finding?.updated_at || row?.updatedAt || row?.revision || '')
   return {
     presentation: { ...presentation, editable: !historical && !!finding },
+    reviewReadError, sourceReadError,
     nameLatest: names[0] || null, nameHistory: names,
     formalReview: formal[0] || null, formalHistory: formal,
     findingRevision: revision,

@@ -199,6 +199,62 @@ await test('R3 one execution mode seat exists across hero and input-left and unr
   assert(source.includes('publishExecutionMode('));
 });
 
+await test('F2 execution mode refreshes settings revision after knowledge save', async () => {
+  let modePayload = null;
+  const makeView = (revision, enabled) => ({
+    sessionId: 'settings-shared', rootSessionId: 'settings-shared', sceneId: 'free', roundId: 'settings-shared:0',
+    phase: 'preparing', settingsRevision: revision, sceneRevision: 0,
+    effective: {
+      executionMode: 'normal',
+      knowledge: {
+        state: enabled ? 'on' : 'unset', enabled, available: true, globalAllowed: true, strategy: 'web-first',
+        warning: enabled ? '' : '尚未选择是否允许本会话使用资料；未确认前不会自动读取。', needsConfirmation: !enabled,
+        read: { model: { status: 'unknown' }, ui: { status: 'unknown' } },
+      },
+    },
+    capabilities: {}, warnings: [],
+  });
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint === 'task.status') return { ok: true, executionMode: 'normal', settingsView: makeView(4, false) };
+    if (endpoint === 'chat.settings') return { ok: true, settingsView: makeView(4, false) };
+    if (endpoint === 'task.settings') return { ok: true, applied: true, noChange: false, settingsRevision: 5, settingsView: makeView(5, true) };
+    if (endpoint === 'task.execution-mode') {
+      modePayload = payload;
+      return { ok: true, executionMode: 'collaborative', settingsView: makeView(5, true) };
+    }
+    if (endpoint === 'knowledge.status') return { ok: true, legacy: { available: true, status: 'ready', documents: 0 } };
+    if (endpoint === 'knowledge.package-batches' || endpoint === 'knowledge.list') return { ok: true, rows: [], nextOffset: null, nextCursor: null, total: 0 };
+    return { ok: true, rows: [] };
+  };
+  const chip = mount(Ui.ExecutionModeChip, { sessionId: 'settings-shared' });
+  await flush();
+  let chipTree = chip.render();
+  assert.equal(selectByLabel(chipTree, '执行模式').props.value, 'normal');
+  const page = mount(Ui.SakerKnowledgePage, {
+    settingsMode: true, rootId: 'settings-shared', sessionLabel: 'demo', scopeReady: true, tick: 0,
+  });
+  let tree = page.render();
+  await flush();
+  tree = page.render();
+  let box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料');
+  assert(box, 'knowledge checkbox available');
+  box.props.onChange({ target: { checked: true } });
+  tree = page.render();
+  const save = button(tree, '保存本会话资料偏好');
+  save.props.onClick();
+  tree = page.render();
+  await flush();
+  tree = page.render();
+  chipTree = chip.render();
+  selectByLabel(chipTree, '执行模式').props.onChange({ target: { value: 'collaborative' } });
+  chip.render();
+  await flush();
+  assert(modePayload, 'execution mode request sent');
+  assert.equal(modePayload.expectedSettingsRevision, 5, 'mode switch carries the latest settings revision');
+  page.hooks.unmount();
+  chip.hooks.unmount();
+});
+
 await test('R1 knowledge page exposes the real session permission switch and saves authoritative state', async () => {
   let savedPayload = null;
   const makeView = (revision, knowledge) => ({
@@ -214,8 +270,9 @@ await test('R1 knowledge page exposes the real session permission switch and sav
     }) };
     if (endpoint === 'task.settings') {
       savedPayload = payload;
+      const enabled = payload.patch.knowledge.enabled === true;
       return { ok: true, applied: true, noChange: false, settingsRevision: 3,
-        settingsView: makeView(3, { state: 'on', enabled: true, available: true, globalAllowed: true,
+        settingsView: makeView(3, { state: enabled ? 'on' : 'off', enabled, available: true, globalAllowed: true,
           strategy: 'knowledge-first', warning: '', needsConfirmation: false }) };
     }
     if (endpoint === 'knowledge.status') return { ok: true, bundleCount: 0, publicCount: 0, projectCount: 0,
@@ -250,6 +307,19 @@ await test('R1 knowledge page exposes the real session permission switch and sav
   assert.equal(savedPayload.patch.knowledge.strategy, 'knowledge-first');
   box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料');
   assert.equal(box.props.checked, true);
+  assert(textOf(tree).includes('已保存本会话资料权限'));
+  assert.equal(box.props.disabled, false, 'permission checkbox must be usable again after a successful save');
+  const saveAgain = button(tree, '保存本会话资料偏好');
+  assert(saveAgain && saveAgain.props.disabled === false, 'save action must be usable again after a successful save');
+  box.props.onChange({ target: { checked: false } });
+  tree = page.render();
+  button(tree, '保存本会话资料偏好').props.onClick();
+  tree = page.render();
+  await flush();
+  tree = page.render();
+  assert.equal(savedPayload.patch.knowledge.enabled, false);
+  box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料');
+  assert.equal(box.props.checked, false);
   assert(textOf(tree).includes('已保存本会话资料权限'));
   page.hooks.unmount();
 });
@@ -537,13 +607,14 @@ await test('F2 execution mode lost response reads back actual value, no resubmit
 })
 
 await test('F3 switching knowledge sessions never renders the previous session permission while B loads', async () => {
-  let resolveA, resolveB
+  const resolversA = []
+  let resolveB
   const calls = []
   sandbox.__TestApi = async (endpoint, payload) => {
     if (endpoint === 'chat.settings') {
       calls.push(payload.sessionId)
       return new Promise(resolve => {
-        if (payload.sessionId === 'f3-a') resolveA = resolve
+        if (payload.sessionId === 'f3-a') resolversA.push(resolve)
         else if (payload.sessionId === 'f3-b') resolveB = resolve
       })
     }
@@ -554,14 +625,20 @@ await test('F3 switching knowledge sessions never renders the previous session p
   const props = { settingsMode: true, rootId: 'f3-a', sessionLabel: 'A', scopeReady: true, tick: 0 }
   const page = mount(Ui.SakerKnowledgePage, props)
   await flush(12)
-  resolveA({ ok: true, settingsView: knowledgeView('f3-a', 2, { state: 'on', enabled: true, available: true, globalAllowed: true, strategy: 'web-first' }) })
+  resolversA.shift()({ ok: true, settingsView: knowledgeView('f3-a', 2, { state: 'on', enabled: true, available: true, globalAllowed: true, strategy: 'web-first' }) })
   await flush(12)
   let tree = page.render()
   let box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
   assert.equal(box.props.checked, true)
+  props.tick = 1
+  tree = page.render()
+  await flush(4)
+  assert.equal(resolversA.length, 1, 'the second A request is still outstanding')
+  const lateA = resolversA.shift()
   props.rootId = 'f3-b'
   tree = page.render()
   tree = page.render()
+  await flush(4)
   // Before B's request resolves the previous A snapshot is hidden.
   assert.equal(nodes(tree).some(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料'), false)
   assert(textOf(tree).includes('正在读取资料权限'))
@@ -572,8 +649,8 @@ await test('F3 switching knowledge sessions never renders the previous session p
   box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')
   assert.equal(box.props.checked, false)
   assert(textOf(tree).includes('当前有效权限：不可读取'))
-  // A late response for A must not overwrite B.
-  if (typeof resolveA === 'function') resolveA({ ok: false, error: 'late old response' })
+  // The independent outstanding request for A finishes last and must not overwrite B.
+  lateA({ ok: true, settingsView: knowledgeView('f3-a', 3, { state: 'on', enabled: true, available: true, globalAllowed: true, strategy: 'web-first' }) })
   await flush(6)
   tree = page.render()
   box = nodes(tree).find(node => node.type === 'input' && node.props['aria-label'] === '允许本会话使用资料')

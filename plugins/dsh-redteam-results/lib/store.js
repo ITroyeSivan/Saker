@@ -634,6 +634,7 @@ export function openStore(dbPath) {
 	applyColumnMigration(db, 'task_settings_meta', 'knowledge_state');
 	applyColumnMigration(db, 'task_settings_meta', 'knowledge_source');
 	applyColumnMigration(db, 'task_settings_meta', 'knowledge_schema_version', 'INTEGER NOT NULL DEFAULT 0');
+	applyColumnMigration(db, 'saker_finding_names', 'substantive', 'INTEGER NOT NULL DEFAULT 1');
 	applyColumnMigration(db, 'saker_round_scopes', 'binding_source');
 	applyColumnMigration(db, 'saker_round_scopes', 'label_source');
 	applyColumnMigration(db, 'saker_round_scopes', 'binding_revision', 'INTEGER NOT NULL DEFAULT 0');
@@ -842,6 +843,22 @@ function rowToFinding(row, store) {
 	return f;
 	}
 
+function hiddenFindingKeys(store) {
+	try {
+		const out = new Set();
+		for (const row of store.db.prepare('SELECT session_id,finding_id FROM saker_finding_access WHERE visible=0 OR authorized=0').all())
+			out.add(String(row.session_id || '') + '\0' + String(row.finding_id || ''));
+		return out;
+	} catch { return null; }
+}
+function findingIsVisible(store, sessionId, id) {
+	try {
+		const row = store.db.prepare('SELECT visible,authorized FROM saker_finding_access WHERE session_id=? AND finding_id=?')
+			.get(String(sessionId || ''), String(id || ''));
+		return !row || (Number(row.visible) !== 0 && Number(row.authorized) !== 0);
+	} catch { return false; }
+}
+
 /** 登记一条 finding（会话内 mode 维度自增序号；mode 由宿主从会话推导，调用方不可指定他模式）。
  *  序号走 counters 独立计数器（永不复用——删除末尾行后新登记不回收 id，报告引用 finding id 不漂移）。 */
 export function registerFinding(store, sessionId, mode, input) {
@@ -891,8 +908,12 @@ export function registerFinding(store, sessionId, mode, input) {
 	f.sampleHash, f.family, f.packer, f.iocs, f.detectionRule, f.timelineAt, f.entry, f.identity, f.permission, f.resource, f.auditMode,
 	f.secondRating, f.secondRatingNote, f.proofKind, f.reproduction, evidenceRefs
 	);
-	if (input.sourceKind !== undefined || input.recordType !== undefined)
-		writeFindingMeta(store, sessionId, id, { sourceKind: input.sourceKind, recordType: input.recordType });
+	// New business records carry an explicit source. Legacy rows without this
+	// metadata are read as "source pending" rather than silently promoted.
+	writeFindingMeta(store, sessionId, id, {
+		sourceKind: input.sourceKind === undefined ? 'formal' : input.sourceKind,
+		recordType: input.recordType,
+	});
 	return f;
 	}
 
@@ -993,18 +1014,22 @@ export function removeFinding(store, sessionId, id) {
 
 export function getFinding(store, sessionId, id) {
 	const row = store.get.get(sessionId, id);
-	return row === undefined ? undefined : rowToFinding(row, store);
+	return row === undefined || !findingIsVisible(store, sessionId, id) ? undefined : rowToFinding(row, store);
 	}
 
 export function allFindings(store, sessionId, mode) {
-	return store.listAll.all(sessionId, mode).map(row => rowToFinding(row, store));
+	return store.listAll.all(sessionId, mode)
+		.filter(row => findingIsVisible(store, sessionId, row.id))
+		.map(row => rowToFinding(row, store));
 	}
 
 /** 引用了某条资料原文的发现（v6 第 14 节：问题用 evidenceRefs 引用原文）：跨模式按会话查。 */
 export function findingsReferencing(store, sessionId, kind, id) {
 	const k = String(kind || ''), key = String(id || '');
 	if (!k || !key) return [];
-	return store.listAllAll.all(sessionId).map(row => rowToFinding(row, store))
+	return store.listAllAll.all(sessionId)
+		.filter(row => findingIsVisible(store, sessionId, row.id))
+		.map(row => rowToFinding(row, store))
 		.filter(f => (f.evidenceRefs || []).some(ref => ref && ref.kind === k && ref.id === key))
 		.map(f => ({ id: f.id, seq: f.seq, mode: f.mode, title: f.title, severity: f.severity, status: f.status }));
 }
@@ -1119,6 +1144,7 @@ export function computeStatsAll(store, mode, { from = "", to = "" } = {}) {
 	// 旧版直接把裸行喂进去，导致 evidenceLevel / sourceOrigin / auditMode / updatedAt
 	// 全部读不到 —— 导出的 JSON 里 byEvidence 四档全 0、多一个 "undefined": null，
 	// bySource 全算成 manual，byAuditMode 永远为空。
+	.filter(row => findingIsVisible(store, row.session_id, row.id))
 	.map(row => ({ ...rowToFinding(row, store), sessionId: row.session_id }))
 	.filter((f) => (from === "" || f.createdAt >= from) && (to === "" || f.createdAt <= to));
 	return statsOf(rows, mode);
@@ -1127,7 +1153,10 @@ export function computeStatsAll(store, mode, { from = "", to = "" } = {}) {
 /** 跨会话模式计数（侧栏总数，全时域）。 */
 export function modeCountsAll(store) {
 	const out = Object.fromEntries(MODES.map((m) => [m, 0]));
-	for (const row of store.countsAll.all()) if (out[row.mode] !== undefined) out[row.mode] = row.n;
+	for (const row of store.listGlobal.all()) {
+		if (out[row.mode] === undefined || !findingIsVisible(store, row.session_id, row.id)) continue;
+		out[row.mode] += 1;
+	}
 	return out;
 	}
 
@@ -1135,6 +1164,7 @@ export function modeCountsAll(store) {
 export function listFindingsAll(store, mode, { page = 1, pageSize = DEFAULT_PAGE_SIZE, severity = "", status = "", q = "", from = "", to = "", all = false, delivery = 'all' } = {}) {
 	const needle = String(q ?? "").trim().toLowerCase();
 	let rows = store.listGlobalMode.all(mode)
+	.filter(row => findingIsVisible(store, row.session_id, row.id))
 	.map((row) => ({ ...rowToFinding(row, store), sessionId: row.session_id }))
 	.filter((f) => matchesDelivery(f, mode, delivery))
 	.filter((f) => (severity ? f.severity === severity : true))
@@ -1166,7 +1196,8 @@ export function groupByTargetAll(store, mode, { severity = "", status = "", q = 
 
 /** 大屏聚合：全会话跨模式——模式/状态/等级/证据分布 + 最近流水（全部模式倒序）。 */
 export function ledgerOverview(store, sessionId) {
-	const rows = store.listAllAll ? store.listAllAll.all(sessionId) : [];
+	const rows = (store.listAllAll ? store.listAllAll.all(sessionId) : [])
+	.filter(row => findingIsVisible(store, row.session_id, row.id));
 	const byMode = Object.fromEntries(MODES.map((m) => [m, 0]));
 	const byStatus = Object.fromEntries(ALL_STATUSES.map((s) => [s, 0])); // 跨模式聚合：词表取并集（含产物型 detected/stuck/suspect）
 	const bySeverity = Object.fromEntries(SEVERITIES.map((s) => [s, 0]));
@@ -1186,7 +1217,8 @@ export function ledgerOverview(store, sessionId) {
 /** 全局作战大屏聚合：跨会话（全部安全模式），按登记时间（created_at）过滤范围。
  * from/to 为 ISO 字符串（闭区间，空串=该侧不限）；recent 每条带 sessionId 供跨会话定位。 */
 export function ledgerOverviewAll(store, { from = "", to = "" } = {}) {
-	const rows = store.listGlobal.all();
+	const rows = store.listGlobal.all()
+	.filter(row => findingIsVisible(store, row.session_id, row.id));
 	const inRange = (row) => (from === "" || row.created_at >= from) && (to === "" || row.created_at <= to);
 	const byMode = Object.fromEntries(MODES.map((m) => [m, 0]));
 	const byStatus = Object.fromEntries(ALL_STATUSES.map((s) => [s, 0])); // 跨模式聚合：词表取并集（含产物型 detected/stuck/suspect）
@@ -1211,7 +1243,10 @@ export function ledgerOverviewAll(store, { from = "", to = "" } = {}) {
 
 export function modeCounts(store, sessionId) {
 	const out = Object.fromEntries(MODES.map((m) => [m, 0]));
-	for (const row of store.counts.all(sessionId)) if (out[row.mode] !== undefined) out[row.mode] = row.n;
+	for (const row of store.listAllAll.all(sessionId)) {
+		if (out[row.mode] === undefined || !findingIsVisible(store, sessionId, row.id)) continue;
+		out[row.mode] += 1;
+	}
 	return out;
 	}
 

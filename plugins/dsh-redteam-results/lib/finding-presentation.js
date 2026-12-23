@@ -2,6 +2,8 @@
 // finding, evaluates a target or calls a model. Legacy original values stay on
 // the record; final grade comes only from an explicit human formal review.
 
+import { redactSensitiveText } from './redaction.js';
+
 export const FORMAL_SEVERITIES = ['critical', 'high', 'medium', 'low', 'none']
 export const ORIGINAL_SEVERITIES = ['critical', 'high', 'medium', 'low', 'info']
 export const FORMAL_SEVERITY_LABELS = { critical: '严重', high: '高危', medium: '中危', low: '低危', none: '无' }
@@ -17,7 +19,7 @@ export const REFERENCE_STATES = ['available', 'unresolved', 'missing', 'none', '
 export const FORMAL_SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'none', 'unrated', 'unknown']
 
 const text = value => value === undefined || value === null ? '' : String(value)
-const clean = value => text(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+const clean = value => redactSensitiveText(value);
 const shaLike = value => text(value).trim()
 
 function stripTrailingRepeats(value, suffix) {
@@ -31,7 +33,7 @@ export function normalizeSourceKind(value) {
   if (normalized === 'sample' || normalized === 'test' || normalized === 'demo' || normalized === '样例') return 'sample'
   if (normalized === 'unverified' || normalized === 'unknown' || normalized === 'pending' || normalized === '待核') return 'unverified'
   if (normalized === 'formal' || normalized === 'business' || normalized === '正式') return 'formal'
-  return normalized ? 'unverified' : 'formal'
+  return 'unverified'
 }
 
 export function normalizeRecordType(value, record = {}) {
@@ -94,7 +96,12 @@ export function parseCvssV4Score(input, expectedSeverity = null) {
 function normalizeSystemName(value) {
   const raw = clean(value)
   if (!raw) return { value: '系统待补', placeholder: true }
-  if (/(系统|平台|门户|客户端)$/.test(raw)) return { value: raw, placeholder: false }
+  if (raw.endsWith('系统')) {
+    let value = raw
+    while (value.endsWith('系统系统')) value = value.slice(0, -2)
+    return { value, placeholder: false }
+  }
+  if (/(平台|门户|客户端)$/.test(raw)) return { value: raw, placeholder: false }
   return { value: raw + '系统', placeholder: false }
 }
 
@@ -149,21 +156,23 @@ export function buildFindingTitle(input = {}) {
   const locationInfo = normalizeLocation(raw.location)
   if (locationInfo.placeholder) placeholders.push('location')
   const typeInfo = normalizeIssueType(raw.issueType)
-  if (typeInfo.placeholder) placeholders.push('issueType')
+  if (typeInfo.placeholder && recordType !== 'info') placeholders.push('issueType')
   const system = systemInfo.value
   const type = typeInfo.value
   const complete = placeholders.length === 0
   const location = !locationInfo.placeholder
     ? complete && recordType !== 'info' ? locationInfo.base + '处' : locationInfo.base
     : '位置待补'
+  if (recordType === 'info') {
+    const infoComplete = placeholders.length === 0
+    return { displayTitle: `${entity}-${system}-${location}-信息记录`,
+      titleParts: { ...raw, entity, system, location, issueType: typeInfo.value }, titleState: infoComplete ? 'info' : 'incomplete',
+      complete: infoComplete, placeholders }
+  }
   const neutral = `${entity}-${system}-${location}-${type}`
   if (!complete) {
     return { displayTitle: neutral, titleParts: { ...raw, entity, system, location, issueType: type },
       titleState: 'incomplete', complete: false, placeholders }
-  }
-  if (recordType === 'info') {
-    return { displayTitle: `${entity}-${system}-${location}-信息记录`,
-      titleParts: { ...raw, entity, system, location, issueType: type }, titleState: 'info', complete: true, placeholders: [] }
   }
   if (disposed) {
     return { displayTitle: neutral, titleParts: { ...raw, entity, system, location, issueType: type },
@@ -208,12 +217,18 @@ export function resolveReviewState(input = {}) {
   if (input.ambiguousVersion || input.versionUnresolved || record.ambiguousVersion) {
     return { ...base, reviewState: 'unknown', reviewStateLabel: REVIEW_STATE_LABELS.unknown, reasonCode: 'version-unresolved' }
   }
+  if (input.reviewConflict || formal?.conflict === true) {
+    return { ...base, reviewState: 'unknown', reviewStateLabel: REVIEW_STATE_LABELS.unknown, reasonCode: 'formal-review-conflict' }
+  }
   if (recordType === 'info') {
     return { ...base, reviewState: 'info', reviewStateLabel: REVIEW_STATE_LABELS.info, reasonCode: 'info-record' }
   }
   const explicitDisposition = clean(input.disposition || formal?.disposition || record.presentationDisposition || record.disposition).toLowerCase()
   const disposition = ['excluded', 'fixed'].includes(explicitDisposition) ? explicitDisposition : null
   if (disposition && input.dispositionConflict !== true && formal?.conflict !== true) {
+    if (formal && !clean(formal.basisNote || formal.basis_note)) {
+      return { ...base, reviewState: 'review', reviewStateLabel: REVIEW_STATE_LABELS.review, reasonCode: 'disposition-basis-missing' }
+    }
     return { ...base, disposition, reviewState: disposition, reviewStateLabel: REVIEW_STATE_LABELS[disposition],
       reasonCode: disposition === 'fixed' ? 'disposition-fixed' : 'disposition-excluded' }
   }
@@ -235,11 +250,20 @@ export function resolveReviewState(input = {}) {
   const formalSeverityRaw = formal.formalSeverity ?? formal.formal_severity ?? formal.severity ?? ''
   const scoreRaw = formal.ratingScore ?? formal.rating_score ?? formal.score ?? ''
   const ruleVersion = clean(formal.ruleVersion || formal.rule_version || formal.ruleVersion || '')
+  const basisNote = clean(formal.basisNote || formal.basis_note || formal.reason || '')
   const current = {
     ...base, formalReviewCurrent: true, ratingSource: 'formal', ratingSystem,
-    ratingScore: scoreRaw === '' ? null : scoreRaw, ruleVersion,
+    ratingScore: scoreRaw === '' ? null : scoreRaw, ruleVersion, basisNote,
+  }
+  if (!basisNote) {
+    return { ...current, reviewState: 'needs-grade', reviewStateLabel: REVIEW_STATE_LABELS['needs-grade'],
+      reasonCode: 'formal-basis-missing' }
   }
   if (ratingSystem === 'cvss-v4.0' || ratingSystem === 'cvss4' || ratingSystem === 'cvss_v4') {
+    if (!ruleVersion) {
+      return { ...current, reviewState: 'needs-grade', reviewStateLabel: REVIEW_STATE_LABELS['needs-grade'],
+        reasonCode: 'rule-version-missing' }
+    }
     const parsed = parseCvssV4Score(scoreRaw, formalSeverityRaw)
     if (!parsed.valid) {
       return { ...current, reviewState: 'needs-grade', reviewStateLabel: REVIEW_STATE_LABELS['needs-grade'],
@@ -254,6 +278,10 @@ export function resolveReviewState(input = {}) {
       return { ...current, reviewState: 'needs-grade', reviewStateLabel: REVIEW_STATE_LABELS['needs-grade'], reasonCode: 'rating-system-unknown' }
     }
     return { ...current, reviewState: 'needs-grade', reviewStateLabel: REVIEW_STATE_LABELS['needs-grade'], reasonCode: 'formal-grade-missing' }
+  }
+  if (!ruleVersion) {
+    return { ...current, reviewState: 'needs-grade', reviewStateLabel: REVIEW_STATE_LABELS['needs-grade'],
+      reasonCode: 'rule-version-missing' }
   }
   const formalSeverity = normalizeFormalSeverity(formalSeverityRaw)
   if (!formalSeverity) {
@@ -282,6 +310,7 @@ export function toFindingPresentation(record = {}, options = {}) {
   const entityKey = JSON.stringify([domain, sessionId, findingId])
   const snapshotKey = JSON.stringify([domain, sessionId, findingId, roundId, revision])
   const sourceKind = normalizeSourceKind(record.sourceKind ?? record.source_kind ?? options.sourceKind)
+  const sourceReadError = clean(options.sourceReadError || record.sourceReadError || record.source_read_error)
   const recordType = normalizeRecordType(record.recordType ?? record.record_type ?? options.recordType, record)
   const historicalUnavailable = options.historical === true && options.historicalAvailable === false
   const review = resolveReviewState({
@@ -318,23 +347,27 @@ export function toFindingPresentation(record = {}, options = {}) {
   const originalSeverityLabel = originalSeverity ? ORIGINAL_SEVERITY_LABELS[originalSeverity]
     : (clean(record.severity) ? '未识别原等级' : '未提供')
   const searchText = [
-    titleInfo.displayTitle, record.title, findingId, sessionId, roundId,
+    titleInfo.displayTitle, clean(record.title), findingId, sessionId, roundId,
     titleInfo.titleParts.entity, titleInfo.titleParts.system, titleInfo.titleParts.location, titleInfo.titleParts.issueType,
     finalSeverityLabel, review.reviewStateLabel,
   ].filter(Boolean).join(' ').toLowerCase()
   return {
     findingId, sessionId, entityKey, snapshotKey, revision, domain,
     sourceKind, recordType, roundId,
+    sourceReadError,
     titleParts: titleInfo.titleParts,
     displayTitle: titleInfo.displayTitle,
     titleState: titleInfo.titleState,
-    originalTitle: text(record.title),
-    originalSeverity, originalSeverityRaw: text(record.severity), originalSeverityLabel,
+    originalTitle: clean(record.title),
+    originalSeverity, originalSeverityRaw: clean(record.severity), originalSeverityLabel,
     ratingSource: review.ratingSource, finalSeverity, finalSeverityLabel,
     formalSeverity: review.formalSeverity, formalSeverityLabel: review.formalSeverityLabel,
     reviewState: review.reviewState, reviewStateLabel: review.reviewStateLabel,
     disposition: review.disposition, ratingSystem: review.ratingSystem, ratingScore: review.ratingScore,
     ruleVersion: review.ruleVersion, formalReviewCurrent: review.formalReviewCurrent,
+    basisNote: review.basisNote || '',
+    ratingKey: review.reviewState === 'confirmed'
+      ? [review.ratingSystem || '', review.ruleVersion || ''].join('@') : '',
     referenceState, referenceLabel: referenceLabel(referenceState),
     deliveryState, deliveryLabel: deliveryLabel(deliveryState),
     reasonCode: review.reasonCode,
@@ -347,26 +380,72 @@ export function toFindingPresentation(record = {}, options = {}) {
 export function findingsSummary(rows = [], { source = 'formal', recordType = 'issue' } = {}) {
   const states = { review: 0, 'needs-grade': 0, confirmed: 0, excluded: 0, fixed: 0, unknown: 0, info: 0 }
   const grades = { critical: 0, high: 0, medium: 0, low: 0, none: 0 }
-  let visible = 0, inScope = 0, info = 0, formal = 0, sample = 0, unverified = 0
+  const gradeGroupsMap = new Map()
+  let visible = 0, inScope = 0, info = 0, issues = 0, formalIssues = 0, formal = 0, sample = 0, unverified = 0
+  let sourceReadFailed = 0, reviewReadFailed = 0
   for (const row of rows) {
     const p = row.presentation || toFindingPresentation(row)
+    if (p.sourceReadError || row.sourceReadError) sourceReadFailed += 1
+    if (p.reviewReadError || row.reviewReadError || p.reviewState === 'unknown') reviewReadFailed += 1
     if (p.sourceKind === 'formal') formal += 1
     else if (p.sourceKind === 'sample') sample += 1
     else unverified += 1
+    if (p.recordType === 'info') info += 1
+    else if (p.sourceKind === 'formal') formalIssues += 1
     if (source && source !== 'all' && p.sourceKind !== source) continue
-    if (recordType === 'issue' && p.recordType === 'info') { info += 1; continue }
+    if (recordType === 'issue' && p.recordType === 'info') continue
     if (recordType === 'info' && p.recordType !== 'info') continue
     inScope += 1
     visible += 1
-    if (Object.prototype.hasOwnProperty.call(states, p.reviewState)) states[p.reviewState] += 1
+    if (p.recordType === 'info') {
+      if (recordType === 'all') states.info += 1
+    } else {
+      issues += 1
+      if (Object.prototype.hasOwnProperty.call(states, p.reviewState)) states[p.reviewState] += 1
+    }
     if (p.formalCounted && p.finalSeverity && Object.prototype.hasOwnProperty.call(grades, p.finalSeverity)) grades[p.finalSeverity] += 1
+    if (p.formalCounted && p.finalSeverity) {
+      const key = p.ratingKey || [p.ratingSystem || '', p.ruleVersion || ''].join('@')
+      if (!gradeGroupsMap.has(key)) gradeGroupsMap.set(key, {
+        ratingSystem: p.ratingSystem || '', ruleVersion: p.ruleVersion || '',
+        grades: { critical: 0, high: 0, medium: 0, low: 0, none: 0 }, total: 0,
+      })
+      const group = gradeGroupsMap.get(key)
+      if (Object.prototype.hasOwnProperty.call(group.grades, p.finalSeverity)) group.grades[p.finalSeverity] += 1
+      group.total += 1
+    }
   }
+  const readable = sourceReadFailed === 0 && states.unknown === 0
+  const gradeGroups = [...gradeGroupsMap.values()]
+  const gradesCombinable = gradeGroups.length <= 1
+  const exposedGrades = readable && gradesCombinable ? (gradeGroups[0]?.grades || grades) : null
   return {
     total: inScope, visible, formal, sample, unverified, info,
-    states, grades,
-    incomplete: states.unknown > 0 || unverified > 0,
-    gradeComplete: states.unknown === 0,
-    confirmedTotal: grades.critical + grades.high + grades.medium + grades.low + grades.none,
-    midHigh: grades.medium + grades.high, highPlus: grades.high + grades.critical,
+    issues, formalIssues,
+    states, grades: exposedGrades, gradeGroups, gradesCombinable,
+    incomplete: states.unknown > 0 || unverified > 0 || sourceReadFailed > 0,
+    sourceComplete: sourceReadFailed === 0,
+    sourceReadFailed,
+    reviewReadFailed,
+    gradeComplete: readable,
+    confirmedTotal: gradeGroups.reduce((sum, group) => sum + group.total, 0),
+    midHigh: readable && gradesCombinable ? exposedGrades.medium + exposedGrades.high : null,
+    highPlus: readable && gradesCombinable ? exposedGrades.high + exposedGrades.critical : null,
   }
+}
+
+export function dedupeFindingPresentations(rows = []) {
+  const unique = new Map()
+  for (const row of rows) {
+    const p = row.presentation || toFindingPresentation(row)
+    const key = p.sourceKind === 'formal' && row.archived === true
+      ? p.snapshotKey
+      : p.entityKey
+    const previous = unique.get(key)
+    const previousPresentation = previous && (previous.presentation || toFindingPresentation(previous))
+    const previousTime = previousPresentation ? Date.parse(previousPresentation.asOf || '') || 0 : 0
+    const currentTime = Date.parse(p.asOf || '') || 0
+    if (!previous || currentTime >= previousTime) unique.set(key, row)
+  }
+  return [...unique.values()]
 }

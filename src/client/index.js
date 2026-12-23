@@ -310,7 +310,13 @@ function maskSecrets(text) {
 		.replace(/(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token)\s*:[^\r\n]*/gim,
 			function (line) { return line.split(":")[0] + ": [已遮蔽]"; })
 		.replace(/("(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)"\s*:\s*")[^"]*(")/gi,
-			"$1[已遮蔽]$2");
+			"$1[已遮蔽]$2")
+		.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [已遮蔽]")
+		.replace(/\b(password|passwd|pwd|secret|token|access_token|refresh_token|api[_-]?key|session)\s*([:=])\s*(?!\[已遮蔽\])[^\s&"',;}]+/gi,
+			"$1$2[已遮蔽]")
+		.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[已遮蔽:邮箱]")
+		.replace(/(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)/g, "[已遮蔽:电话]")
+		.replace(/(?<!\d)0\d{2,3}[- ]?\d{7,8}(?!\d)/g, "[已遮蔽:电话]");
 }
 
 function sakerExportPresentation(row) {
@@ -343,7 +349,7 @@ function sakerExportPresentation(row) {
 		finalSeverityLabel: finalLabel,
 		reviewState: row.reviewState || p.reviewState || null,
 		reviewStateLabel: sakerFindingReviewLabel(row),
-		sourceKind: row.sourceKind || p.sourceKind || "formal",
+		sourceKind: row.sourceKind || p.sourceKind || "unverified",
 		recordType: row.recordType || p.recordType || "issue",
 		titleState: row.titleState || p.titleState || "",
 		referenceState: row.referenceState || p.referenceState || "unknown",
@@ -351,17 +357,20 @@ function sakerExportPresentation(row) {
 		deliveryState: row.deliveryState || p.deliveryState || "unknown",
 		deliveryLabel: sakerFindingDeliveryLabel(row),
 		reasonCode: p.reasonCode || row.reasonCode || "",
+		ratingSystem: p.ratingSystem || row.ratingSystem || "",
+		ruleVersion: p.ruleVersion || row.ruleVersion || "",
+		ratingKey: p.ratingKey || row.ratingKey || "",
 		asOf: p.asOf || row.updatedAt || ""
 	};
 }
 
 function sakerPentestExportSummary(rows) {
 	var states = { review: 0, "needs-grade": 0, confirmed: 0, excluded: 0, fixed: 0, unknown: 0, info: 0 };
-	var grades = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
+	var groups = {}, order = [];
 	var formalIssues = 0, info = 0, sample = 0, unverified = 0;
 	(rows || []).forEach(function (row) {
 		var p = row && row.presentation || {};
-		var sourceKind = p.sourceKind || row.sourceKind || "formal";
+		var sourceKind = p.sourceKind || row.sourceKind || "unverified";
 		var recordType = p.recordType || row.recordType || "issue";
 		if (sourceKind === "sample") { sample += 1; return; }
 		if (sourceKind !== "formal") { unverified += 1; return; }
@@ -372,17 +381,34 @@ function sakerPentestExportSummary(rows) {
 		else states.unknown += 1;
 		if (state === "confirmed") {
 			var severity = sakerFindingFinalSeverity(row);
-			if (severity && Object.prototype.hasOwnProperty.call(grades, severity)) grades[severity] += 1;
+			if (severity && SAKER_FORMAL_SEVERITY_ORDER.indexOf(severity) >= 0) {
+				var system = sakerSafeFindingText(p.ratingSystem || row.ratingSystem || "");
+				var version = sakerSafeFindingText(p.ruleVersion || row.ruleVersion || "");
+				var key = system + "@" + version;
+				if (!groups[key]) {
+					groups[key] = { ratingSystem: system, ruleVersion: version, total: 0,
+						grades: { critical: 0, high: 0, medium: 0, low: 0, none: 0 } };
+					order.push(key);
+				}
+				groups[key].grades[severity] += 1;
+				groups[key].total += 1;
+			}
 		}
 	});
+	var gradeGroups = order.map(function (key) { return groups[key]; });
+	var gradesCombinable = gradeGroups.length <= 1;
+	var gradeComplete = states.unknown === 0 && gradesCombinable;
+	var gradeValues = gradeComplete && gradeGroups[0] ? gradeGroups[0].grades
+		: (gradeComplete ? { critical: 0, high: 0, medium: 0, low: 0, none: 0 } : null);
+	var confirmedTotal = gradeGroups.reduce(function (n, group) { return n + group.total; }, 0);
 	return {
 		total: formalIssues, formalIssues: formalIssues, info: info, sample: sample, unverified: unverified,
-		states: states, grades: grades,
-		bySeverity: { critical: grades.critical, high: grades.high, medium: grades.medium, low: grades.low },
-		gradeComplete: states.unknown === 0,
-		confirmedTotal: grades.critical + grades.high + grades.medium + grades.low + grades.none,
-		midHigh: grades.medium + grades.high,
-		highPlus: grades.high + grades.critical,
+		states: states, grades: gradeValues, gradeGroups: gradeGroups, gradesCombinable: gradesCombinable,
+		bySeverity: gradeValues ? { critical: gradeValues.critical, high: gradeValues.high, medium: gradeValues.medium, low: gradeValues.low } : null,
+		gradeComplete: gradeComplete, complete: states.unknown === 0,
+		confirmedTotal: confirmedTotal,
+		midHigh: gradeValues ? gradeValues.medium + gradeValues.high : null,
+		highPlus: gradeValues ? gradeValues.high + gradeValues.critical : null,
 		unit: "visible-records"
 	};
 }
@@ -620,39 +646,42 @@ function mdReport(f, mode) {
 	var exportFormal = exportValues.finalSeverityLabel;
 	var exportOriginal = exportValues.originalSeverityLabel;
 	var exportReview = exportValues.reviewStateLabel;
+	var exportRule = [exportValues.ratingSystem, exportValues.ruleVersion].filter(Boolean).join(" / ") || "未记录制度";
 	return [
 		"# 渗透测试漏洞报告：" + exportTitle,
 		"",
 		"- 漏洞/问题 名称：" + exportTitle,
-		"- 漏洞/问题 描述：" + (f.description || f.summary || "（未填写）"),
+		"- 漏洞/问题 描述：" + sakerMarkdownSafeText(f.description || f.summary || "（未填写）"),
 		"- 原评级：" + exportOriginal,
 		"- 正式等级：" + exportFormal + (f.type ? "（" + f.type + "）" : "") + (f.cvss ? " ｜ " + f.cvss : ""),
+		"- 定级制度/版本：" + exportRule,
 		"- 复核状态：" + exportReview,
 		"- 原题：" + sakerMarkdownSafeText(exportValues.originalTitle),
 		"- 来源：" + sakerFindingSourceLabel(f) + " ｜ 依据：" + exportValues.referenceLabel + " ｜ 交付：" + exportValues.deliveryLabel,
-		"- 漏洞/问题 地址：" + (f.target || "（未填写）"),
-		"- 证据等级：" + (EVIDENCE_LABEL[f.evidenceLevel] || f.evidenceLevel) + " ｜ 原记录状态：" + (STATUS_LABEL[f.status] || f.status),
+		"- 漏洞/问题 地址：" + sakerMarkdownSafeText(f.target || "（未填写）"),
+		"- 证据等级：" + (EVIDENCE_LABEL[f.evidenceLevel] || f.evidenceLevel || "未记录")
+			+ " ｜ 原记录状态：" + (STATUS_LABEL[f.status] || f.status || "未记录"),
 		"",
 		"## 影响证明",
 		"",
-		f.impact || "（未填写——发现+验证=真实有效：拿到什么数据/执行到什么程度）",
+		sakerMarkdownSafeText(f.impact || "（未填写——发现+验证=真实有效：拿到什么数据/执行到什么程度）"),
 		"",
 		"## 对照三件套",
 		"",
-		"- 基线（正常请求）：" + (f.baseline || "（未填写）"),
-		"- 差分（注入后翻转）：" + (f.diffEvidence || "（未填写）"),
-		"- marker 逐字回显：" + (f.markerEcho || "（未填写）"),
+		"- 基线（正常请求）：" + sakerMarkdownSafeText(f.baseline || "（未填写）"),
+		"- 差分（注入后翻转）：" + sakerMarkdownSafeText(f.diffEvidence || "（未填写）"),
+		"- marker 逐字回显：" + sakerMarkdownSafeText(f.markerEcho || "（未填写）"),
 		"",
 		"## 测试过程",
 		"",
-		f.poc || f.description || "（未填写）",
+		sakerMarkdownSafeText(f.poc || f.description || "（未填写）"),
 		"",
 		f.requestPkt ? "### 完整请求包\n\n```\n" + maskSecrets(f.requestPkt) + "\n```\n" : "",
 		f.responsePkt ? "### 关键响应\n\n```\n" + maskSecrets(f.responsePkt) + "\n```\n" : "",
 		"## 修复建议",
 		"",
-		f.fix || "（未填写）",
-		f.retestNote ? "\n## 复测记录\n\n" + f.retestNote + (f.retestAt ? "（" + fmtTime(f.retestAt) + "）" : "") + "\n" : "",
+		sakerMarkdownSafeText(f.fix || "（未填写）"),
+		f.retestNote ? "\n## 复测记录\n\n" + sakerMarkdownSafeText(f.retestNote) + (f.retestAt ? "（" + fmtTime(f.retestAt) + "）" : "") + "\n" : "",
 		""
 	].join("\n");
 }
@@ -660,10 +689,7 @@ function mdReport(f, mode) {
 function jsonReport(meta, stats, rows, mode) {
 	var pentest = mode === "pentest";
 	var exportedRows = (rows || []).map(function (row) {
-		var copy = Object.assign({}, row, {
-			requestPkt: row && row.requestPkt ? maskSecrets(row.requestPkt) : row && row.requestPkt,
-			responsePkt: row && row.responsePkt ? maskSecrets(row.responsePkt) : row && row.responsePkt
-		});
+		var copy = sakerRedactDeep(row);
 		if (!pentest) return copy;
 		var presentation = sakerExportPresentation(row);
 		var safePresentation = Object.assign({}, row.presentation || {}, presentation, {
@@ -716,9 +742,21 @@ function mdOverview(meta, stats, rows, mode) {
 			"已修复 " + pentestSummary.states.fixed,
 			"状态待核 " + pentestSummary.states.unknown
 		].join(" / ");
-		var gradeLine = SAKER_FORMAL_SEVERITY_ORDER.map(function (key) {
-			return SAKER_FORMAL_SEVERITY_LABELS[key] + " " + (pentestSummary.grades[key] || 0);
-		}).join(" / ");
+		var gradeLine = "";
+		if (!pentestSummary.gradesCombinable) {
+			gradeLine = "不同制度不可合算：" + pentestSummary.gradeGroups.map(function (group) {
+				return (group.ratingSystem || "未记录制度") + (group.ruleVersion ? " v" + group.ruleVersion : "（缺版本）")
+					+ " " + SAKER_FORMAL_SEVERITY_ORDER.map(function (key) {
+						return SAKER_FORMAL_SEVERITY_LABELS[key] + " " + (group.grades[key] || 0);
+					}).join(" / ");
+			}).join("；");
+		} else if (!pentestSummary.gradeComplete) {
+			gradeLine = "统计不完整（状态待核 " + pentestSummary.states.unknown + " 条，禁止按精确零值处理）";
+		} else {
+			gradeLine = SAKER_FORMAL_SEVERITY_ORDER.map(function (key) {
+				return SAKER_FORMAL_SEVERITY_LABELS[key] + " " + (pentestSummary.grades[key] || 0);
+			}).join(" / ");
+		}
 		var lines = [
 			"# 渗透测试总览",
 			"",
@@ -737,7 +775,10 @@ function mdOverview(meta, stats, rows, mode) {
 			var values = sakerExportPresentation(row);
 			lines.push((index + 1) + ". [" + values.finalSeverityLabel + "] " + sakerMarkdownSafeText(values.title)
 				+ "（" + values.reviewStateLabel + " · 原评级 " + values.originalSeverityLabel
-				+ " · " + sakerFindingSourceLabel(row) + "）"
+				+ " · " + sakerFindingSourceLabel(row)
+				+ (values.ratingSystem || values.ruleVersion ? " · 制度 " + (values.ratingSystem || "未记录")
+					+ (values.ruleVersion ? " v" + values.ruleVersion : "（缺版本）") : "")
+				+ "）"
 				+ (row.target ? " · " + row.target : ""));
 		});
 		lines.push("");
@@ -852,11 +893,11 @@ function mdTable(rows, title, mode) {
 		: isAsset
 		? "| 序号 | 名称 | " + M.kindLabel + " | " + M.locLabel + " | 状态 | 说明 |"
 		: pentest
-		? "| 序号 | 问题名称 | 原评级 | 正式等级 | 复核状态 | 类型 | CVSS | 地址 | 原状态 | 简介 |"
+		? "| 序号 | 问题名称 | 原评级 | 正式等级 | 制度/版本 | 复核状态 | 类型 | CVSS | 地址 | 原状态 | 简介 |"
 		: audit
 		? "| 序号 | 名称 | 等级 | 主线类型 | CWE | sink 位置 | 状态 | 来源 | 简介 |"
 		: "| 序号 | 名称 | 等级 | 类型 | CVSS | 地址 | 状态 | 简介 |";
-	var sep = isCloudpath ? "|---|---|---|---|---|---|---|---|---|" : isCtf ? "|---|---|---|---|---|---|---|---|" : isTimeline ? "|---|---|---|---|---|---|---|---|" : isLedger ? "|---|---|---|---|---|---|---|---|---|" : pentest ? "|---|---|---|---|---|---|---|---|---|---|" : audit ? "|---|---|---|---|---|---|---|---|---|" : isAsset ? "|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|---|";
+	var sep = isCloudpath ? "|---|---|---|---|---|---|---|---|---|" : isCtf ? "|---|---|---|---|---|---|---|---|" : isTimeline ? "|---|---|---|---|---|---|---|---|" : isLedger ? "|---|---|---|---|---|---|---|---|---|" : pentest ? "|---|---|---|---|---|---|---|---|---|---|---|" : audit ? "|---|---|---|---|---|---|---|---|---|" : isAsset ? "|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|---|";
 	var body = rows.map(function (f) {
 		var cells = isCloudpath
 			? [f.seq, f.title, f.type || "-", (f.entry || "-").replace(/\|/g, "/").slice(0, 30), (f.identity || "-").replace(/\|/g, "/").slice(0, 30), (f.permission || "-").replace(/\|/g, "/").slice(0, 30), (f.resource || f.target || "-").replace(/\|/g, "/").slice(0, 40), SEVERITY_LABEL[f.severity] || f.severity, (f.impact || f.summary || "-").replace(/\|/g, "/").slice(0, 50)]
@@ -870,9 +911,12 @@ function mdTable(rows, title, mode) {
 			? [f.seq, f.title, f.type || "-", (f.target || "-") + (f.sampleHash ? " (" + f.sampleHash.slice(0, 8) + ")" : ""), (mode === "av-evasion" ? AV_STATUS_LABEL : mode === "binary-analysis" ? BIN_STATUS_LABEL : ASSET_STATUS_LABEL)[f.status] || f.status, (f.summary || f.description || "-").replace(/\|/g, "/").slice(0, 60)]
 			: pentest
 			? (function () {
-				function cell(value) { return sakerMarkdownSafeText(value == null ? "-" : value).replace(/\|/g, "/").slice(0, 500); }
+				function cell(value) { return sakerMarkdownSafeText(value == null ? "-" : value).replace(/\|/g, "/"); }
 				return [f.seq, cell(sakerFindingDisplayTitle(f)), cell(f.originalSeverityLabel || SEVERITY_LABEL[f.severity] || "未提供"),
-					cell(sakerFindingSeverityLabel(f)), cell(sakerFindingReviewLabel(f)), cell(f.type || "-"), cell(f.cvss || "-"),
+					cell(sakerFindingSeverityLabel(f)),
+					cell([f.ratingSystem || (f.presentation && f.presentation.ratingSystem) || "",
+						f.ruleVersion || (f.presentation && f.presentation.ruleVersion) || ""].filter(Boolean).join(" / ") || "-"),
+					cell(sakerFindingReviewLabel(f)), cell(f.type || "-"), cell(f.cvss || "-"),
 					cell(f.target || "-"), cell(STATUS_LABEL[f.status] || f.status), cell(f.summary || "-")];
 			})()
 			: audit
@@ -930,24 +974,30 @@ function htmlReport(meta, stats, rows, mode) {
 	h.push(pentest
 		? '<p class="meta">当前筛选 ' + (rows || []).length + ' 条（正式问题 ' + pentestSummary.formalIssues + ' · 信息 ' + pentestSummary.info
 			+ ' · 样例 ' + pentestSummary.sample + ' · 来源待核 ' + pentestSummary.unverified + '）｜ 正式已确认 ' + pentestSummary.confirmedTotal
-			+ '（严重 ' + pentestSummary.grades.critical + ' / 高危 ' + pentestSummary.grades.high
-			+ ' / 中危 ' + pentestSummary.grades.medium + ' / 低危 ' + pentestSummary.grades.low
-			+ ' / 无 ' + pentestSummary.grades.none + '）｜ 生成时间 ' + new Date().toLocaleString() + '</p>'
+			+ (pentestSummary.gradeComplete && pentestSummary.grades
+				? '（严重 ' + pentestSummary.grades.critical + ' / 高危 ' + pentestSummary.grades.high
+					+ ' / 中危 ' + pentestSummary.grades.medium + ' / 低危 ' + pentestSummary.grades.low
+					+ ' / 无 ' + pentestSummary.grades.none + '）'
+				: pentestSummary.gradesCombinable === false
+					? '｜ 不同制度不可合算，以下按制度分列'
+					: '｜ 等级统计不完整（状态待核 ' + pentestSummary.states.unknown + ' 条）')
+			+ '｜ 生成时间 ' + new Date().toLocaleString() + '</p>'
 		: assetView
 		? '<p class="meta">成果总数 ' + stats.total + '｜ 生成时间 ' + new Date().toLocaleString() + '</p>'
 		: mode === "ctf-solver"
 		? '<p class="meta">题目总数 ' + stats.total + '（未解 ' + (stats.byStatus.pending || 0) + ' / 卡点 ' + (stats.byStatus.stuck || 0) + ' / 已解 ' + (stats.byStatus.verified || 0) + '）｜ 生成时间 ' + new Date().toLocaleString() + '</p>'
 		: '<p class="meta">总数 ' + stats.total + '（严重 ' + (stats.bySeverity.critical || 0) + ' / 高危 ' + (stats.bySeverity.high || 0) + ' / 中危 ' + (stats.bySeverity.medium || 0) + ' / 低危 ' + (stats.bySeverity.low || 0) + '）｜ 生成时间 ' + new Date().toLocaleString() + '</p>');
 	h.push('<h2>成果清单</h2><table><tr>' + (pentest
-		? "<th>#</th><th>问题名称</th><th>原评级</th><th>正式等级</th><th>复核状态</th><th>来源</th><th>类型</th><th>地址</th><th>原记录状态</th>"
+		? "<th>#</th><th>问题名称</th><th>原评级</th><th>正式等级</th><th>制度/版本</th><th>复核状态</th><th>来源</th><th>类型</th><th>地址</th><th>原记录状态</th>"
 		: mode === "code-audit" ? "<th>#</th><th>名称</th><th>等级</th><th>主线</th><th>CWE</th><th>sink</th><th>状态</th><th>来源</th>" : mode === "cloud-security" ? "<th>#</th><th>名称</th><th>等级</th><th>路径类型</th><th>目标资源</th><th>状态</th>" : mode === "ctf-solver" ? "<th>#</th><th>题目</th><th>模块</th><th>题目地址</th><th>状态</th>" : mode === "incident-response" ? "<th>#</th><th>节点</th><th>类型</th><th>主机</th><th>攻击时间</th><th>状态</th>" : assetView ? "<th>#</th><th>名称</th><th>类型</th><th>位置</th><th>状态</th>" : "<th>#</th><th>名称</th><th>等级</th><th>类型</th><th>地址</th><th>状态</th>") + '</tr>');
 	rows.forEach(function (f) {
 		var exported = pentest ? sakerExportPresentation(f) : null;
 		h.push(pentest
 			? '<tr><td>' + f.seq + '</td><td>' + esc(exported.title) + '</td><td>' + esc(exported.originalSeverityLabel)
 				+ '</td><td><span class="sev" style="background:' + (sevColor[exported.finalSeverity] || "#888") + '">'
-				+ esc(exported.finalSeverityLabel) + '</span></td><td>' + esc(exported.reviewStateLabel)
-				+ '</td><td>' + esc(sakerFindingSourceLabel(f)) + '</td><td>' + esc(f.type || "-")
+				+ esc(exported.finalSeverityLabel) + '</span></td><td>' + esc(([exported.ratingSystem, exported.ruleVersion].filter(Boolean).join(" / ") || "-"))
+				+ '</td><td>' + esc(exported.reviewStateLabel)
+				+ '</td><td>' + esc(sakerFindingSourceLabel(f)) + '</td><td>' + esc(sakerSafeFindingText(f.type || "-"))
 				+ '</td><td>' + esc(maskSecrets(f.target || "-")) + '</td><td>' + esc(STATUS_LABEL[f.status] || f.status || "-") + '</td></tr>'
 			: mode === "cloud-security"
 			? '<tr><td>' + f.seq + '</td><td>' + esc(f.title) + '</td><td><span class="sev" style="background:' + (sevColor[f.severity] || "#888") + '">' + esc(SEVERITY_LABEL[f.severity] || f.severity) + '</span></td><td>' + esc(f.type || "-") + '</td><td>' + esc(f.resource || f.target || "-") + '</td><td>' + esc(statusTextForExport(f, mode)) + '</td></tr>'
@@ -1414,10 +1464,18 @@ function distSection(title, items) {
 			DistBars({ items: items })));
 }
 
-var SEV_COLORS = { critical: "#c2182f", high: "#ff4d4d", medium: "#c2650a", low: "#3b7dd8" };
+var SEV_COLORS = { critical: "#c2182f", high: "#ff4d4d", medium: "#c2650a", low: "#3b7dd8", none: "#8a8a8f" };
 
 function StatsPanel(props) {
-	var stats = props.stats, total = stats.total || 0;
+	var stats = props.stats || {}, total = stats.total || 0;
+	var formalStats = props.mode === "pentest" && !!(stats.grades || stats.states || stats.summary);
+	var gradeValues = stats.bySeverity || stats.grades || (stats.summary && stats.summary.grades) || {};
+	var statusValues = stats.byStatus || stats.states || (stats.summary && stats.summary.states) || {};
+	var gradeKeys = formalStats ? ["critical", "high", "medium", "low", "none"] : SEVERITY_ORDER;
+	var gradeLabel = function (severity) {
+		return formalStats ? ({ critical: "严重", high: "高危", medium: "中危", low: "低危", none: "无" })[severity] || severity : SEVERITY_LABEL[severity];
+	};
+	var formalStatuses = [["review", "待复核"], ["needs-grade", "待定级"], ["confirmed", "已确认"], ["excluded", "已排除"], ["fixed", "已修复"], ["unknown", "状态待核"], ["info", "信息"]];
 	if (props.archetype === "ledger") {
 		// 状态卡按模式词表出（redteam 台账四态、ctf 三态——不出永远为 0 的幽灵卡，卡点可一键过滤）
 		var stLabel = props.mode === "ctf-solver" ? CTF_STATUS_LABEL : LEDGER_STATUS_LABEL;
@@ -1494,14 +1552,14 @@ function StatsPanel(props) {
 				distSection("严重度分布", SEVERITY_ORDER.map(function (s) { return { key: s, label: SEVERITY_LABEL[s], count: (stats.bySeverity ? stats.bySeverity[s] : 0) || 0, onClick: function () { props.onSeverity(s); } }; }).filter(function (i) { return i.count > 0; })),
 				distSection("目标资源分布", (stats.byTarget || []).filter(function (x) { return x.target !== "（未填）"; }).map(function (x) { return { key: x.target, label: x.target, count: x.count, onClick: function () { props.onTarget(x.target); } }; }))));
 	}
-	var bars = SEVERITY_ORDER.map(function (s) {
-		return React.createElement("div", { key: s, title: SEVERITY_LABEL[s] + " " + (stats.bySeverity[s] || 0), style: { width: total > 0 ? ((stats.bySeverity[s] || 0) / total * 100) + "%" : 0, background: SEV_COLORS[s] } });
+	var bars = gradeKeys.map(function (s) {
+		return React.createElement("div", { key: s, title: gradeLabel(s) + " " + (gradeValues[s] || 0), style: { width: total > 0 ? ((gradeValues[s] || 0) / total * 100) + "%" : 0, background: SEV_COLORS[s] } });
 	});
-	var cards = [{ key: "", label: "总数", color: null }].concat(SEVERITY_ORDER.map(function (s) { return { key: s, label: SEVERITY_LABEL[s], color: SEV_COLORS[s] }; }));
+	var cards = [{ key: "", label: "总数", color: null }].concat(gradeKeys.map(function (s) { return { key: s, label: gradeLabel(s), color: SEV_COLORS[s] }; }));
 	return React.createElement("div", { className: "dsh-rtr-stats" },
 		props.mode === 'pentest' && stats.delivery ? React.createElement('div', { role: 'status' }, '已确认漏洞 ' + stats.delivery.ready + '；其他记录 ' + stats.delivery.incomplete) : null,
 		React.createElement("div", { className: "dsh-rtr-cardsrow" }, cards.map(function (c) {
-			var value = c.key === "" ? total : (stats.bySeverity[c.key] || 0);
+			var value = c.key === "" ? total : (gradeValues[c.key] || 0);
 			var active = props.severityFilter === c.key || (c.key === "" && !props.severityFilter);
 			return React.createElement("div", { key: c.key || "all", className: "dsh-rtr-statcard" + (active ? "" : " is-dim"), onClick: function () { props.onSeverity(c.key); } },
 			React.createElement("div", { className: "dsh-rtr-statlabel" }, c.label),
@@ -1510,12 +1568,13 @@ function StatsPanel(props) {
 		React.createElement("div", { className: "dsh-rtr-statextra" },
 			React.createElement("div", { className: "dsh-rtr-bar" }, bars),
 			React.createElement("div", { className: "dsh-rtr-chiprow" },
-				Object.keys(STATUS_LABEL).map(function (st) {
+				(formalStats ? formalStatuses : Object.keys(STATUS_LABEL).map(function (st) { return [st, STATUS_LABEL[st]]; })).map(function (entry) {
+					var st = entry[0];
 					return React.createElement("span", {
 						key: st, className: "dsh-rtr-typechip",
 						style: props.statusFilter === st ? { borderColor: "var(--dsw-alias-state-business-primary,#4c6ef5)", color: "var(--dsw-alias-state-business-primary,#4c6ef5)" } : null,
 						onClick: function () { props.onStatus(props.statusFilter === st ? "" : st); }
-					}, STATUS_LABEL[st] + " " + (stats.byStatus[st] || 0));
+					}, entry[1] + " " + (statusValues[st] || 0));
 				})),
 			distSection(props.typeLabel, (stats.byType || []).map(function (t) { return { key: t.type, label: t.type, count: t.count }; })),
 			props.mode === "code-audit" ? distSection("CWE 分布", (stats.byCwe || []).map(function (c) { return { key: c.cwe, label: c.cwe, count: c.count }; })) : null,
@@ -5395,6 +5454,14 @@ function publishExecutionMode(sessionId,value){
       window.dispatchEvent(new CustomEvent('saker-execution-mode-changed',{detail:{sessionId:sessionId,value:value}}));
   }catch(_error){}
 }
+function publishTaskSettingsRevision(sessionId,settingsRevision){
+  var revision=Number(settingsRevision);
+  if(!sessionId||!Number.isInteger(revision)||revision<0)return;
+  try{
+    if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function'&&typeof CustomEvent!=='undefined')
+      window.dispatchEvent(new CustomEvent('saker-task-settings-changed',{detail:{sessionId:String(sessionId),settingsRevision:revision}}));
+  }catch(_error){}
+}
 function confirmedNonBlankSession(live,slotProps){
   if(slotProps&&slotProps.blank===false)return true;
   if(live&&live.blank===false)return true;
@@ -5446,16 +5513,23 @@ function ExecutionModeChip(props){
       if(!detail||detail.sessionId!==sessionId||!validExecutionMode(detail.value)||pending.current)return;
       state[1](function(previous){return Object.assign({},previous,{phase:'ready',value:detail.value,error:'',saving:false});});
     }
+    function onTaskSettingsChanged(event){
+      var detail=event&&event.detail;
+      if(!detail||String(detail.sessionId)!==String(sessionId))return;
+      var revision=Number(detail.settingsRevision);
+      if(!Number.isInteger(revision)||revision<0)return;
+      state[1](function(previous){return Object.assign({},previous,{meta:Object.assign({},previous.meta||{},{settingsRevision:revision})});});
+    }
     function refreshOnReturn(){
       if(document&&document.visibilityState==='hidden')return;
       if(!pending.current)load(false);
     }
     var hasWindow=typeof window!=='undefined',hasDocument=typeof document!=='undefined';
-    if(hasWindow){window.addEventListener('saker-execution-mode-changed',onPublished);window.addEventListener('focus',refreshOnReturn);}
+    if(hasWindow){window.addEventListener('saker-execution-mode-changed',onPublished);window.addEventListener('saker-task-settings-changed',onTaskSettingsChanged);window.addEventListener('focus',refreshOnReturn);}
     if(hasDocument)document.addEventListener('visibilitychange',refreshOnReturn);
     return function(){
       active=false;revision.current+=1;sessionRef.current='';pending.current=false;
-      if(hasWindow){window.removeEventListener('saker-execution-mode-changed',onPublished);window.removeEventListener('focus',refreshOnReturn);}
+      if(hasWindow){window.removeEventListener('saker-execution-mode-changed',onPublished);window.removeEventListener('saker-task-settings-changed',onTaskSettingsChanged);window.removeEventListener('focus',refreshOnReturn);}
       if(hasDocument)document.removeEventListener('visibilitychange',refreshOnReturn);
     };
   },[sessionId,retryState[0]]);
@@ -5922,6 +5996,8 @@ function ChatSetup(props) {
     busy[1](true);saving.current=true;error[1]('');notice[1]('');
     return api('task.settings',{sessionId:props.sessionId,requestId:settingsRequestId(prefix),expected:expected,patch:patch}).then(function(result){
       if(!result.ok)throw Error(chatError(result));
+      if(result.settingsView&&result.settingsView.settingsRevision!==undefined)publishTaskSettingsRevision(props.sessionId,result.settingsView.settingsRevision);
+      else if(result.settingsRevision!==undefined)publishTaskSettingsRevision(props.sessionId,result.settingsRevision);
       if(typeof onSuccess==='function')onSuccess(result);
       notice[1](result.summary||(result.noChange?'没有需要保存的改动':'设置已保存'));
       saving.current=false;busy[1](false);
@@ -7169,7 +7245,11 @@ function ModePage(props) {
 	var stale = useRef(0);
 	var data = useState({ rows: [], total: 0, page: 1, pages: 1, stats: null, counts: {}, meta: null, groups: null, ordinaryReports: [] });
 	var setData = data[1];
+	var listRevision = useRef("");
 	var loading = useState(true); var setLoading = loading[1];
+	var listError = useState(""); var setListError = listError[1];
+	var lastLoadedAt = useState(""); var setLastLoadedAt = lastLoadedAt[1];
+	var lastLoadedRef = useRef("");
 	var notice = useState(""); var setNotice = notice[1];
 	var exportMenu = useState(null); var setExportMenu = exportMenu[1];
 	// 报告"先预览再导出"（v6 第 9.2 节）：导出不再直接下载，先在页面里看一遍。
@@ -7207,6 +7287,7 @@ function ModePage(props) {
 		var o = opts || {};
 		var token = ++stale.current;
 		setLoading(true);
+		setListError("");
 		api("findings.list", {
 			scope: scope, sessionId: sessionId, mode: mode,
 			// 发现页每页 50 条（v6 第 5.3 节）；分页仍由服务端切片。
@@ -7219,6 +7300,16 @@ function ModePage(props) {
 			from: rangeIso(range[0], customFrom[0], customTo[0])[0], to: rangeIso(range[0], customFrom[0], customTo[0])[1]
 		}).then(function (res) {
 			if (token !== stale.current) return;
+			setListError("");
+			lastLoadedRef.current = String((res && res.query && res.query.at) || new Date().toISOString());
+			setLastLoadedAt(lastLoadedRef.current);
+			var rev = String((res && res.query && res.query.revision) || (res && res.sourceRevision) || "");
+			if (rev && listRevision.current && rev !== listRevision.current) {
+				setSelected({});
+				setReportPreview(null);
+				setNotice("结果版本已变化，已清空旧勾选和旧预览。");
+			}
+			if (rev) listRevision.current = rev;
 			var list = (res || {}).list || {};
 			setData({
 				rows: list.rows || [], total: list.total || 0, page: list.page || 1, pages: list.pages || 1,
@@ -7227,7 +7318,10 @@ function ModePage(props) {
 			});
 			if ((o.page || page[0]) > (list.pages || 1)) setPage(list.pages || 1);
 		}).catch(function (e) {
-			if (token === stale.current) setNotice("读取失败：" + (e && e.message ? e.message : e));
+			if (token === stale.current) {
+				setListError("读取失败，统计暂不可用；保留上次成功数据（已过期）" + (lastLoadedRef.current ? " · 上次成功 " + wbTime(lastLoadedRef.current) : "") + "：" + (e && e.message ? e.message : e));
+				setNotice("读取失败：" + (e && e.message ? e.message : e));
+			}
 		}).finally(function () {
 			if (token === stale.current) setLoading(false);
 		});
@@ -7236,9 +7330,16 @@ function ModePage(props) {
 	var fetchGroups = useCallback(function () {
 		var token = ++stale.current;
 		setLoading(true);
+		setListError("");
 		api("findings.groups", { scope: scope, sessionId: sessionId, mode: mode, severity: severity[0], status: status[0], delivery: delivery[0], q: q[0], from: rangeIso(range[0], customFrom[0], customTo[0])[0], to: rangeIso(range[0], customFrom[0], customTo[0])[1] })
 				.then(function (res) {
 					if (token !== stale.current) return;
+					setListError("");
+					lastLoadedRef.current = String((res && res.query && res.query.at) || new Date().toISOString());
+					setLastLoadedAt(lastLoadedRef.current);
+					var rev = String((res && res.query && res.query.revision) || "");
+					if (rev && listRevision.current && rev !== listRevision.current) setSelected({});
+					if (rev) listRevision.current = rev;
 					var groups = (res || {}).groups || [];
 					setData({
 						rows: [], total: groups.reduce(function (n, g) { return n + g.count; }, 0), page: 1, pages: 1,
@@ -7246,12 +7347,17 @@ function ModePage(props) {
 						ordinaryReports: res.ordinaryReports || []
 					});
 				})
-			.catch(function (e) { if (token === stale.current) setNotice("分组读取失败：" + (e && e.message ? e.message : e)); })
+			.catch(function (e) {
+				if (token === stale.current) {
+					setListError("分组读取失败，统计暂不可用；保留上次成功数据（已过期）：" + (e && e.message ? e.message : e));
+					setNotice("分组读取失败：" + (e && e.message ? e.message : e));
+				}
+			})
 			.finally(function () { if (token === stale.current) setLoading(false); });
 	}, [sessionId, mode, scope, severity[0], status[0], delivery[0], q[0], range[0], customFrom[0], customTo[0]]);
 
 	useEffect(function () {
-		setPage(1); setExpanded(""); setSelected({}); setConfirmDel("");
+		setPage(1); setExpanded(""); setSelected({}); setConfirmDel(""); setReportPreview(null);
 		if (grouped[0]) fetchGroups(); else fetchList({ page: 1 });
 	}, [sessionId, mode, scope, severity[0], status[0], delivery[0], q[0], grouped[0], range[0], customFrom[0], customTo[0]]);
 
@@ -7387,70 +7493,156 @@ function ModePage(props) {
 	}
 	function fetchAllForExport() {
 		var rtx = rangeIso(range[0], customFrom[0], customTo[0]);
-		var acc = [];
+		var acc = [], seen = {}, total = null, pages = null, revision = null;
+		function keyOf(f) {
+			var id = String(f && (f.findingId || f.id) || "");
+			if (!id) throw Error("导出记录缺少稳定标识");
+			return [String(f.sessionId || sessionId || ""), id, String(f.roundId || "")].join("|");
+		}
 		function pageOf(n) {
 			return api("findings.list", { scope: scope, sessionId: sessionId, mode: mode, page: n, pageSize: 100,
 				severity: severity[0], status: status[0], delivery: delivery[0],
 				presentation: mode === "pentest" ? true : undefined, q: q[0], from: rtx[0], to: rtx[1] })
 				.then(function (raw) {
-					var l = ((raw || {}).list) || {};
-					acc = acc.concat(l.rows || []);
-					if (n < (l.pages || 1)) return pageOf(n + 1); // 翻页取全——导出不受单页 100 条截断
-					return acc;
+					if (!raw || raw.ok === false) throw Error((raw && raw.error) || ("第 " + n + " 页返回业务失败"));
+					var l = raw.list;
+					if (!l || !Array.isArray(l.rows)) throw Error("第 " + n + " 页缺少 list.rows");
+					var nextTotal = Number(l.total), nextPages = Number(l.pages || Math.max(1, Math.ceil(nextTotal / 100)));
+					var nextRevision = String(raw.revision || raw.sourceRevision || (raw.query && raw.query.revision)
+						|| l.sourceRevision || l.revision || "");
+					if (!Number.isSafeInteger(nextTotal) || nextTotal < 0) throw Error("第 " + n + " 页缺少有效总数");
+					if (!Number.isSafeInteger(nextPages) || nextPages < 1) throw Error("第 " + n + " 页缺少有效页数");
+					if (!nextRevision) throw Error("第 " + n + " 页缺少查询版本");
+					var completeness = raw.completeness || (raw.summary && raw.summary.completeness) || {};
+					if (completeness.sourceComplete === false)
+						throw Error("来源元数据读取失败，统计不可用，已阻止导出");
+					if (completeness.gradeComplete === false)
+						throw Error("正式等级统计不完整，已阻止导出完整分布");
+					if (l.page !== undefined && Number(l.page) !== n) throw Error("第 " + n + " 页页号异常");
+					if (total === null) { total = nextTotal; pages = nextPages; revision = nextRevision; }
+					else if (total !== nextTotal) throw Error("导出期间总数发生变化，已中止");
+					else if (pages !== nextPages) throw Error("导出期间页数发生变化，已中止");
+					else if (revision !== nextRevision) throw Error("导出期间结果版本发生变化，已中止");
+					var expected = n < pages ? 100 : Math.max(0, total - (pages - 1) * 100);
+					if (l.rows.length !== expected) throw Error("第 " + n + " 页数量异常（期望 " + expected + "，实际 " + l.rows.length + "）");
+					l.rows.forEach(function (f) {
+						var key = keyOf(f);
+						if (seen[key]) throw Error("导出结果出现重复记录：" + key);
+						seen[key] = true;
+					});
+					acc = acc.concat(l.rows);
+					if (acc.length > total) throw Error("导出结果超过声明总数");
+					if (n < pages) return pageOf(n + 1);
+					if (acc.length !== total || Object.keys(seen).length !== total) throw Error("导出结果不完整，已中止");
+					return { rows: acc, revision, keys: Object.keys(seen) };
 				});
 		}
 		return pageOf(1);
 	}
-	// 先预览再导出（v6 第 9.2 节）：把要下载的文本放进预览面板，用户看过再点下载。
-	function previewReport(name, text, mime) { setReportPreview({ name: name, text: text, mime: mime || "text/markdown" }); }
-	function exportAll() {
-		fetchAllForExport().then(function (all) {
-			previewReport(meta.allName + localDate() + ".md", mdTable(all, meta.tableTitle, mode));
-			setNotice("已生成 " + all.length + " 条预览（当前筛选范围）");
-		}).catch(function (error) {
-			setNotice("导出预览失败，未生成半份文件：" + ((error && error.message) || String(error)));
+	function previewReport(name, text, mime, validation) {
+		setReportPreview({ name: name, text: text, mime: mime || "text/markdown", validation: validation || null });
+	}
+	function failExport(label, error) {
+		setReportPreview(null);
+		setNotice(label + "，未生成半份文件：" + ((error && error.message) || String(error)));
+	}
+	function validatePreview(p) {
+		var v = p && p.validation;
+		if (!v) return Promise.reject(new Error("预览缺少可核对快照，已拒绝下载"));
+		if (v.kind === "item") {
+			return api("workbench.query", { kind: "findings.detail",
+				context: { rootId: v.rootId, findingId: v.findingId, roundId: v.roundId || "" }, page: { limit: 20 } })
+				.then(function (response) {
+					if (!response || response.ok === false) throw Error("对象不可读取或权限已变化");
+					var row = response.data || {};
+					if (!v.revision || String(row.revision || row.updatedAt || "") !== String(v.revision))
+						throw Error("对象版本或内容已变化");
+				});
+		}
+		return fetchAllForExport().then(function (snapshot) {
+			if (String(snapshot.revision) !== String(v.revision)) throw Error("筛选结果版本已变化");
+			if (v.kind === "collection") {
+				if (snapshot.keys.length !== v.keys.length) throw Error("筛选结果数量已变化");
+				for (var i = 0; i < v.keys.length; i += 1)
+					if (snapshot.keys[i] !== v.keys[i]) throw Error("筛选结果成员已变化");
+			} else if (v.kind === "selection") {
+				var present = {};
+				snapshot.rows.forEach(function (row) { present[uidOf(row)] = true; });
+				(v.keys || []).forEach(function (key) { if (!present[key]) throw Error("勾选记录已失效或权限已变化"); });
+			}
 		});
+	}
+	function downloadReportPreview() {
+		var p = reportPreview[0];
+		if (!p) return;
+		validatePreview(p).then(function () {
+			download(p.name, p.text, p.mime);
+			setNotice("已重新核验权限与版本并下载 " + p.name);
+		}).catch(function (error) {
+			setReportPreview(null);
+			setNotice("预览已失效，已阻止下载：" + ((error && error.message) || String(error)));
+		});
+	}
+	function exportAll() {
+		setReportPreview(null);
+		fetchAllForExport().then(function (snapshot) {
+			var all = snapshot.rows;
+			previewReport(meta.allName + localDate() + ".md", mdTable(all, meta.tableTitle, mode), "text/markdown",
+				{ kind: "collection", revision: snapshot.revision, keys: snapshot.keys });
+			setNotice("已生成 " + all.length + " 条预览（当前筛选范围）");
+		}).catch(function (error) { failExport("导出预览失败", error); });
 	}
 	function exportSelected() {
-		// 选择键按稳定复合 ID 保存；取全量同源结果后再过滤，跨页选择不半途导出。
 		var chosen = selected[0];
 		if (!Object.keys(chosen).some(function (key) { return chosen[key]; })) { setNotice("先勾选要导出的成果"); return; }
-		fetchAllForExport().then(function (all) {
+		setReportPreview(null);
+		fetchAllForExport().then(function (snapshot) {
+			var all = snapshot.rows;
 			var picked = all.filter(function (f) { return chosen[uidOf(f)]; });
-			if (picked.length === 0) { setNotice("当前筛选范围内没有有效勾选；请重新确认选择"); return; }
+			var chosenKeys = Object.keys(chosen).filter(function (key) { return chosen[key]; });
+			if (picked.length === 0 || picked.length !== chosenKeys.length) {
+				setSelected({});
+				setNotice("当前筛选范围内有勾选记录失效；请重新确认选择");
+				return;
+			}
 			var text = picked.map(function (f) { return mdReport(f, mode); }).join("\n---\n\n");
-			previewReport(meta.reportName + localDate() + ".md", text);
+			previewReport(meta.reportName + localDate() + ".md", text, "text/markdown",
+				{ kind: "selection", revision: snapshot.revision, keys: picked.map(uidOf) });
 			setNotice("已生成 " + picked.length + " 份报告预览（MD）");
-		}).catch(function (error) {
-			setNotice("导出预览失败，未生成半份文件：" + ((error && error.message) || String(error)));
-		});
+		}).catch(function (error) { failExport("导出预览失败", error); });
 	}
 	function exportOne(f) {
-		previewReport("finding-" + mode + "-" + f.seq + "-" + localDate() + ".md", mdReport(f, mode));
+		setReportPreview(null);
+		previewReport("finding-" + mode + "-" + f.seq + "-" + localDate() + ".md", mdReport(f, mode), "text/markdown",
+			{ kind: "item", rootId: f.sessionId || sessionId, findingId: f.findingId || f.id, roundId: f.roundId || "",
+				revision: f.revision || f.updatedAt || "" });
 	}
 	function exportOverview() {
-		fetchAllForExport().then(function (all) {
-			previewReport(mode + "-overview-" + localDate() + ".md", mdOverview(sesMeta, stats, all, mode));
+		setReportPreview(null);
+		fetchAllForExport().then(function (snapshot) {
+			var all = snapshot.rows;
+			previewReport(mode + "-overview-" + localDate() + ".md", mdOverview(sesMeta, stats, all, mode), "text/markdown",
+				{ kind: "collection", revision: snapshot.revision, keys: snapshot.keys });
 			setNotice("总览报告已生成预览（MD）");
-		}).catch(function (error) {
-			setNotice("总览导出失败，未生成半份文件：" + ((error && error.message) || String(error)));
-		});
+		}).catch(function (error) { failExport("总览导出失败", error); });
 	}
 	function exportHtml() {
-		fetchAllForExport().then(function (all) {
-			previewReport(mode + "-report-" + localDate() + ".html", htmlReport(sesMeta, stats, all, mode), "text/html");
+		setReportPreview(null);
+		fetchAllForExport().then(function (snapshot) {
+			var all = snapshot.rows;
+			previewReport(mode + "-report-" + localDate() + ".html", htmlReport(sesMeta, stats, all, mode), "text/html",
+				{ kind: "collection", revision: snapshot.revision, keys: snapshot.keys });
 			setNotice("报告包已生成预览（HTML，可浏览器打印成 PDF）");
-		}).catch(function (error) {
-			setNotice("HTML 导出失败，未生成半份文件：" + ((error && error.message) || String(error)));
-		});
+		}).catch(function (error) { failExport("HTML 导出失败", error); });
 	}
 	function exportJson() {
-		fetchAllForExport().then(function (all) {
-			previewReport(mode + "-report-" + localDate() + ".json", jsonReport(sesMeta, stats, all, mode), "application/json");
+		setReportPreview(null);
+		fetchAllForExport().then(function (snapshot) {
+			var all = snapshot.rows;
+			previewReport(mode + "-report-" + localDate() + ".json", jsonReport(sesMeta, stats, all, mode), "application/json",
+				{ kind: "collection", revision: snapshot.revision, keys: snapshot.keys });
 			setNotice("结构化报告已生成预览（JSON）");
-		}).catch(function (error) {
-			setNotice("JSON 导出失败，未生成半份文件：" + ((error && error.message) || String(error)));
-		});
+		}).catch(function (error) { failExport("JSON 导出失败", error); });
 	}
 	function saveMeta() {
 		api("meta.set", { sessionId: sessionId, targetLabel: metaDraft[0].targetLabel, version: metaDraft[0].version, scope: metaDraft[0].scope })
@@ -7621,17 +7813,25 @@ function ModePage(props) {
           "发现会在保存后显示。若对话中已有结论，可让 Saker 整理并保存发现与证据。"))
 			: rows.map(rowEl);
 	}
+	if (listError[0] && !loading[0] && !rows.length && !(grouped[0] && (view.groups || []).length)) {
+		listBody = React.createElement("div", { role: "alert", className: "dsh-rtr-empty", "data-saker-stale": "1" },
+			listError[0],
+			React.createElement(Btn, { onClick: function () { fetchList({ page: page[0] }); } }, "重试"));
+	}
 
 	return React.createElement(React.Fragment, null,
 		mode === 'pentest' && sessionId && scope !== 'all' ? React.createElement(CheckedList, { key: sessionId, sessionId: sessionId }) : null,
 		(notice[0] && String(notice[0]).trim()) ? React.createElement("div", { className: "dsh-rtr-notice" }, notice[0]) : null,
+		(listError[0] && (rows.length > 0 || (view.groups || []).length > 0))
+			? React.createElement("div", { className: "dsh-rtr-notice", role: "alert", "data-saker-stale": "1" },
+				listError[0], React.createElement(Btn, { onClick: function () { fetchList({ page: page[0] }); } }, "重试")) : null,
 		// 报告预览（v6 第 9.2 节）：看过再下载，秘密已在生成时遮蔽。
 		reportPreview[0] ? React.createElement("div", { className: "dsh-rtr-report-preview", role: "dialog", "aria-label": "报告预览" },
 			React.createElement("div", { className: "dsh-rtr-preview-head" },
 				React.createElement("strong", null, "报告预览"),
 				React.createElement("span", { className: "dsh-rtr-preview-name" }, reportPreview[0].name),
 				React.createElement("span", { className: "dsh-rtr-spacer" }),
-				React.createElement(Btn, { primary: true, onClick: function () { download(reportPreview[0].name, reportPreview[0].text, reportPreview[0].mime); setNotice("已下载 " + reportPreview[0].name); } }, "下载"),
+				React.createElement(Btn, { primary: true, onClick: downloadReportPreview }, "下载"),
 				React.createElement(Btn, { onClick: function () { setReportPreview(null); } }, "关闭")),
 			React.createElement("pre", { className: "dsh-rtr-preview-body" }, reportPreview[0].text)) : null,
 		// 人工复核向导弹层（原生对话框会阻塞渲染进程，故全部就地渲染）
@@ -8418,7 +8618,7 @@ function sakerFindingReviewLabel(row) {
 }
 function sakerFindingSourceLabel(row) {
 	var p = row && row.presentation;
-	var kind = (p && p.sourceKind) || row && row.sourceKind || "formal";
+	var kind = (p && p.sourceKind) || row && row.sourceKind || "unverified";
 	if (p && p.recordType === "info") return "信息记录";
 	return SAKER_SOURCE_KIND_LABELS[kind] || "业务记录";
 }
@@ -8440,6 +8640,16 @@ function sakerFindingDeliveryLabel(row) {
 }
 function sakerSafeFindingText(value) {
 	return maskSecrets(String(value == null ? "" : value).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim());
+}
+function sakerRedactDeep(value) {
+	if (typeof value === "string") return maskSecrets(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, " ");
+	if (Array.isArray(value)) return value.map(sakerRedactDeep);
+	if (value && typeof value === "object") {
+		var out = {};
+		Object.keys(value).forEach(function (key) { out[key] = sakerRedactDeep(value[key]); });
+		return out;
+	}
+	return value;
 }
 function sakerMarkdownSafeText(value) {
 	return sakerSafeFindingText(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -8463,14 +8673,18 @@ function sakerFormatFindingTitlePreview(parts, opts) {
 	var placeholders = [];
 	if (!entity) { entity = "单位待补"; placeholders.push("entity"); }
 	if (!system) { system = "系统待补"; placeholders.push("system"); }
-	else if (!/(系统|平台|门户|客户端)$/.test(system)) system += "系统";
+	else if (system.slice(-2) === "系统") system = sakerStripRepeat(system, "系统") + "系统";
+	else if (!/(平台|门户|客户端)$/.test(system)) system += "系统";
 	if (!location) { location = "位置待补"; placeholders.push("location"); }
 	else if (opts.recordType !== "info") location = sakerStripRepeat(location, "处") + "处";
 	else location = sakerStripRepeat(location, "处");
+	if (opts.recordType === "info") {
+		issueType = issueType ? sakerStripRepeat(issueType, "漏洞") : "";
+		return [entity, system, location, "信息记录"].join("-");
+	}
 	if (!issueType) { issueType = "问题类型待补"; placeholders.push("issueType"); }
 	else issueType = sakerStripRepeat(issueType, "漏洞");
 	if (placeholders.length) return [entity, system, location, issueType].join("-");
-	if (opts.recordType === "info") return [entity, system, location, "信息记录"].join("-");
 	if (opts.reviewState === "excluded" || opts.reviewState === "fixed") return [entity, system, location, issueType].join("-");
 	if (opts.reviewState === "confirmed" || opts.reviewState === "needs-grade") return entity + "-" + system + "-" + location + "存在" + issueType + "漏洞";
 	return entity + "-" + system + "-" + location + "疑似存在" + issueType + "问题";
@@ -8660,7 +8874,7 @@ function wbResponseError(response, fallback) {
 	return null;
 }
 function wbErrorText(error) {
-	var message = String(error && error.message ? error.message : (error || ""));
+	var message = maskSecrets(String(error && error.message ? error.message : (error || "")));
 	if (/failed to fetch|fetch failed|networkerror|load failed|network request failed/i.test(message))
 		return "无法连接本机 Saker 接口（Host 或网络未就绪）；本次没有拿到结果。";
 	if (/timeout|timed out|AbortError/i.test(message))
@@ -10157,7 +10371,7 @@ function SakerWorkbenchPageLegacy(props) {
 		try { localStorage.setItem("saker.wb.nav", next); } catch (_error) { /* 导航偏好失败不影响读取 */ }
 	}
 	function listStateFor(name) {
-		return Object.assign({ text: "", status: "", severity: "", verification: "", evidence: "", delivery: "", kind: "", limit: 50, cursor: "", stack: [] }, listStates[name] || {});
+		return Object.assign({ text: "", status: "", severity: "", verification: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", ratingSystem: "", ruleVersion: "", kind: "", limit: 50, cursor: "", stack: [] }, listStates[name] || {});
 	}
 	function patchList(name, patch) {
 		invalidateRouteRestore();
@@ -10732,14 +10946,59 @@ function SakerOverviewSeveritySummary(props) {
 	var verified = props.verifiedGroups || [];
 	var reviewSummary = props.reviewSummary || {};
 	var states = reviewSummary.states || {};
+	var complete = props.complete !== false && reviewSummary.gradeComplete !== false && reviewSummary.sourceComplete !== false;
+	var sourceComplete = reviewSummary.sourceComplete !== false;
+	var combinable = props.gradesCombinable !== false && reviewSummary.gradesCombinable !== false;
+	var gradeGroups = props.gradeGroups || reviewSummary.gradeGroups || [];
 	function count(groups, severity) {
-		return Number((groups.find(function (group) { return group.severity === severity; }) || {}).total || 0);
+		var value = (groups.find(function (group) { return group.severity === severity; }) || {}).total;
+		return value === null || value === undefined ? null : Number(value);
 	}
 	function label(severity) {
 		return (SAKER_OVERVIEW_SEVERITY[severity] || SAKER_OVERVIEW_SEVERITY.none).label;
 	}
 	var pendingChips = [["review", "待复核"], ["needs-grade", "待定级"], ["unknown", "状态待核"],
 		["excluded", "已排除"], ["fixed", "已修复"]];
+	var stateRow = h("tr", null, h("th", { scope: "row" }, "其他主状态"),
+		h("td", { colSpan: keys.length },
+			sourceComplete ? h("div", { className: "saker-ov-reviewstates" },
+				pendingChips.map(function (entry) {
+					var total = Number(states[entry[0]] || 0);
+					return h("button", { key: entry[0], type: "button", className: "saker-wb-btn saker-ov-statebtn", disabled: !total,
+						"data-review-state": entry[0],
+						onClick: function () { props.onOpenFindings({ source: "formal", recordType: "issue", reviewState: entry[0] }); } },
+						entry[1] + " " + total);
+				}),
+				h("span", { className: "saker-wb-sub" }, "仅正式来源；待复核/待定级不计入中高危"))
+				: h("span", { className: "saker-wb-sub" }, "来源元数据读取失败，主状态统计暂不可用")));
+	var gradeRows = [];
+	if (!complete) {
+		gradeRows.push(h("tr", { key: "incomplete" }, h("th", { scope: "row" }, "已确认（正式）"),
+			h("td", { colSpan: keys.length }, h("span", { className: "saker-wb-sub" }, "等级统计不完整，暂不可用；请先处理状态待核或来源读取失败"))));
+	} else if (!combinable) {
+		gradeGroups.forEach(function (group, index) {
+			gradeRows.push(h("tr", { key: "group-" + index }, h("th", { scope: "row" },
+				(group.ratingSystem || "未记录制度") + (group.ruleVersion ? " v" + group.ruleVersion : "（缺版本）")),
+				keys.map(function (severity) {
+					var total = Number(group.grades && group.grades[severity] || 0);
+					return h("td", { key: severity }, h("button", { type: "button", className: "saker-ov-severity-count",
+						disabled: !total,
+						"aria-label": (group.ratingSystem || "未记录制度") + " " + label(severity) + " " + total + " 条",
+						onClick: function () { props.onOpenFindings({ source: "formal", recordType: "issue", reviewState: "confirmed",
+							severity: severity, ratingSystem: group.ratingSystem, ruleVersion: group.ruleVersion }); } }, String(total)));
+				})));
+		});
+		gradeRows.push(h("tr", null, h("td", { colSpan: keys.length + 1 }, h("span", { className: "saker-wb-sub" }, "不同定级制度不可合算；请按制度分别查看"))));
+	} else {
+		gradeRows.push(h("tr", null, h("th", { scope: "row" }, "已确认（正式）"),
+			keys.map(function (severity) {
+				var total = count(verified, severity);
+				return h("td", { key: severity }, h("button", { type: "button", className: "saker-ov-severity-count",
+					disabled: !total, "aria-label": "已确认 " + label(severity) + " " + total + " 条",
+					onClick: function () { props.onOpenFindings({ source: "formal", recordType: "issue", reviewState: "confirmed", severity: severity }); } },
+					String(total)));
+			})));
+	}
 	return h("table", { className: "saker-ov-severity-summary" },
 		h("thead", null, h("tr", null,
 			h("th", { scope: "col" }, "正式等级"),
@@ -10748,27 +11007,7 @@ function SakerOverviewSeveritySummary(props) {
 				return h("th", { key: severity, scope: "col" },
 					h("span", { className: "saker-ov-severity" }, h("i", { style: { background: item.color } }), item.label));
 			}))),
-		h("tbody", null,
-			h("tr", null, h("th", { scope: "row" }, "已确认（正式）"),
-				keys.map(function (severity) {
-					var total = count(verified, severity);
-					return h("td", { key: severity },
-						h("button", { type: "button", className: "saker-ov-severity-count", disabled: !total,
-							"aria-label": "已确认 " + label(severity) + " " + total + " 条",
-							onClick: function () { props.onOpenFindings({ source: "formal", recordType: "issue", reviewState: "confirmed", severity: severity }); } },
-							String(total)));
-				})),
-			h("tr", null, h("th", { scope: "row" }, "其他主状态"),
-				h("td", { colSpan: keys.length },
-					h("div", { className: "saker-ov-reviewstates" },
-						pendingChips.map(function (entry) {
-							var total = Number(states[entry[0]] || 0);
-							return h("button", { key: entry[0], type: "button", className: "saker-wb-btn saker-ov-statebtn", disabled: !total,
-								"data-review-state": entry[0],
-								onClick: function () { props.onOpenFindings({ source: "formal", recordType: "issue", reviewState: entry[0] }); } },
-								entry[1] + " " + total);
-						}),
-						h("span", { className: "saker-wb-sub" }, "仅正式来源；待复核/待定级不计入中高危"))))));
+		h("tbody", null, gradeRows.concat([stateRow])));
 }
 function tokenUsageView(tokenInput, selectedDate, loading, error) {
 	var token = tokenInput || { days: [], totals: {}, available: false };
@@ -10985,13 +11224,16 @@ function SakerOverviewV2(props) {
 	var contextView = contextUsageView(summary.contextUsage);
 	var groups = severity.groups || [];
 	var priorityGroups = priority.groups || [];
-	var highVerified = (groups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
-	var criticalVerified = (groups.find(function (group) { return group.severity === "critical"; }) || {}).total || 0;
+	var severityComplete = severity.complete !== false && severity.gradesCombinable !== false
+		&& groups.every(function (group) { return group.total !== null && group.total !== undefined; });
+	var highVerified = severityComplete ? ((groups.find(function (group) { return group.severity === "high"; }) || {}).total || 0) : null;
+	var criticalVerified = severityComplete ? ((groups.find(function (group) { return group.severity === "critical"; }) || {}).total || 0) : null;
 	var highPending = (priorityGroups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
 	var reviewSummary = summary.reviewSummary || {};
 	var reviewStates = reviewSummary.states || {};
-	var confirmedCount = Number(reviewStates.confirmed || severity.total || 0);
-	var openReviewCount = Number(reviewStates.review || 0) + Number(reviewStates["needs-grade"] || 0) + Number(reviewStates.unknown || 0);
+	var sourceComplete = reviewSummary.sourceComplete !== false;
+	var confirmedCount = sourceComplete ? Number(reviewStates.confirmed || severity.total || 0) : null;
+	var openReviewCount = sourceComplete ? Number(reviewStates.review || 0) + Number(reviewStates["needs-grade"] || 0) + Number(reviewStates.unknown || 0) : null;
 	var tokenFields = [["inputTokens", "输入", "input"], ["cacheReadTokens", "缓存读", "read"],
 		["cacheWriteTokens", "缓存写", "write"], ["outputTokens", "输出", "output"]];
 	var maxDay = Math.max(1, ...(token.days || []).map(function (day) { return Number(day.totalTokens) || 0; }));
@@ -11018,7 +11260,9 @@ function SakerOverviewV2(props) {
 	}
 	var metrics = [
 		{ id: "verified", label: "已确认问题（正式）", total: confirmedCount,
-			detail: "高危 " + highVerified + " · 严重 " + criticalVerified + " · 缺失 " + (summary.missingReferences || 0),
+			detail: !sourceComplete ? "来源读取失败，统计暂不可用"
+				: !severityComplete ? (severity.gradesCombinable === false ? "不同制度不可合算，按制度分列" : "等级统计不完整")
+				: "高危 " + highVerified + " · 严重 " + criticalVerified + " · 缺失 " + (summary.missingReferences || 0),
 			icon: "findings", color: "#c96045", action: props.onOpenFindings.bind(null, { source: "formal", recordType: "issue", reviewState: "confirmed" }) },
 		{ id: "pending", label: "待复核 / 待定级 / 状态待核", total: openReviewCount,
 			detail: "待复核 " + (reviewStates.review || 0) + " · 待定级 " + (reviewStates["needs-grade"] || 0) + " · 状态待核 " + (reviewStates.unknown || 0),
@@ -11056,7 +11300,14 @@ function SakerOverviewV2(props) {
 		h("div", { className: "saker-ov-cardhead" }, h("h2", null, h("span", { className: "saker-ov-titleicon" },
 			h(SakerNavIcon, { name: "findings", size: 16 })), "漏洞等级")),
 		h("div", { className: "saker-ov-severitybody" },
+			summary.sourceSummary && Number(summary.sourceSummary.formal || 0) === 0 && Number(summary.sourceSummary.unverified || 0) > 0
+				? h("div", { className: "saker-wb-notice", role: "status" },
+					"有 " + Number(summary.sourceSummary.unverified) + " 条来源待核，未计入正式统计。",
+					h("button", { type: "button", className: "saker-wb-btn",
+						onClick: function () { props.onOpenFindings({ source: "unverified", recordType: "issue" }); } }, "查看来源待核"))
+				: null,
 			h(SakerOverviewSeveritySummary, { verifiedGroups: groups, reviewSummary: reviewSummary,
+				complete: severityComplete, gradesCombinable: severity.gradesCombinable, gradeGroups: severity.gradeGroups,
 				onOpenFindings: props.onOpenFindings })));
 	var tokenEmptyBody = tokenStateCode === "loading" ? h("div", { className: "saker-ov-tokenempty" },
 		h("strong", null, "正在读取用量"),
@@ -11850,7 +12101,7 @@ function SakerWorkbenchPage(props) {
 	var selectionKey = wbSelectionKey(selectedRef);
 
 	function listStateFor(name) {
-		return Object.assign({ text: "", state: "", status: "", receiptCheck: "", severity: "", verification: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", kind: "", sortBy: "updatedAt", unfiled: false, limit: 50, cursor: "", stack: [] }, listStates[name] || {});
+		return Object.assign({ text: "", state: "", status: "", receiptCheck: "", severity: "", verification: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", ratingSystem: "", ruleVersion: "", kind: "", sortBy: "updatedAt", unfiled: false, limit: 50, cursor: "", stack: [] }, listStates[name] || {});
 	}
 	function patchList(name, patch) {
 		invalidateRouteRestore();
@@ -12613,6 +12864,8 @@ function SakerWorkbenchPage(props) {
 		evidenceFilter.source = evidenceList.source || "formal";
 		evidenceFilter.recordType = evidenceList.recordType || "issue";
 		evidenceFilter.reviewState = evidenceList.reviewState || "";
+		evidenceFilter.ratingSystem = evidenceList.ratingSystem || "";
+		evidenceFilter.ruleVersion = evidenceList.ruleVersion || "";
 	}
 	if (evidenceTab === "traffic") {
 		evidenceFilter.status = evidenceList.status;
@@ -13095,7 +13348,7 @@ function SakerWorkbenchPage(props) {
 					onClick: function () {
 						onNavigate("evidence");
 						setEvidenceTab("findings");
-						resetList("evidence.findings", { text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", kind: "", sortBy: "updatedAt" });
+						resetList("evidence.findings", { text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", ratingSystem: "", ruleVersion: "", kind: "", sortBy: "updatedAt" });
 					} }, "查看发现 →") : null) });
 		var homeTabs = h("div", { className: "saker-wb-tabbar saker-wb-home-tabs", role: "tablist", "aria-label": "目标分区" },
 			SAKER_HOME_TABS_V2.map(function (item) {
@@ -13118,7 +13371,7 @@ function SakerWorkbenchPage(props) {
 				function openGlobalFindings(conditions) {
 					onNavigate("evidence");
 					setEvidenceTab("findings");
-					resetList("evidence.findings", Object.assign({ text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", kind: "", sortBy: "updatedAt" }, conditions || {}));
+					resetList("evidence.findings", Object.assign({ text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", ratingSystem: "", ruleVersion: "", kind: "", sortBy: "updatedAt" }, conditions || {}));
 				}
 				homeBody = h(SakerOverviewV2, { summary: summary, tokenDay: tokenDay,
 					onSetTokenDay: setTokenDay,
@@ -13219,7 +13472,14 @@ function SakerWorkbenchPage(props) {
 									emptyText: attentionList.text || attentionList.kind ? "没有匹配的待办。清除筛选后查看全部。" : "没有待办事项。" }),
 						renderPager("attention", attentionQuery, attentionList.stack.length > 0)));
 			}
-			var homeContent = h("div", { className: "saker-wb-page" }, homeHead, visibleHomeTabs, homeBody);
+			var staleBanner = dashboard.error && dashboard.data
+				? h("div", { role: "alert", className: "saker-wb-notice", "data-saker-stale": "1" },
+					"刷新失败，统计暂不可用；保留上次成功数据"
+					+ (dashboard.meta && dashboard.meta.updatedAt ? "（" + wbTime(dashboard.meta.updatedAt) + "）" : "（时间未知）")
+					+ "，该数据已过期。",
+					h("button", { type: "button", className: "saker-wb-btn", onClick: refresh }, "重试"))
+				: null;
+			var homeContent = h("div", { className: "saker-wb-page" }, homeHead, visibleHomeTabs, staleBanner, homeBody);
 			pageContent = selectedRef
 				? h("div", { className: "saker-wb-dashboard-drawer" }, homeContent, inspector)
 				: homeContent;
@@ -13430,6 +13690,17 @@ function SakerWorkbenchPage(props) {
 				selectedKey: selectedRef && selectedRef.kind === "asset" ? selectionKey : "", onSelect: openAsset });
 		}
 		if (!evidenceQuery.data && !evidenceQuery.error) table = h(SakerInspectorLoading, { label: "读取记录…" });
+		var evidenceRatingChoices = [];
+		(evidenceQuery.data || []).forEach(function (row) {
+			var p = row.presentation || row;
+			var system = String(p.ratingSystem || row.ratingSystem || "");
+			var version = String(p.ruleVersion || row.ruleVersion || "");
+			if (system && !evidenceRatingChoices.some(function (item) { return item.ratingSystem === system && item.ruleVersion === version; }))
+				evidenceRatingChoices.push({ ratingSystem: system, ruleVersion: version });
+		});
+		if (evidenceList.ratingSystem && !evidenceRatingChoices.some(function (item) {
+			return item.ratingSystem === evidenceList.ratingSystem && item.ruleVersion === (evidenceList.ruleVersion || "");
+		})) evidenceRatingChoices.push({ ratingSystem: evidenceList.ratingSystem, ruleVersion: evidenceList.ruleVersion || "" });
 		var evidenceToolbar = h(SakerListToolbar, { text: evidenceList.text,
 			onText: function (value) { resetList("evidence." + evidenceTab, { text: value }); },
 			placeholder: evidenceTab === "findings" ? "搜索发现或地址" :
@@ -13456,6 +13727,19 @@ function SakerWorkbenchPage(props) {
 					h("option", { value: "high" }, "高危"), h("option", { value: "medium" }, "中危"),
 					h("option", { value: "low" }, "低危"), h("option", { value: "none" }, "无"),
 					h("option", { value: "unrated" }, "未定级")),
+				evidenceRatingChoices.length ? h("select", { value: JSON.stringify([evidenceList.ratingSystem || "", evidenceList.ruleVersion || ""]),
+					"aria-label": "按定级制度筛选发现",
+					onChange: function (event) {
+						var value = [];
+						try { value = JSON.parse(event.target.value); } catch (_error) { value = []; }
+						resetList("evidence.findings", { ratingSystem: value[0] || "", ruleVersion: value[1] || "" });
+					} },
+					h("option", { value: JSON.stringify(["", ""]) }, "全部制度"),
+					evidenceRatingChoices.map(function (item) {
+						var value = JSON.stringify([item.ratingSystem, item.ruleVersion]);
+						return h("option", { key: value, value: value },
+							item.ratingSystem + (item.ruleVersion ? " v" + item.ruleVersion : "（缺版本）"));
+					})) : null,
 				h("select", { value: evidenceList.evidence, "aria-label": "按依据状态筛选发现",
 					onChange: function (event) { resetList("evidence.findings", { evidence: event.target.value }); } },
 					h("option", { value: "" }, "全部依据"), h("option", { value: "available" }, "可查看"),
@@ -14218,7 +14502,7 @@ function SakerWorkbenchPage(props) {
 							setRootId(rootId);
 							setEvidenceTaskLevel(true);
 							setEvidenceTab("findings");
-							resetList("evidence.findings", { text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", kind: "", sortBy: "updatedAt" });
+							resetList("evidence.findings", { text: "", state: "", status: "", receiptCheck: "", verification: "", severity: "", evidence: "", delivery: "", source: "formal", recordType: "issue", reviewState: "", ratingSystem: "", ruleVersion: "", kind: "", sortBy: "updatedAt" });
 						} }, "查看任务级发现")) : null,
 					h(SakerFindingsTable, { rows: taskFindings, showRoot: false, compact: true, rootId: rootId,
 						selectedKey: selectedRef && selectedRef.kind === "finding" ? selectionKey : "",
@@ -14397,6 +14681,7 @@ function SakerFindingInspector(props) {
 	var nameEditingState = useState(false), nameEditing = nameEditingState[0], setNameEditing = nameEditingState[1];
 	var nameDraftState = useState({ entity: "", system: "", location: "", issueType: "" });
 	var nameDraft = nameDraftState[0], setNameDraft = nameDraftState[1];
+	var nameNonSubstantiveState = useState(false), nameNonSubstantive = nameNonSubstantiveState[0], setNameNonSubstantive = nameNonSubstantiveState[1];
 	var nameBusyState = useState(false), nameBusy = nameBusyState[0], setNameBusy = nameBusyState[1];
 	var nameNoticeState = useState(""), nameNotice = nameNoticeState[0], setNameNotice = nameNoticeState[1];
 	var formalDecisionState = useState("confirmed"), formalDecision = formalDecisionState[0], setFormalDecision = formalDecisionState[1];
@@ -14410,7 +14695,15 @@ function SakerFindingInspector(props) {
 	var formalNoteState = useState(""), formalNote = formalNoteState[0], setFormalNote = formalNoteState[1];
 	var formalBusyState = useState(false), formalBusy = formalBusyState[0], setFormalBusy = formalBusyState[1];
 	var formalNoticeState = useState(""), formalNotice = formalNoticeState[0], setFormalNotice = formalNoticeState[1];
+	var nameUncertainState = useState(false), nameUncertain = nameUncertainState[0], setNameUncertain = nameUncertainState[1];
+	var formalUncertainState = useState(false), formalUncertain = formalUncertainState[0], setFormalUncertain = formalUncertainState[1];
 	var nameRequest = useRef(""), formalRequest = useRef("");
+	var noteNoticeKeep = useRef(""), nameNoticeKeep = useRef(""), formalNoticeKeep = useRef("");
+	function keepTransientNotice(ref, setter, message) {
+		ref.current = message;
+		setter(message);
+		setTimeout(function () { if (ref.current === message) ref.current = ""; }, 3000);
+	}
 	var historySeq = useRef(0);
 	var historyCurrentRef = useRef({ owner: "", id: "", roundId: "" });
 	historyCurrentRef.current = { owner: owner, id: findingId, roundId: reviewRound };
@@ -14425,14 +14718,18 @@ function SakerFindingInspector(props) {
 		setNoteDraft(data.note?.body || "");
 		setNoteEditing(false);
 		setNoteBusy(false);
-		setNoteNotice("");
+		var kept = noteNoticeKeep.current; noteNoticeKeep.current = "";
+		setNoteNotice(kept);
 	}, [owner, findingId, reviewRound, data.note?.revision]);
 	useEffect(function () {
 		var latest = data.nameLatest && data.nameLatest.name || {};
 		setNameDraft({ entity: latest.entity || "", system: latest.system || "", location: latest.location || "", issueType: latest.issueType || "" });
 		setNameEditing(false);
 		setNameBusy(false);
-		setNameNotice("");
+		var keptName = nameNoticeKeep.current; nameNoticeKeep.current = "";
+		setNameNotice(keptName);
+		setNameUncertain(false);
+		setNameNonSubstantive(false);
 		nameRequest.current = "";
 		setFormalDecision("confirmed");
 		setFormalConfirmed(false);
@@ -14444,34 +14741,98 @@ function SakerFindingInspector(props) {
 		setFormalDisposition("");
 		setFormalNote("");
 		setFormalBusy(false);
-		setFormalNotice("");
+		var keptFormal = formalNoticeKeep.current; formalNoticeKeep.current = "";
+		setFormalNotice(keptFormal);
+		setFormalUncertain(false);
 		formalRequest.current = "";
 	}, [owner, findingId, reviewRound, data.findingRevision, data.nameLatest && data.nameLatest.nameSeq, data.formalReview && data.formalReview.reviewSeq]);
 	function saveNameFields() {
 		if (nameBusy || !data.presentation || data.presentation.editable === false) return;
+		if (nameUncertain) { recheckNameResult(); return; }
 		var requestId = nameRequest.current || ("finding-name-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10));
 		nameRequest.current = requestId;
 		setNameBusy(true); setNameNotice("");
 		Promise.resolve(props.onSaveName && props.onSaveName({
 			findingId: findingId, name: nameDraft,
+			nonSubstantive: nameNonSubstantive === true,
 			expectedFindingRevision: data.findingRevision || data.revision || "",
 			expectedNameRevision: Number(data.nameLatest && data.nameLatest.nameSeq) || 0,
 			requestId: requestId,
 		})).then(function (response) {
 			if (!response || response.ok === false) throw Object.assign(new Error(response && response.error || "名称保存失败"), { code: response && response.code });
 			nameRequest.current = "";
+			setNameUncertain(false);
 			setNameBusy(false); setNameEditing(false);
-			setNameNotice(response.idempotent ? "已取回同一请求的名称结果。" : "名称已保存；原题和正式等级没有改动。");
+			keepTransientNotice(nameNoticeKeep, setNameNotice, response.idempotent ? "已取回同一请求的名称结果。" : "名称已保存；原题和正式等级没有改动。");
 			if (props.onRetry) props.onRetry();
 		}).catch(function (error) {
 			setNameBusy(false);
-			setNameNotice(error && (error.code === "NAME_CONFLICT" || error.code === "name-conflict")
-				? "名称已在另一窗口更新；本地草稿已保留，请刷新后重新核对。"
-				: "名称保存未确认：" + wbErrorText(error));
+			var explicit = !!(error && (error.decided === true || error.code === "NAME_CONFLICT" || error.code === "name-conflict"
+				|| error.code === "PRESENTATION_CONFLICT" || error.code === "SUBSTANTIVE_CHANGE_REQUIRED" || error.code === "command-rejected"));
+			if (explicit) {
+				nameRequest.current = ""; setNameUncertain(false);
+				setNameNotice(error.code === "NAME_CONFLICT" || error.code === "name-conflict"
+					? "名称已在另一窗口更新；本地草稿已保留，请刷新后重新核对。"
+					: "名称未保存：" + wbErrorText(error));
+			} else {
+				setNameUncertain(true);
+				setNameNotice("名称保存结果待核对：" + wbErrorText(error) + "。已保留草稿与请求号，请先核对结果。");
+			}
 		});
+	}
+	function recheckNameResult() {
+		if (nameBusy || !nameRequest.current) return;
+		var requestId = nameRequest.current;
+		var lookupRequest = api("workbench.query", { kind: "findings.name-request",
+			context: { rootId: owner, findingId: findingId, roundId: reviewRound, requestId: requestId } });
+		setNameBusy(true); setNameNotice("正在核对原保存请求与当前名称…");
+		lookupRequest = lookupRequest.catch(function (error) {
+			setNameBusy(false);
+			setNameNotice("核对保存结果失败，仍保持待核对：" + wbErrorText(error));
+			return null;
+		});
+		lookupRequest
+			.then(function (lookup) {
+				if (!lookup) return;
+				if (!lookup || lookup.ok === false) throw Error((lookup && lookup.error) || "保存结果查询失败");
+				var found = lookup.data && lookup.data.found;
+				var record = lookup.data && lookup.data.record;
+				if (!found) {
+					nameRequest.current = ""; setNameUncertain(false); setNameBusy(false);
+					setNameNotice("原请求未找到已提交记录，可核对草稿后重新保存。");
+					return;
+				}
+				return api("workbench.query", { kind: "findings.detail",
+					context: { rootId: owner, findingId: findingId, roundId: reviewRound }, page: { limit: 20 } })
+					.then(function (current) {
+						if (!current || current.ok === false) throw Error((current && current.error) || "当前名称读取失败");
+						var latest = current.data && current.data.nameLatest;
+						if (!latest || !latest.nameSeq) {
+							setNameBusy(false);
+							setNameNotice("原提交结果与当前值尚未核对一致；保持待核对，草稿未丢失。");
+							return;
+						}
+						if (Number(latest.nameSeq) === Number(record.nameSeq)) {
+							nameRequest.current = ""; setNameUncertain(false); setNameBusy(false); setNameEditing(false);
+							keepTransientNotice(nameNoticeKeep, setNameNotice, "已核对同一请求记录与当前值一致，名称已保存。");
+							if (props.onRetry) props.onRetry();
+						} else if (Number(latest.nameSeq) > Number(record.nameSeq)) {
+							nameRequest.current = ""; setNameUncertain(false); setNameBusy(false);
+							keepTransientNotice(nameNoticeKeep, setNameNotice, "原提交已记录为版本 " + record.nameSeq + "，但当前已更新到版本 " + latest.nameSeq + "；未覆盖新值。");
+							if (props.onRetry) props.onRetry();
+						} else {
+							setNameBusy(false);
+							setNameNotice("原请求与当前值相互矛盾；保持待核对，未再次写入。");
+						}
+					});
+			}).catch(function (error) {
+				setNameBusy(false);
+				setNameNotice("核对保存结果失败，仍保持待核对：" + wbErrorText(error));
+			});
 	}
 	function saveFormalDecision() {
 		if (formalBusy || !data.presentation || data.presentation.editable === false) return;
+		if (formalUncertain) { recheckFormalResult(); return; }
 		if (formalDecision === "confirmed" && !formalConfirmed && !formalDisposition) {
 			setFormalNotice("请先勾选“确认问题存在”，或选择有效处置。默认不预选等级。");
 			return;
@@ -14479,6 +14840,15 @@ function SakerFindingInspector(props) {
 		if ((formalSystem === "cvss-v4.0") && !String(formalScore || "").trim()) {
 			setFormalNotice("CVSS v4.0 需要填写已出具的分数；未填分数不会推定为无或中危。");
 			return;
+		}
+		if (formalDecision === "confirmed" && formalConfirmed && !String(formalNote || "").trim()) {
+			setFormalNotice("确认问题事实需要人工依据说明。"); return;
+		}
+		if (formalDecision === "confirmed" && formalSeverity && !String(formalSystem || "").trim()) {
+			setFormalNotice("正式定级需要明确的评级制度。"); return;
+		}
+		if (formalDecision === "confirmed" && formalSeverity && !String(formalRule || "").trim()) {
+			setFormalNotice("正式定级需要制度或规则版本。"); return;
 		}
 		if (formalDecision === "confirmed" && !formalConfirmed && formalDisposition === "excluded" && !formalNote.trim()) {
 			setFormalNotice("排除处置需要写明依据说明。"); return;
@@ -14498,15 +14868,75 @@ function SakerFindingInspector(props) {
 		})).then(function (response) {
 			if (!response || response.ok === false) throw Object.assign(new Error(response && response.error || "人工结论保存失败"), { code: response && response.code });
 			formalRequest.current = "";
+			setFormalUncertain(false);
 			setFormalBusy(false);
-			setFormalNotice(response.idempotent ? "已取回同一请求的人工结论。" : "人工结论已追加保存；历史记录未覆盖。");
+			keepTransientNotice(formalNoticeKeep, setFormalNotice, response.idempotent ? "已取回同一请求的人工结论。" : "人工结论已追加保存；历史记录未覆盖。");
 			if (props.onRetry) props.onRetry();
 		}).catch(function (error) {
 			setFormalBusy(false);
-			setFormalNotice(error && (error.code === "REVIEW_CONFLICT" || error.code === "BASIS_CONFLICT" || error.code === "PRESENTATION_CONFLICT")
-				? "人工结论冲突：原记录或依据已变化；本地选择已保留，请刷新后重新核对。"
-				: "人工结论保存未确认：" + wbErrorText(error));
+			var explicit = !!(error && (error.decided === true || error.code === "command-rejected"
+				|| error.code === "REVIEW_CONFLICT" || error.code === "BASIS_CONFLICT"
+				|| error.code === "PRESENTATION_CONFLICT" || error.code === "INVALID_FORMAL_REVIEW"
+				|| error.code === "INVALID_CVSS" || error.code === "IDENTITY_MISMATCH"));
+			if (explicit) {
+				formalRequest.current = ""; setFormalUncertain(false);
+				setFormalNotice(error.code === "REVIEW_CONFLICT" || error.code === "BASIS_CONFLICT" || error.code === "PRESENTATION_CONFLICT"
+					? "人工结论冲突：原记录或依据已变化；本地选择已保留，请刷新后重新核对。"
+					: "人工结论未保存：" + wbErrorText(error));
+			} else {
+				setFormalUncertain(true);
+				setFormalNotice("人工结论保存结果待核对：" + wbErrorText(error) + "。已保留草稿与请求号，请先核对结果。");
+			}
 		});
+	}
+	function recheckFormalResult() {
+		if (formalBusy || !formalRequest.current) return;
+		var requestId = formalRequest.current;
+		var lookupRequest = api("workbench.query", { kind: "findings.formal-review-request",
+			context: { rootId: owner, findingId: findingId, roundId: reviewRound, requestId: requestId } });
+		setFormalBusy(true); setFormalNotice("正在核对原人工结论请求与当前记录…");
+		lookupRequest = lookupRequest.catch(function (error) {
+			setFormalBusy(false);
+			setFormalNotice("核对人工结论结果失败，仍保持待核对：" + wbErrorText(error));
+			return null;
+		});
+		lookupRequest
+			.then(function (lookup) {
+				if (!lookup) return;
+				if (!lookup || lookup.ok === false) throw Error((lookup && lookup.error) || "人工结论请求查询失败");
+				var found = lookup.data && lookup.data.found;
+				var record = lookup.data && lookup.data.record;
+				if (!found) {
+					formalRequest.current = ""; setFormalUncertain(false); setFormalBusy(false);
+					setFormalNotice("原请求未找到已提交记录，可核对表单后重新保存。");
+					return;
+				}
+				return api("workbench.query", { kind: "findings.detail",
+					context: { rootId: owner, findingId: findingId, roundId: reviewRound }, page: { limit: 20 } })
+					.then(function (current) {
+						if (!current || current.ok === false) throw Error((current && current.error) || "当前人工结论读取失败");
+						var latest = current.data && current.data.formalReview;
+						if (!latest || !latest.reviewSeq) {
+							setFormalBusy(false); setFormalNotice("原提交结果与当前值尚未核对一致；保持待核对。");
+							return;
+						}
+						if (Number(latest.reviewSeq) === Number(record.reviewSeq)) {
+							formalRequest.current = ""; setFormalUncertain(false); setFormalBusy(false);
+							keepTransientNotice(formalNoticeKeep, setFormalNotice, "已核对同一请求记录与当前值一致，人工结论已保存。");
+							if (props.onRetry) props.onRetry();
+						} else if (Number(latest.reviewSeq) > Number(record.reviewSeq)) {
+							formalRequest.current = ""; setFormalUncertain(false); setFormalBusy(false);
+							keepTransientNotice(formalNoticeKeep, setFormalNotice, "原提交已记录为版本 " + record.reviewSeq + "，但当前已更新到版本 " + latest.reviewSeq + "；未覆盖新值。");
+							if (props.onRetry) props.onRetry();
+						} else {
+							setFormalBusy(false);
+							setFormalNotice("原请求与当前值相互矛盾；保持待核对，未再次写入。");
+						}
+					});
+			}).catch(function (error) {
+				setFormalBusy(false);
+				setFormalNotice("核对人工结论结果失败，仍保持待核对：" + wbErrorText(error));
+			});
 	}
 	function saveNote() {
 		if (noteBusy) return;
@@ -14516,7 +14946,7 @@ function SakerFindingInspector(props) {
 			.then(function (response) {
 				if (!response || response.ok === false) throw Object.assign(new Error(response?.error || "备注保存失败"), { code: response?.code });
 				setNoteBusy(false); setNoteEditing(false);
-				setNoteNotice(String(noteDraft || "").trim() ? "备注已保存。" : "备注已清空。");
+				keepTransientNotice(noteNoticeKeep, setNoteNotice, String(noteDraft || "").trim() ? "备注已保存。" : "备注已清空。");
 				if (props.onRetry) props.onRetry();
 			})
 			.catch(function (error) {
@@ -14682,9 +15112,11 @@ function SakerFindingInspector(props) {
 									return h("option", { key: key, value: key }, SAKER_FORMAL_SEVERITY_LABELS[key]);
 								}))),
 						h("label", { className: "saker-wb-sub" }, "评级规则来源",
-							h("select", { "aria-label": "评级规则来源", value: formalSystem, disabled: formalBusy || (data.presentation && data.presentation.editable === false),
-								onChange: function (event) { setFormalSystem(event.target.value); }, style: { display: "block", width: "100%" } },
-								h("option", { value: "" }, "未选择规则来源"),
+							h("input", { "aria-label": "评级规则来源", list: "saker-rating-system-options", value: formalSystem, maxLength: 80,
+								placeholder: "例如：校规甲 / 组织自定义规则 / cvss-v4.0",
+								disabled: formalBusy || (data.presentation && data.presentation.editable === false),
+								onChange: function (event) { setFormalSystem(event.target.value); }, style: { display: "block", width: "100%" } }),
+							h("datalist", { id: "saker-rating-system-options" },
 								h("option", { value: "cvss-v4.0" }, "CVSS v4.0（由已出具分数核对区间）"),
 								h("option", { value: "custom" }, "组织自定义规则"))),
 						h("div", { className: "saker-wb-formgrid" },
@@ -14701,7 +15133,7 @@ function SakerFindingInspector(props) {
 						formalNotice ? h("div", { className: "saker-wb-callout", role: "status" }, formalNotice) : null,
 						h("div", { className: "saker-wb-row" },
 							h("button", { type: "button", className: "saker-wb-btn primary", disabled: formalBusy || (data.presentation && data.presentation.editable === false),
-								onClick: saveFormalDecision }, formalBusy ? "保存中…" : "保存人工结论"),
+								onClick: saveFormalDecision }, formalBusy ? "保存中…" : (formalUncertain ? "核对人工结论结果" : "保存人工结论")),
 							h("button", { type: "button", className: "saker-wb-btn", disabled: formalBusy || (data.presentation && data.presentation.editable === false),
 								onClick: function () { setFormalDecision("confirmed"); setFormalConfirmed(false); setFormalSeverity(""); setFormalSystem(""); setFormalScore(""); setFormalVector(""); setFormalRule(""); setFormalDisposition(""); setFormalNote(""); setFormalNotice(""); } }, "清空表单"))),
 					(data.formalHistory || []).length ? h("div", { className: "saker-wb-linklist", "data-saker-formal-history": "1" },
@@ -14785,9 +15217,13 @@ function SakerFindingInspector(props) {
 				h("label", { className: "saker-wb-field" }, "问题类型", h("input", { "aria-label": "问题类型", value: nameDraft.issueType || "", maxLength: 200,
 					onChange: function (event) { setNameDraft(Object.assign({}, nameDraft, { issueType: event.target.value })); } }))),
 			h("p", { className: "saker-wb-sub" }, "实时预览："), h("p", { className: "saker-wb-summary", "data-saker-name-preview": "1" }, previewTitle),
+			h("label", { className: "saker-wb-sub" },
+				h("input", { type: "checkbox", "aria-label": "仅纠正错字或别名（不影响定级依据）", checked: nameNonSubstantive,
+					onChange: function (event) { setNameNonSubstantive(event.target.checked); } }),
+				" 仅纠正错字或别名（不改变责任主体时不影响已确认等级）"),
 			nameNotice ? h("div", { className: "saker-wb-callout", role: "status" }, nameNotice) : null,
 			h("div", { className: "saker-wb-row" },
-				h("button", { type: "button", className: "saker-wb-btn primary", disabled: nameBusy, onClick: saveNameFields }, nameBusy ? "保存中…" : "保存名称"),
+				h("button", { type: "button", className: "saker-wb-btn primary", disabled: nameBusy, onClick: saveNameFields }, nameBusy ? "保存中…" : (nameUncertain ? "核对名称保存结果" : "保存名称")),
 				h("button", { type: "button", className: "saker-wb-btn", disabled: nameBusy, onClick: function () { setNameEditing(false); setNameNotice(""); } }, "取消"))) : null;
 		var formalSummary = data.formalReview ? h("p", { className: "saker-wb-sub" }, "最近人工结论：" + (data.formalReview.decision === "confirmed" ? "已确认" : data.formalReview.decision === "revoked" ? "已撤销" : data.formalReview.decision === "insufficient" ? "依据不足" : "已覆盖")
 			+ (data.formalReview.ruleVersion ? " · 规则 " + data.formalReview.ruleVersion : " · 规则来源未记录")
@@ -15288,7 +15724,7 @@ function SakerFindingDetail(props) {
 	return h("div", { className: "saker-wb-card", style: { marginTop: "12px" } },
 		h("div", { className: "saker-wb-row", style: { alignItems: "flex-start" } },
 			h("div", { style: { flex: 1, minWidth: 0 } }, h("h3", { style: { margin: 0, overflowWrap: "anywhere" } }, sakerSafeFindingText(data.displayTitle || sakerFindingDisplayTitle(data))),
-				h("div", { className: "saker-wb-sub" }, (data.findingId || props.selected) + " · " + (data.target || "无目标"))),
+				h("div", { className: "saker-wb-sub" }, (data.findingId || props.selected) + " · " + sakerSafeFindingText(data.target || "无目标"))),
 			h("button", { className: "saker-wb-btn", onClick: props.onClose }, "关闭")),
 		state.loading ? "读取中…" : h("div", null,
 			state.error ? h("div", { className: "saker-wb-error", role: "alert" },
@@ -15303,19 +15739,19 @@ function SakerFindingDetail(props) {
 					h("span", { className: "saker-wb-sub" }, "依据 " + refs.length + " 条 · 复测 " + retests.length + " 次")),
 				data.presentation && data.presentation.originalTitle && data.presentation.originalTitle !== data.displayTitle
 					? h("p", { className: "saker-wb-sub" }, "原题：" + sakerSafeFindingText(data.presentation.originalTitle)) : null,
-				h("p", { style: { margin: "4px 0" } }, data.summary || ""),
+				h("p", { style: { margin: "4px 0" } }, sakerSafeFindingText(data.summary || "")),
 				h("div", { className: "saker-wb-row", style: { flexWrap: "wrap", margin: "8px 0" } },
 					props.onOpenConversation ? h("button", { className: "saker-wb-btn", onClick: props.onOpenConversation }, "返回原会话") : null,
 			h("button", { className: "saker-wb-btn", disabled: data.attribution?.archived === true,
 				title: data.attribution?.archived === true ? "历史轮次只读，不能从旧轮发起复测" : "",
 				onClick: props.onRetest }, "发起复测"),
 					props.onOpenEvidence && receipts[0] ? h("button", { className: "saker-wb-btn", onClick: function () { props.onOpenEvidence({ id: receipts[0].id, kind: "request" }); } }, "打开首条原件") : null),
-				data.description ? h("div", null, h("h4", null, "结论与影响"), h("p", null, data.description), data.impact ? h("p", null, data.impact) : null) : null,
-				data.poc ? h("div", null, h("h4", null, "复现过程"), h("pre", null, data.poc)) : null,
-				data.evidence ? h("div", null, h("h4", null, "证据说明"), h("p", null, data.evidence)) : null,
+				data.description ? h("div", null, h("h4", null, "结论与影响"), h("p", null, sakerSafeFindingText(data.description)), data.impact ? h("p", null, sakerSafeFindingText(data.impact)) : null) : null,
+				data.poc ? h("div", null, h("h4", null, "复现过程"), h("pre", null, maskSecrets(data.poc))) : null,
+				data.evidence ? h("div", null, h("h4", null, "证据说明"), h("p", null, sakerSafeFindingText(data.evidence))) : null,
 				data.requestPacket || data.responsePacket ? h("div", null, h("h4", null, "请求 / 响应原文（秘密已遮蔽）"),
-					data.requestPacket ? h("pre", null, data.requestPacket) : null,
-					data.responsePacket ? h("pre", null, data.responsePacket) : null) : null,
+					data.requestPacket ? h("pre", null, maskSecrets(data.requestPacket)) : null,
+					data.responsePacket ? h("pre", null, maskSecrets(data.responsePacket)) : null) : null,
 				h("h4", null, "依据引用"), refs.length ? h("div", { style: { display: "grid", gap: "8px" } }, refs.map(function (ref, index) {
 					var match = receipts.find(function (receipt) { return String(receipt.requestId) === String(ref.id); });
 					return h("div", { key: String(ref.id || index), className: "saker-wb-row" },
@@ -15335,7 +15771,7 @@ function SakerFindingDetail(props) {
 				h("h4", null, "复测历史"), retests.length ? h("div", { style: { display: "grid", gap: "8px" } }, retests.map(function (item, index) {
 					return h("div", { key: String(item.id || index), className: "saker-wb-card", style: { margin: 0 } },
 						h("div", { className: "saker-wb-sub" }, item.at ? wbTime(item.at) : "时间未知"),
-						h("p", { style: { margin: "4px 0" } }, item.note || item.result || "无说明"));
+						h("p", { style: { margin: "4px 0" } }, sakerSafeFindingText(item.note || item.result || "无说明")));
 				})) : h("p", { className: "saker-wb-sub" }, "还没有复测记录。")) : null));
 }
 function SakerListToolbar(props) {
@@ -16837,6 +17273,7 @@ function SakerKnowledgePage(props) {
 			var current = results[1] && results[1].status === "fulfilled" ? results[1].value : null;
 			var view = current && current.ok !== false ? current.settingsView : null;
 			var knowledge = view ? applyKnowledgeView(view, target) : null;
+			if (view && view.settingsRevision !== undefined) publishTaskSettingsRevision(target, view.settingsRevision);
 			var confirmedSaved = !!result && result.status === "committed" && result.settingsView;
 			if (knowledge) {
 				var effective = (knowledge.state === "on") === (pending.desiredEnabled === true)
@@ -16915,6 +17352,8 @@ function SakerKnowledgePage(props) {
 				setPrefError("");
 				setPrefNotice(value.noChange ? "资料权限没有变化。" : "已保存本会话资料权限；只影响该会话后续模型请求。");
 			}
+			setPrefBusy(false);
+			publishTaskSettingsRevision(target, view.settingsRevision);
 		}).catch(function (failure) {
 			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
 			// A missing response is uncertain, not proof that nothing was written.

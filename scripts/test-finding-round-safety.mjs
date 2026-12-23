@@ -43,9 +43,13 @@ try {
     saveFindingFormalReview(store, {
       rootId, findingId: first.id, roundId: round1, requestId: 't12-review-round-0001',
       expectedFindingRevision: first.updatedAt, expectedHeadSeq: 0,
-      decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'custom',
+      decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: '校规甲', ruleVersion: '1',
       basisNote: '第一轮人工复核',
     })
+    store.db.prepare('UPDATE saker_finding_names SET created_at=? WHERE session_id=? AND finding_id=? AND round_id=?')
+      .run(new Date(t1 + 100).toISOString(), rootId, first.id, round1)
+    store.db.prepare('UPDATE saker_finding_formal_reviews SET created_at=? WHERE session_id=? AND finding_id=? AND round_id=?')
+      .run(new Date(t1 + 200).toISOString(), rootId, first.id, round1)
     saveFindingNote(store, { sessionId: rootId, roundId: round1, findingId: first.id,
       body: '第一轮备注', expectedRevision: 0 })
     updateTaskProgress(store, rootId, { cancelled: true })
@@ -65,7 +69,7 @@ try {
     saveFindingFormalReview(store, {
       rootId, findingId: first.id, roundId: round2, requestId: 't12-review-round-0002',
       expectedFindingRevision: second.updatedAt, expectedHeadSeq: 1,
-      decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'custom',
+      decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '1',
       basisNote: '第二轮人工复核',
     })
     saveFindingNote(store, { sessionId: rootId, roundId: round2, findingId: first.id,
@@ -147,6 +151,7 @@ try {
     const legacy = registerFinding(legacyStore, rootId, 'pentest', {
       title: '旧记录原题', severity: 'medium', target: 'https://legacy.example', description: '原始依据',
     })
+    legacyStore.db.prepare('DELETE FROM saker_finding_meta WHERE session_id=? AND finding_id=?').run(rootId, legacy.id)
     const beforeFinding = legacyStore.db.prepare('SELECT * FROM findings WHERE session_id=? AND id=?').get(rootId, legacy.id)
     const beforeCounts = {
       meta: legacyStore.db.prepare('SELECT COUNT(*) AS n FROM saker_finding_meta WHERE session_id=?').get(rootId).n,
@@ -157,9 +162,15 @@ try {
       const list = workbenchQuery({}, legacyStore, {
         kind: 'findings.list', context: { rootId }, filter: {}, page: { limit: 50 },
       })
-      assert.equal(list.page.total, 1)
-      assert.equal(list.data[0].reviewState, 'review')
-      assert.equal(list.data[0].finalSeverity, null)
+      assert.equal(list.page.total, 0, 'missing source metadata must not be promoted to formal')
+      const all = workbenchQuery({}, legacyStore, {
+        kind: 'findings.list', context: { rootId }, filter: { source: 'all' }, page: { limit: 50 },
+      })
+      assert.equal(all.page.total, 1)
+      assert.equal(all.data[0].sourceKind, 'unverified')
+      assert.equal(all.data[0].reviewState, 'review')
+      assert.equal(all.data[0].finalSeverity, null)
+      assert.equal(all.summary.unverified, 1)
       const dashboard = workbenchQuery({}, legacyStore, {
         kind: 'dashboard.summary', context: { timezone: 'UTC', rootId },
       })

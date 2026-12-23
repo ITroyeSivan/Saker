@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
+import { testTempRoot } from './lib/test-temp-root.mjs'
 
 const source = fs.readFileSync(new URL('../src/client/index.js', import.meta.url), 'utf8')
 const patched = source
@@ -9,7 +11,7 @@ const patched = source
   .replace('var SAKER_WB_CSS = __SAKER_WB_CSS__;', 'var SAKER_WB_CSS = "";')
   .replace('var SAKER_DESIGN_CSS = __SAKER_DESIGN_CSS__;', 'var SAKER_DESIGN_CSS = "";')
   .replace('function api(endpoint, payload) {', 'function api(endpoint, payload) { return globalThis.__TestApi(endpoint, payload);')
-  .replace('module.exports = { name:', 'globalThis.__FindingUi = { SakerFindingsTable, SakerOverviewSeveritySummary, SakerFindingInspector, SakerFindingDetail, mdReport, mdTable, mdOverview, jsonReport, htmlReport, sakerFindingDisplayTitle, sakerFindingSeverityLabel, sakerFindingReviewLabel, maskSecrets }; module.exports = { name:')
+  .replace('module.exports = { name:', 'globalThis.__FindingUi = { StatsPanel, SakerFindingsTable, SakerOverviewSeveritySummary, SakerFindingInspector, SakerFindingDetail, ModePage, mdReport, mdTable, mdOverview, jsonReport, htmlReport, sakerFindingDisplayTitle, sakerFindingSeverityLabel, sakerFindingReviewLabel, maskSecrets }; module.exports = { name:')
 
 class Hooks {
   constructor() { this.cells = []; this.cursor = 0; this.pending = []; }
@@ -181,6 +183,13 @@ await test('findings table renders one canonical title, formal grade, main state
   assert.equal(selected, 2, 'evidence button does not also open row')
   evidenceButtons[1].props.onKeyDown({ key: ' ', stopPropagation() {} })
   assert.equal(opened, 1)
+  const beforeSpace = selected
+  rowsDom[0].props.onKeyDown({ key: ' ', target: rowsDom[0], currentTarget: rowsDom[0], preventDefault() {}, stopPropagation() {} })
+  assert.equal(selected, beforeSpace + 1, 'Space selects exactly once')
+  const beforeEnter = selected
+  rowsDom[0].props.onKeyDown({ key: 'Enter', target: rowsDom[0], currentTarget: rowsDom[0], preventDefault() {}, stopPropagation() {} })
+  assert.equal(selected, beforeEnter + 1, 'Enter selects exactly once')
+  assert.equal(opened, 1, 'row action buttons never also open the row')
 })
 
 await test('overview severity summary and state chips drill with formal source and complete filters', () => {
@@ -227,6 +236,13 @@ await test('finding inspector edits canonical name with live preview and appends
   assert(text.includes('编辑名称'))
   findButton(tree, '编辑名称').props.onClick()
   tree = page.render()
+  const editor = nodes(tree).find(node => node.props && node.props['data-saker-name-editor'] === '1')
+  assert(editor)
+  editor.props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
+  tree = page.render()
+  assert.equal(savedName, null, 'Esc closes name editor without writing')
+  findButton(tree, '编辑名称').props.onClick()
+  tree = page.render()
   let entity = findInput(tree, '单位名称')
   assert(entity)
   entity.props.onChange({ target: { value: '新单位' } })
@@ -251,19 +267,20 @@ await test('finding inspector edits canonical name with live preview and appends
   findInput(tree, '正式等级').props.onChange({ target: { value: 'high' } })
   findInput(tree, '评级规则来源').props.onChange({ target: { value: 'cvss-v4.0' } })
   findInput(tree, '正式评分').props.onChange({ target: { value: '7.8' } })
+  findInput(tree, '规则版本').props.onChange({ target: { value: '4.0' } })
   findInput(tree, '人工依据说明').props.onChange({ target: { value: '人工复核确认' } })
   tree = page.render()
   findButton(tree, '保存人工结论').props.onClick()
   await flush(10)
   tree = page.render()
   assert(savedFormal && savedFormal.issueConfirmed === true && savedFormal.formalSeverity === 'high'
-    && savedFormal.ratingSystem === 'cvss-v4.0' && savedFormal.ratingScore === '7.8')
+    && savedFormal.ratingSystem === 'cvss-v4.0' && savedFormal.ratingScore === '7.8' && savedFormal.ruleVersion === '4.0')
   assert(savedFormal.requestId && savedFormal.requestId.length >= 8)
   assert(textOf(tree).includes('人工结论已追加保存'))
   page.hooks.unmount()
 })
 
-await test('T10 inspector keeps local draft on uncertain save and retries with the same request id', async () => {
+await test('T10 inspector keeps local draft and verifies by request id without replaying the write', async () => {
   const data = presentationRow('inspector-lost', { presentation: { displayTitle: '星河学院-教务系统-成绩导出功能处存在信息泄露漏洞',
     originalTitle: '原始标题', finalSeverity: null, finalSeverityLabel: '未定级', reviewState: 'review', reviewStateLabel: '待复核',
     titleState: 'confirmed', reasonCode: 'no-formal-review', deliveryState: 'incomplete', deliveryLabel: '待补齐' },
@@ -271,11 +288,32 @@ await test('T10 inspector keeps local draft on uncertain save and retries with t
     formalReview: null, formalHistory: [], reviewHistory: [], reviewHead: null, reviewHeadNote: '', note: { body: '', revision: 0 },
     evidenceRefs: [], evidenceReferences: [], verificationBasis: [], receipts: [], receiptTotal: 0, retests: [], summary: '',
     description: '', target: 'https://fixture.example', updatedAt: '2026-12-22T10:20:00.000Z' } })
-  const nameCalls = [], formalCalls = []
+  const nameCalls = [], formalCalls = [], queries = []
   let rejectName = true, rejectFormal = true
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint !== 'workbench.query') throw Error('unexpected api ' + endpoint)
+    queries.push(payload.kind)
+    if (payload.kind === 'findings.name-request')
+      return { ok: true, data: { found: true, requestId: payload.context.requestId,
+        record: { nameSeq: 2, name: { entity: '草稿单位', system: '教务系统', location: '成绩导出功能', issueType: '信息泄露漏洞' } } } }
+    if (payload.kind === 'findings.detail')
+      return { ok: true, data: { nameLatest: { nameSeq: 2 }, formalReview: { reviewSeq: 1 } } }
+    if (payload.kind === 'findings.formal-review-request')
+      return { ok: true, data: { found: true, requestId: payload.context.requestId,
+        record: { reviewSeq: 1, decision: 'confirmed', formalSeverity: 'high' } } }
+    throw Error('unexpected query ' + payload.kind)
+  }
+  let retryCount = 0
   const props = {
     selected: { id: 'inspector-lost', rootId: 's1' }, state: { data }, tab: 'summary',
-    onRetry() {}, onClose() {}, onTab() {},
+    onRetry() {
+      retryCount += 1
+      props.state = { data: {
+        ...data,
+        nameLatest: { nameSeq: 2, name: { entity: '草稿单位', system: '教务系统', location: '成绩导出功能', issueType: '信息泄露漏洞' } },
+        formalReview: retryCount >= 2 ? { reviewSeq: 1, decision: 'confirmed', formalSeverity: 'high' } : data.formalReview,
+      } }
+    }, onClose() {}, onTab() {},
     onSaveName: async payload => {
       nameCalls.push(payload)
       if (rejectName) { rejectName = false; throw new Error('连接中断：未取得保存回包') }
@@ -296,36 +334,41 @@ await test('T10 inspector keeps local draft on uncertain save and retries with t
   findButton(tree, '保存名称').props.onClick()
   await flush(10)
   tree = page.render()
-  assert(textOf(tree).includes('名称保存未确认：连接中断'))
+  assert(textOf(tree).includes('名称保存结果待核对：连接中断'))
   assert(!textOf(tree).includes('名称已保存；原题'))
   assert.equal(findInput(tree, '单位名称').props.value, '草稿单位', 'uncertain save keeps the local draft')
-  assert.equal(findButton(tree, '保存名称').props.disabled, false)
-  findButton(tree, '保存名称').props.onClick()
-  await flush(10)
+  assert(findButton(tree, '核对名称保存结果'))
+  assert.equal(findButton(tree, '核对名称保存结果').props.disabled, false)
+  findButton(tree, '核对名称保存结果').props.onClick()
+  await flush(14)
   tree = page.render()
-  assert.equal(nameCalls.length, 2)
-  assert.equal(nameCalls[1].requestId, nameCalls[0].requestId, 'retry reuses the idempotency request id')
-  assert(textOf(tree).includes('已取回同一请求的名称结果'))
+  tree = page.render()
+  assert.equal(nameCalls.length, 1, 'uncertain response must not replay the write')
+  assert.deepEqual(queries.slice(0, 2), ['findings.name-request', 'findings.detail'])
+  assert(textOf(tree).includes('已核对同一请求记录与当前值一致，名称已保存'))
 
   findButton(tree, '人工正式定级与历史').props.onClick()
   props.tab = 'history'
   tree = page.render()
   findInput(tree, '确认问题存在').props.onChange({ target: { checked: true } })
   findInput(tree, '正式等级').props.onChange({ target: { value: 'high' } })
-  findInput(tree, '评级规则来源').props.onChange({ target: { value: 'custom' } })
+  findInput(tree, '评级规则来源').props.onChange({ target: { value: '校规甲' } })
+  findInput(tree, '规则版本').props.onChange({ target: { value: '1' } })
   findInput(tree, '人工依据说明').props.onChange({ target: { value: '保留草稿的人工复核依据' } })
   tree = page.render()
   findButton(tree, '保存人工结论').props.onClick()
   await flush(10)
   tree = page.render()
-  assert(textOf(tree).includes('人工结论保存未确认：连接中断'))
+  assert(textOf(tree).includes('人工结论保存结果待核对：连接中断'))
   assert.equal(findInput(tree, '人工依据说明').props.value, '保留草稿的人工复核依据')
-  findButton(tree, '保存人工结论').props.onClick()
-  await flush(10)
+  assert(findButton(tree, '核对人工结论结果'))
+  findButton(tree, '核对人工结论结果').props.onClick()
+  await flush(14)
   tree = page.render()
-  assert.equal(formalCalls.length, 2)
-  assert.equal(formalCalls[1].requestId, formalCalls[0].requestId)
-  assert(textOf(tree).includes('已取回同一请求的人工结论'))
+  tree = page.render()
+  assert.equal(formalCalls.length, 1, 'uncertain response must not replay the write')
+  assert.deepEqual(queries.slice(-2), ['findings.formal-review-request', 'findings.detail'])
+  assert(textOf(tree).includes('已核对同一请求记录与当前值一致，人工结论已保存'))
   page.hooks.unmount()
 })
 
@@ -349,7 +392,7 @@ await test('exports keep original grade, formal grade and review state distinct 
   assert(table.includes('原评级'))
   assert(table.includes('正式等级'))
   assert(table.includes('复核状态'))
-  assert(table.includes('| 2 | 示例学院-系统待补-位置待补-问题类型待补 | 中危 | 未定级 | 待复核 |'))
+  assert(table.includes('| 2 | 示例学院-系统待补-位置待补-问题类型待补 | 中危 | 未定级 | - | 待复核 |'))
   assert(!table.includes('| 中危 | 中危 |'))
   const overview = Ui.mdOverview({ targetLabel: '验收范围', version: 'r1', scope: 'root-1' }, {}, [confirmed, pending], 'pentest')
   assert(overview.includes('正式等级（仅已确认且未解决）：严重 0 / 高危 1 / 中危 0 / 低危 0 / 无 0'))
@@ -384,6 +427,379 @@ await test('exports keep original grade, formal grade and review state distinct 
   assert(textOf(detail).includes('正式等级：高危'))
   assert(textOf(detail).includes('原判：高危'))
   assert(!textOf(detail).includes('原判断已验证'))
+})
+
+await test('overview summary never turns an unreadable grade into an exact zero and groups mixed rating systems', () => {
+  const incomplete = Ui.SakerOverviewSeveritySummary({
+    verifiedGroups: [{ severity: 'critical', total: null }, { severity: 'high', total: null },
+      { severity: 'medium', total: null }, { severity: 'low', total: null }, { severity: 'none', total: null }],
+    reviewSummary: { sourceComplete: true, gradeComplete: false, states: { unknown: 1, confirmed: 1 } },
+    complete: false, gradesCombinable: true, gradeGroups: [],
+  })
+  const incompleteText = textOf(incomplete)
+  assert(incompleteText.includes('等级统计不完整'))
+  assert(!incompleteText.includes('已确认 高危 0 条'))
+  assert(!nodes(incomplete).some(node => node.props && node.props['aria-label'] === '已确认 高危 0 条'))
+  const sourceFailed = Ui.SakerOverviewSeveritySummary({
+    verifiedGroups: [],
+    reviewSummary: { sourceComplete: false, gradeComplete: false, states: { review: 0, confirmed: 0 } },
+    complete: false, gradesCombinable: true, gradeGroups: [],
+  })
+  assert(textOf(sourceFailed).includes('来源元数据读取失败'))
+  assert(textOf(sourceFailed).includes('统计暂不可用'))
+  const mixed = Ui.SakerOverviewSeveritySummary({
+    verifiedGroups: [],
+    reviewSummary: { sourceComplete: true, gradeComplete: true, states: { confirmed: 2, review: 0 },
+      gradesCombinable: false, gradeGroups: [
+        { ratingSystem: '校规甲', ruleVersion: '1', grades: { critical: 0, high: 1, medium: 0, low: 0, none: 0 } },
+        { ratingSystem: 'cvss-v4.0', ruleVersion: '4.0', grades: { critical: 0, high: 1, medium: 0, low: 0, none: 0 } },
+      ] },
+    complete: true, gradesCombinable: false, gradeGroups: [
+      { ratingSystem: '校规甲', ruleVersion: '1', grades: { critical: 0, high: 1, medium: 0, low: 0, none: 0 } },
+      { ratingSystem: 'cvss-v4.0', ruleVersion: '4.0', grades: { critical: 0, high: 1, medium: 0, low: 0, none: 0 } },
+    ],
+  })
+  const mixedText = textOf(mixed)
+  assert(mixedText.includes('校规甲') && mixedText.includes('cvss-v4.0'))
+  assert(mixedText.includes('不可合算'))
+  assert(!mixedText.includes('已确认 高危 2 条'))
+})
+
+await test('exports mask phone/email/credentials in every format and keep a 553-char title tail', () => {
+  const longTitle = '星'.repeat(547) + '信息泄露漏洞'
+  const sensitive = presentationRow('sensitive-export', {
+    presentation: {
+      displayTitle: longTitle + ' 联系 13800138000 demo@example.org Authorization: Bearer SECRET',
+      originalTitle: '联系人 13800138000 demo@example.org Authorization: Bearer SECRET',
+      ratingSystem: '校规甲', ruleVersion: '1',
+    },
+    row: { title: '联系人 13800138000 demo@example.org Authorization: Bearer SECRET', seq: 7 },
+  })
+  sensitive.seq = 7
+  const md = Ui.mdReport(sensitive, 'pentest')
+  const table = Ui.mdTable([sensitive], '发现清单', 'pentest')
+  const overview = Ui.mdOverview({ targetLabel: '范围', version: 'r1', scope: 's' }, {}, [sensitive], 'pentest')
+  const html = Ui.htmlReport({ targetLabel: '范围', version: 'r1', scope: 's' }, {}, [sensitive], 'pentest')
+  const json = Ui.jsonReport({ targetLabel: '范围', version: 'r1', scope: 's' }, {}, [sensitive], 'pentest')
+  for (const output of [md, table, overview, html, json]) {
+    assert(!output.includes('13800138000'))
+    assert(!output.includes('demo@example.org'))
+    assert(!output.includes('SECRET'))
+  }
+  for (const output of [md, table, overview, html]) assert(output.includes('信息泄露漏洞'))
+  assert(table.includes(longTitle))
+  const parsed = JSON.parse(json)
+  assert(parsed.findings[0].title.includes('信息泄露漏洞'))
+  assert(parsed.findings[0].ratingSystem === '校规甲')
+  assert(parsed.findings[0].ruleVersion === '1')
+})
+
+function modePageRow(i, revision = 'v1') {
+  return {
+    seq: i, id: 'id-' + i, findingId: 'id-' + i, sessionId: 's1', roundId: 's1:1', revision,
+    updatedAt: '2026-12-22T10:20:00.000Z', createdAt: '2026-12-22T10:20:00.000Z',
+    title: '原题 ' + i, severity: 'high', status: 'pending',
+    presentation: {
+      findingId: 'id-' + i, sessionId: 's1', entityKey: '["saker.finding","s1","id-' + i + '"]',
+      snapshotKey: '["saker.finding","s1","id-' + i + '","s1:1","' + revision + '"]',
+      revision, sourceKind: 'formal', recordType: 'issue', displayTitle: '星河学院-教务系统-导出' + i + '处存在信息泄露漏洞',
+      titleState: 'confirmed', originalTitle: '原题 ' + i, originalSeverity: 'high', originalSeverityLabel: '高危',
+      finalSeverity: 'high', finalSeverityLabel: '高危', reviewState: 'confirmed', reviewStateLabel: '已确认',
+      referenceState: 'available', referenceLabel: '可查看', deliveryState: 'ready', deliveryLabel: '可交付',
+      ratingSystem: '校规甲', ruleVersion: '1', editable: true,
+    },
+  }
+}
+
+await test('ModePage export uses one stable snapshot, aborts partial/invalid pages and revalidates before download', async () => {
+  let scenario = 'stable'
+  const calls = []
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint !== 'findings.list') return { ok: true }
+    calls.push(payload.pageSize === 100 ? payload.page : 'list')
+    if (payload.pageSize !== 100) {
+      const rows = Array.from({ length: 20 }, (_, index) => modePageRow(index + 1))
+      return { ok: true, query: { revision: 'v1' }, list: { rows, total: 163, page: 1, pages: 4, pageSize: 50 },
+        stats: { total: 163 }, counts: {}, meta: {} }
+    }
+    if (payload.page === 2 && scenario === 'throw') throw new Error('simulated second page failure')
+    if (payload.page === 2 && scenario === 'error-object') return { ok: false, error: 'simulated business failure' }
+    if (payload.page === 2 && scenario === 'missing-list') return { ok: true, revision: 'v1' }
+    if (payload.page === 2 && scenario === 'missing-version')
+      return { ok: true, list: { rows: Array.from({ length: 63 }, (_, i) => modePageRow(101 + i)), total: 163, page: 2, pages: 2 } }
+    if (payload.page === 2 && scenario === 'empty-page')
+      return { ok: true, revision: 'v1', list: { rows: [], total: 163, page: 2, pages: 2 } }
+    if (scenario === 'duplicate' && payload.page === 2)
+      return { ok: true, revision: 'v1', completeness: { sourceComplete: true, gradeComplete: true },
+        list: { rows: [modePageRow(100), ...Array.from({ length: 62 }, (_, i) => modePageRow(101 + i))],
+          total: 163, page: 2, pages: 2 } }
+    if (scenario === 'drift' && payload.page === 2)
+      return { ok: true, revision: 'v2', completeness: { sourceComplete: true, gradeComplete: true },
+        list: { rows: Array.from({ length: 63 }, (_, i) => modePageRow(101 + i, 'v2')),
+          total: 163, page: 2, pages: 2 } }
+    if (scenario === 'revoked' && payload.page === 1) return { ok: false, error: '访问权已撤回' }
+    const rows = payload.page === 1 ? Array.from({ length: 100 }, (_, i) => modePageRow(i + 1))
+      : Array.from({ length: 63 }, (_, i) => modePageRow(101 + i))
+    return { ok: true, revision: 'v1', completeness: { sourceComplete: true, gradeComplete: true },
+      list: { rows, total: 163, page: payload.page, pages: 2 } }
+  }
+  const page = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  await flush(20); page.render()
+  const findAction = (tree, label) => nodes(tree).find(node =>
+    textOf(node).trim() === label && node.props && typeof node.props.onClick === 'function')
+  const openExport = () => {
+    let tree = page.render()
+    const menu = findAction(tree, '导出 ▾')
+    assert(menu, 'export menu exists')
+    menu.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } })
+    tree = page.render()
+    const pop = nodes(tree).find(node => node.props && Array.isArray(node.props.items))
+    const item = pop && pop.props.items.find(entry => entry.label === '全部（表格）')
+    assert(item, 'export all item exists')
+    return item
+  }
+  openExport().onClick()
+  await flush(40)
+  let tree = page.render()
+  assert(nodes(tree).some(node => node.props && node.props['aria-label'] === '报告预览'), 'stable export opens preview')
+  let dialogText = textOf(nodes(tree).find(node => node.props && node.props['aria-label'] === '报告预览'))
+  assert(dialogText.includes('信息泄露漏洞'))
+  scenario = 'revoked'
+  const downloadBtn = findAction(tree, '下载')
+  assert(downloadBtn)
+  downloadBtn.props.onClick()
+  await flush(30)
+  tree = page.render()
+  assert(!nodes(tree).some(node => node.props && node.props['aria-label'] === '报告预览'), 'stale preview is closed')
+  assert(textOf(tree).includes('预览已失效'))
+  page.hooks.unmount()
+  for (const bad of ['drift', 'duplicate', 'throw', 'error-object', 'missing-list', 'missing-version', 'empty-page']) {
+    scenario = bad
+    const p = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+    await flush(20); p.render()
+    let t = p.render()
+    const menu = findAction(t, '导出 ▾')
+    menu.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } })
+    t = p.render()
+    const pop = nodes(t).find(node => node.props && Array.isArray(node.props.items))
+    const item = pop && pop.props.items.find(entry => entry.label === '全部（表格）')
+    assert(item, 'export all item exists')
+    item.onClick()
+    await flush(40)
+    t = p.render()
+    assert(!nodes(t).some(node => node.props && node.props['aria-label'] === '报告预览'), bad)
+    assert(textOf(t).includes(bad === 'duplicate' ? '重复记录' : bad === 'drift' ? '结果版本发生变化'
+      : bad === 'throw' ? 'simulated second page failure'
+      : bad === 'error-object' ? 'simulated business failure' : bad === 'missing-list' ? '缺少 list.rows'
+        : bad === 'missing-version' ? '缺少查询版本' : '数量异常'), bad)
+    p.hooks.unmount()
+  }
+})
+
+await test('ModePage grouped view renders formal summary stats without legacy bySeverity fields', async () => {
+  const rows = [modePageRow(1), modePageRow(2)]
+  sandbox.__TestApi = async (endpoint) => {
+    if (endpoint === 'findings.list') {
+      return { ok: true, query: { revision: 'group-v1', at: '2026-12-24T00:00:00.000Z' },
+        list: { rows, total: 2, page: 1, pages: 1, pageSize: 50 },
+        stats: { total: 2, bySeverity: { critical: 0, high: 0, medium: 0, low: 0, none: 0 },
+          byStatus: { review: 2, 'needs-grade': 0, confirmed: 0, excluded: 0, fixed: 0, unknown: 0, info: 0 } },
+        counts: {}, meta: {} }
+    }
+    if (endpoint === 'findings.groups') {
+      return { ok: true, query: { revision: 'group-v1', at: '2026-12-24T00:00:00.000Z' },
+        groups: [{ target: 'https://fixture.example', count: 2, items: rows }],
+        stats: { total: 2, formal: 2, states: { review: 2, 'needs-grade': 0, confirmed: 0, excluded: 0, fixed: 0, unknown: 0, info: 0 },
+          grades: { critical: 0, high: 0, medium: 0, low: 0, none: 0 } } }
+    }
+    return { ok: true }
+  }
+  const page = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  await flush(20)
+  let tree = page.render()
+  const groupButton = nodes(tree).find(node => textOf(node).trim() === '按目标分组' && node.props && typeof node.props.onClick === 'function')
+  assert(groupButton, 'group view action exists')
+  groupButton.props.onClick()
+  tree = page.render()
+  await flush(30)
+  assert.doesNotThrow(() => { tree = page.render() }, 'grouped formal summary must render without legacy bySeverity')
+  const text = textOf(tree)
+  assert(text.includes('https://fixture.example') && text.includes('2 项'), 'grouped rows and count remain visible')
+  page.hooks.unmount()
+})
+
+await test('StatsPanel accepts formal grouped summary without legacy bySeverity or byStatus', () => {
+  const stats = {
+    total: 2, formal: 2,
+    states: { review: 2, 'needs-grade': 0, confirmed: 0, excluded: 0, fixed: 0, unknown: 0, info: 0 },
+    grades: { critical: 0, high: 0, medium: 0, low: 0, none: 0 },
+  }
+  let tree
+  assert.doesNotThrow(() => {
+    tree = Ui.StatsPanel({ stats, mode: 'pentest', archetype: 'findings', typeLabel: '类型分布',
+      severityFilter: '', statusFilter: '', onSeverity() {}, onStatus() {}, onTarget() {} })
+  }, 'formal summary without legacy counters must not crash')
+  const text = textOf(tree)
+  assert(text.includes('待复核 2'), 'formal review state count is shown')
+  assert(text.includes('严重') && text.includes('高危') && text.includes('无'), 'formal grade labels are shown')
+})
+
+await test('long titles render without truncation and copy the complete canonical text', async () => {
+  const longTitle = '星'.repeat(547) + '信息泄露漏洞'
+  let copied = ''
+  sandbox.navigator.clipboard.writeText = async text => { copied = text }
+  const row = presentationRow('long-title', { presentation: { displayTitle: longTitle, originalTitle: '原始短题' } })
+  const table = Ui.SakerFindingsTable({ rows: [row], onSelect() {}, onOpenOriginal() {} })
+  assert(textOf(table).includes(longTitle))
+  const copy = nodes(table).find(node => node.type === 'button' && textOf(node).trim() === '复制名称')
+  assert(copy)
+  copy.props.onClick({ stopPropagation() {} })
+  await flush(2)
+  assert.equal(copied, longTitle)
+  assert(copied.endsWith('信息泄露漏洞'))
+})
+
+await test('finding table CSS keeps the 719/979 card/three-column/four-column boundaries', () => {
+  const css = fs.readFileSync(new URL('../src/client/styles/workbench.css', import.meta.url), 'utf8')
+  assert(css.includes('@container (max-width:979px)'))
+  assert(css.includes('@container (max-width:719px)'))
+  assert(css.includes('col.saker-col-finding{width:58%!important}'))
+  assert(css.includes('td.saker-col-updated{display:none}'))
+  assert(css.includes('overflow-wrap:anywhere'))
+  assert(!css.includes('text-overflow:ellipsis!important'))
+})
+
+await test('ModePage distinguishes loading, true empty, and failed refresh with stale timestamp', async () => {
+  let resolveFirst
+  let mode = 'pending'
+  sandbox.__TestApi = async (endpoint) => {
+    if (endpoint !== 'findings.list') return { ok: true }
+    if (mode === 'pending') return new Promise(resolve => { resolveFirst = resolve })
+    if (mode === 'error') throw new Error('simulated collection failure')
+    if (mode === 'row') return { ok: true, query: { revision: 'v1', at: '2026-12-22T10:00:00.000Z' },
+      list: { rows: [modePageRow(1)], total: 1, page: 1, pages: 1, pageSize: 50 }, stats: { total: 1 }, counts: {}, meta: {} }
+    return { ok: true, query: { revision: 'v0', at: '2026-12-22T10:00:00.000Z' },
+      list: { rows: [], total: 0, page: 1, pages: 1, pageSize: 50 }, stats: { total: 0 }, counts: {}, meta: {} }
+  }
+  const page = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  let tree = page.render()
+  assert(textOf(tree).includes('读取成果数据…'))
+  assert(!textOf(tree).includes('共 0 条'))
+  resolveFirst({ ok: true, query: { revision: 'v0', at: '2026-12-22T10:00:00.000Z' },
+    list: { rows: [], total: 0, page: 1, pages: 1, pageSize: 50 }, stats: { total: 0 }, counts: {}, meta: {} })
+  await flush(14)
+  tree = page.render()
+  assert(textOf(tree).includes('读取成果数据…') === false)
+  assert(!textOf(tree).includes('共 0 条'))
+  page.hooks.unmount()
+  mode = 'row'
+  const second = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  await flush(14)
+  tree = second.render()
+  assert(textOf(tree).includes('星河学院-教务系统-导出1处存在信息泄露漏洞'))
+  mode = 'error'
+  const search = nodes(tree).find(node => node.type === 'input' && node.props.placeholder === '搜索名称/简介/地址/CWE')
+  search.props.onChange({ target: { value: '触发失败' } })
+  second.render()
+  await new Promise(resolve => setTimeout(resolve, 340))
+  second.render()
+  await flush(14)
+  tree = second.render()
+  assert(textOf(tree).includes('读取失败，统计暂不可用；保留上次成功数据（已过期）'))
+  assert(textOf(tree).includes('上次成功'))
+  assert(textOf(tree).includes('星河学院-教务系统-导出1处存在信息泄露漏洞'))
+  second.hooks.unmount()
+})
+
+await test('ModePage discards a late response from the previous page/filter request', async () => {
+  const pending = []
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint !== 'findings.list') return { ok: true }
+    if (!payload.severity) return { ok: true, query: { revision: 'init' },
+      list: { rows: [modePageRow(1)], total: 1, page: 1, pages: 1, pageSize: 50 }, stats: { total: 1 }, counts: {}, meta: {} }
+    return new Promise(resolve => pending.push({ severity: payload.severity, resolve }))
+  }
+  const page = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  await flush(14)
+  let tree = page.render()
+  const selectHigh = nodes(tree).find(node => node.props && node.props['aria-label'] === '按正式等级筛选发现')
+  selectHigh.props.onChange({ target: { value: 'high' } })
+  tree = page.render()
+  await flush(4)
+  const selectLow = nodes(tree).find(node => node.props && node.props['aria-label'] === '按正式等级筛选发现')
+  selectLow.props.onChange({ target: { value: 'low' } })
+  tree = page.render()
+  await flush(4)
+  assert.equal(pending.length, 2)
+  const lowRequest = pending.find(item => item.severity === 'low')
+  const highRequest = pending.find(item => item.severity === 'high')
+  const rowLow = modePageRow(2)
+  rowLow.presentation.displayTitle = '低等级新页'
+  lowRequest.resolve({ ok: true, query: { revision: 'low' },
+    list: { rows: [rowLow], total: 1, page: 1, pages: 1, pageSize: 50 }, stats: { total: 1 }, counts: {}, meta: {} })
+  await flush(14)
+  tree = page.render()
+  assert(textOf(tree).includes('低等级新页'))
+  const rowHigh = modePageRow(1)
+  rowHigh.presentation.displayTitle = '高等级旧回包'
+  highRequest.resolve({ ok: true, query: { revision: 'high' },
+    list: { rows: [rowHigh], total: 1, page: 1, pages: 1, pageSize: 50 }, stats: { total: 1 }, counts: {}, meta: {} })
+  await flush(14)
+  tree = page.render()
+  assert(textOf(tree).includes('低等级新页'))
+  assert(!textOf(tree).includes('高等级旧回包'))
+  page.hooks.unmount()
+})
+
+await test('07-4 actual Markdown/HTML/JSON export files parse to the same 163 records and selected subset', () => {
+  const dir = fs.mkdtempSync(path.join(testTempRoot(import.meta.url), 'finding-export-files-'))
+  try {
+    const rows = Array.from({ length: 163 }, (_, index) => {
+      const id = 'EXPORT-UNIQUE-' + String(index + 1).padStart(3, '0')
+      const base = presentationRow('export-' + index, { presentation: {
+        displayTitle: '星河学院-教务系统-' + id + '处存在信息泄露漏洞',
+        originalTitle: '原题 ' + id,
+        finalSeverity: index === 1 ? null : 'high',
+        finalSeverityLabel: index === 1 ? '未定级' : '高危',
+        reviewState: index === 1 ? 'review' : 'confirmed',
+        reviewStateLabel: index === 1 ? '待复核' : '已确认',
+        ratingSystem: index === 1 ? '' : '校规甲', ruleVersion: index === 1 ? '' : '1',
+      }, row: { title: '原题 ' + id, severity: index === 1 ? 'medium' : 'high', seq: index + 1,
+        originalSeverity: index === 1 ? 'medium' : 'high', originalSeverityLabel: index === 1 ? '中危' : '高危' } })
+      return base
+    })
+    const meta = { targetLabel: '导出对账范围', version: 'r1', scope: 'export-scope' }
+    const md = Ui.mdTable(rows, '发现清单', 'pentest')
+    const html = Ui.htmlReport(meta, {}, rows, 'pentest')
+    const json = Ui.jsonReport(meta, {}, rows, 'pentest')
+    const selected = [rows[0], rows[50], rows[162]]
+    const selectedMd = selected.map(row => Ui.mdReport(row, 'pentest')).join('\n---\n\n')
+    const mdPath = path.join(dir, 'all.md'), htmlPath = path.join(dir, 'all.html')
+    const jsonPath = path.join(dir, 'all.json'), selectedPath = path.join(dir, 'selected.md')
+    fs.writeFileSync(mdPath, md, 'utf8'); fs.writeFileSync(htmlPath, html, 'utf8')
+    fs.writeFileSync(jsonPath, json, 'utf8'); fs.writeFileSync(selectedPath, selectedMd, 'utf8')
+    const mdText = fs.readFileSync(mdPath, 'utf8')
+    const mdRows = mdText.split(/\r?\n/).filter(line => /^\|\s*\d+\s*\|/.test(line))
+    assert.equal(mdRows.length, 163)
+    const mdKeys = mdRows.map(line => (line.split('|')[2] || '').trim())
+    assert.equal(new Set(mdKeys).size, 163)
+    assert(mdKeys.every(key => key.includes('EXPORT-UNIQUE-')))
+    const htmlText = fs.readFileSync(htmlPath, 'utf8')
+    assert.equal((htmlText.match(/<tr><td>\d+<\/td><td>星河学院-教务系统-EXPORT-UNIQUE-/g) || []).length, 163)
+    assert(!htmlText.includes('undefined'), (htmlText.match(/.{0,80}undefined.{0,80}/) || [])[0])
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8'))
+    assert.equal(parsed.findings.length, 163)
+    assert.equal(new Set(parsed.findings.map(row => row.title)).size, 163)
+    assert.equal(parsed.findings[1].severity, null)
+    assert.equal(parsed.findings[1].finalSeverity, null)
+    assert.equal(parsed.findings[1].reviewStateLabel, '待复核')
+    assert.equal(parsed.findings[1].originalSeverity, 'medium')
+    assert.equal(parsed.findings[0].ratingSystem, '校规甲')
+    assert.equal(parsed.findings[0].ruleVersion, '1')
+    const picked = fs.readFileSync(selectedPath, 'utf8')
+    assert.equal((picked.match(/^# 渗透测试漏洞报告：/gm) || []).length, 3)
+    for (const marker of ['EXPORT-UNIQUE-001', 'EXPORT-UNIQUE-051', 'EXPORT-UNIQUE-163']) assert(picked.includes(marker))
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
 
 console.log(failed ? `\n${failed} finding presentation UI checks failed` : '\nfinding presentation UI checks passed')

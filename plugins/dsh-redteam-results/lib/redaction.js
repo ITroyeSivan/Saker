@@ -46,9 +46,21 @@ export function redactText(value) {
   return result;
 }
 
+// Public presentation text. The stored record is never rewritten; this only
+// removes secrets and contact data from titles, notes, exports and errors.
+export function redactSensitiveText(value, { multiline = false } = {}) {
+  let result = redactText(String(value == null ? '' : value))
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[已遮蔽:邮箱]')
+    .replace(/(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)/g, '[已遮蔽:电话]')
+    .replace(/(?<!\d)0\d{2,3}[- ]?\d{7,8}(?!\d)/g, '[已遮蔽:电话]');
+  if (!multiline) result = result.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  else result = result.replace(/\u0000/g, '').replace(/\r\n?/g, '\n').trim();
+  return result;
+}
+
 export function redactValue(value, key = '') {
   if (key && SECRET_KEY_EMBEDDED.test(String(key))) return '[已遮蔽]';
-  if (typeof value === 'string') return redactText(value);
+  if (typeof value === 'string') return redactSensitiveText(value, { multiline: true });
   if (Array.isArray(value)) return value.map(item => redactValue(item));
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, redactValue(item, name)]));

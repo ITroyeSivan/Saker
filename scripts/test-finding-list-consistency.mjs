@@ -51,17 +51,18 @@ function baselineFixture(rootId = 'consistency-root') {
     const finding = store.db.prepare('SELECT updated_at FROM findings WHERE session_id=? AND id=?').get(rootId, ids[key])
     return saveFindingFormalReview(store, {
       rootId, findingId: ids[key], requestId: 'formal-' + key + '-fixture1',
-      expectedFindingRevision: finding.updated_at, basisNote: '人工复核依据', ...data,
+      expectedFindingRevision: finding.updated_at, basisNote: '人工复核依据',
+      ratingSystem: '校规甲', ruleVersion: '1', ...data,
     }, 'fixture-user')
   }
-  formal('C', { decision: 'confirmed', issueConfirmed: true, formalSeverity: '', ratingSystem: '' })
-  formal('D', { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'custom' })
-  formal('E', { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'custom' })
-  formal('F', { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'custom' })
+  formal('C', { decision: 'confirmed', issueConfirmed: true, formalSeverity: '', ratingSystem: '', ruleVersion: '' })
+  formal('D', { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium' })
+  formal('E', { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high' })
+  formal('F', { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high' })
   const changed = updateFinding(store, rootId, 'pentest', ids.F, { description: '关键依据在复核后发生变化' })
   assert.equal(changed.id, ids.F)
-  formal('G', { decision: 'confirmed', issueConfirmed: false, formalSeverity: '', ratingSystem: '', disposition: 'excluded' })
-  formal('H', { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'low', ratingSystem: 'custom', disposition: 'fixed' })
+  formal('G', { decision: 'confirmed', issueConfirmed: false, formalSeverity: '', ratingSystem: '', ruleVersion: '', disposition: 'excluded' })
+  formal('H', { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'low', disposition: 'fixed' })
   return { store, rootId, ids }
 }
 
@@ -103,7 +104,8 @@ await test('default list, overview, filters and details share one formal-source 
   assert.equal(detail.data.originalSeverityLabel, '高危')
   assert.equal(detail.data.presentation.editable, true)
   assert.equal(detail.data.nameLatest.name.location, '成绩导出功能')
-  assert.equal(detail.data.formalReview.ratingSystem, 'custom')
+  assert.equal(detail.data.formalReview.ratingSystem, '校规甲')
+  assert.equal(detail.data.formalReview.ruleVersion, '1')
   assert.equal(detail.data.formalHistory.length, 1)
 })
 
@@ -131,7 +133,7 @@ await test('same finding id in another session keeps separate identity, name and
   saveFindingName(store, { rootId: 'other-root', findingId: other.id, requestId: 'other-name-0001', expectedFindingRevision: other.updatedAt,
     name: { entity: '另一学院', system: '另一系统', location: '另一位置', issueType: '越权漏洞' } })
   saveFindingFormalReview(store, { rootId: 'other-root', findingId: other.id, requestId: 'other-formal-0001', expectedFindingRevision: other.updatedAt,
-    decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'custom', basisNote: '另一会话人工结论' })
+    decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '另一会话人工结论' })
   const one = workbenchQuery({}, store, { kind: 'findings.detail', context: { rootId, findingId: ids.A } }).data
   const two = workbenchQuery({}, store, { kind: 'findings.detail', context: { rootId: 'other-root', findingId: ids.A } }).data
   assert.notEqual(one.presentation.entityKey, two.presentation.entityKey)
@@ -172,9 +174,10 @@ await test('single review read failure becomes one unknown row, not zero or fals
     const dash = workbenchQuery({}, store, { kind: 'dashboard.summary', context: { timezone: 'UTC' } })
     assert.equal(dash.data.reviewSummary.states.unknown, 1)
     assert.equal(dash.data.reviewSummary.states.confirmed, 1)
-    assert.equal(dash.data.reviewSummary.grades.high, 0)
+    assert.equal(dash.data.reviewSummary.grades, null)
     assert.equal(dash.data.reviewSummary.gradeComplete, false)
-    assert.equal(dash.data.findingSeverities.incomplete, undefined)
+    assert.equal(dash.data.findingSeverities.complete, false)
+    assert.equal(dash.data.findingSeverities.groups.find(group => group.severity === 'high').total, null)
   } finally { store.db.prepare = originalPrepare }
   const restored = workbenchQuery({}, store, { kind: 'dashboard.summary', context: { timezone: 'UTC' } })
   assert.equal(restored.data.reviewSummary.states.unknown, 0)

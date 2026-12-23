@@ -8,6 +8,7 @@ import { workbenchQuery, workbenchCommand } from '../plugins/dsh-redteam-results
 import { taskElapsed } from '../plugins/dsh-redteam-results/lib/task-duration.js'
 import { updateTaskProgress, pauseTaskPolicy, resumeTaskPolicy, archiveTaskRound } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import { ensureRoundScope } from '../plugins/dsh-redteam-results/lib/round-attribution.js'
+import { writeFindingMeta } from '../plugins/dsh-redteam-results/lib/finding-presentation-store.js'
 
 const store = openStore(':memory:')
 let failed = 0
@@ -42,6 +43,7 @@ const firstRoot = 'list-root-000'
 store.db.prepare('INSERT INTO findings(session_id,id,mode,evidence_level,title,summary,severity,status,target,evidence_refs,description,poc,impact,evidence,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
   .run(firstRoot, 'F001', 'pentest', 'partial', 'Listed finding', 'find me', 'high', 'pending', 'https://target-0.example', '[]', 'd', 'p', 'i', 'e',
     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1)
+writeFindingMeta(store, firstRoot, 'F001', { sourceKind: 'formal', recordType: 'issue' })
 createRoleSpec(store, firstRoot, { title: 'List role', objective: 'obj', responsibilities: 'resp', deliverable: 'deliver', scope: 'root', source: 'user' })
 createRoleSpec(store, firstRoot, { roleId: readOnlyRoleId(), title: 'List role v2', objective: 'obj2', responsibilities: 'resp', deliverable: 'deliver', scope: 'root', source: 'user' })
 
@@ -166,9 +168,12 @@ await test('legacy severity values never become an invented formal grade: unrate
   }
   const summary = workbenchQuery({}, legacyStore, { kind: 'dashboard.summary', context: { timezone: 'UTC' } })
   assert.equal(summary.data.findingSeverities.groups.find(group => group.severity === 'high').total, 0)
-  assert.equal(summary.data.reviewSummary.states.review, 3)
+  assert.equal(summary.data.reviewSummary.states.review, 0)
+  assert.equal(summary.data.reviewSummary.unverified, 3)
   const high = workbenchQuery({}, legacyStore, { kind: 'findings.list', filter: { severity: 'high' } })
-  const unrated = workbenchQuery({}, legacyStore, { kind: 'findings.list', filter: { severity: 'unrated' } })
+  const unrated = workbenchQuery({}, legacyStore, { kind: 'findings.list', filter: { severity: 'unrated', source: 'all' } })
+  const all = workbenchQuery({}, legacyStore, { kind: 'findings.list', filter: { source: 'all' } })
+  assert.equal(all.summary.states.review, 3)
   assert.deepEqual(high.data.map(row => row.findingId), [])
   assert.deepEqual(unrated.data.map(row => row.findingId).sort(), ['F-H1', 'F-H2', 'F-U1'])
 })
@@ -536,12 +541,14 @@ await test('findings/traffic: more than 500 records remain searchable and counta
       const at = new Date(1700000000000 + i * 1000).toISOString()
       insertFinding.run(rootId, 'Record-' + i, 'pentest', 'partial', 'Record ' + i, '', 'medium', 'pending',
         'https://large.example', '[]', '', '', '', '', at, at, i)
+      writeFindingMeta(large, rootId, 'Record-' + i, { sourceKind: 'formal', recordType: 'issue' })
       insertReceipt.run(rootId, 'Receipt-' + i, JSON.stringify({
         request: 'GET https://large.example/' + i + ' HTTP/1.1', status: 200, completedAt: at, outcome: 'response', integrityValid: true,
       }))
     }
     insertFinding.run(rootId, 'audit-other-mode', 'code-audit', 'partial', 'Audit-only record', '', 'low', 'pending',
       'https://large.example', '[]', '', '', '', '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 999)
+    writeFindingMeta(large, rootId, 'audit-other-mode', { sourceKind: 'formal', recordType: 'issue' })
     const all = workbenchQuery({}, large, { kind: 'findings.list', page: { limit: 100 } })
     assert.equal(all.page.total, 601)
     const oldest = workbenchQuery({}, large, { kind: 'findings.list', filter: { text: 'Record 0' }, page: { limit: 100 } })

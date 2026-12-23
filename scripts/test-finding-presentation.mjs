@@ -29,7 +29,7 @@ await test('title formatter follows four-part name rules and never invents field
   assert.equal(formatFindingTitle({ entity: '示例项目', location: '报表模块', recordType: 'issue' }),
     '示例项目-系统待补-报表模块-问题类型待补')
   assert.equal(formatFindingTitle({ entity: '星河学院', system: '教务系统', location: '公告页', issueType: '', recordType: 'info' }),
-    '星河学院-教务系统-公告页-问题类型待补')
+    '星河学院-教务系统-公告页-信息记录')
   const fullInfo = formatFindingTitle({ entity: '星河学院', system: '教务系统', location: '公告页', issueType: '信息泄露', recordType: 'info' })
   assert.equal(fullInfo, '星河学院-教务系统-公告页-信息记录')
   assert.equal(formatFindingTitle({ entity: '星河学院', system: 'Cloud-API', location: '登录', issueType: 'SQL注入漏洞漏洞', confirmed: true }),
@@ -76,23 +76,23 @@ await test('review state separates original judgment, formal grade and dispositi
   const base = { severity: 'high', status: 'verified', sourceKind: 'formal', recordType: 'issue' }
   const a = resolveReviewState({ record: base })
   assert.equal(a.reviewState, 'review'); assert.equal(a.finalSeverity, null)
-  const c = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: null, ratingSystem: '' } })
+  const c = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: null, ratingSystem: '', basisNote: '事实确认依据' } })
   assert.equal(c.reviewState, 'needs-grade'); assert.equal(c.finalSeverity, null)
-  const d = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'custom' } })
+  const d = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '人工复核依据' } })
   assert.equal(d.reviewState, 'confirmed'); assert.equal(d.finalSeverity, 'medium')
-  const e = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'cvss-v4.0', ratingScore: '8.9' } })
+  const e = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'cvss-v4.0', ratingScore: '8.9', ruleVersion: '4.0', basisNote: '人工复核依据' } })
   assert.equal(e.reviewState, 'confirmed'); assert.equal(e.finalSeverity, 'high')
   const f = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'custom', current: false } })
   assert.equal(f.reviewState, 'review')
-  const g = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: false, disposition: 'excluded' } })
+  const g = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: false, disposition: 'excluded', basisNote: '排除依据' } })
   assert.equal(g.reviewState, 'excluded'); assert.equal(g.finalSeverity, null)
-  const h = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: false, disposition: 'fixed' } })
+  const h = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: false, disposition: 'fixed', basisNote: '修复依据' } })
   assert.equal(h.reviewState, 'fixed')
   const info = resolveReviewState({ record: { ...base, recordType: 'info', severity: 'info' } })
   assert.equal(info.reviewState, 'info'); assert.equal(info.finalSeverity, null)
-  const none = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'none', ratingSystem: 'custom' } })
+  const none = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'none', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '人工复核依据' } })
   assert.equal(none.reviewState, 'confirmed'); assert.equal(none.finalSeverity, 'none')
-  const cvssMismatch = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'cvss-v4.0', ratingScore: '8.0' } })
+  const cvssMismatch = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'cvss-v4.0', ratingScore: '8.0', ruleVersion: '4.0', basisNote: '人工复核依据' } })
   assert.equal(cvssMismatch.reviewState, 'needs-grade')
   const readFail = resolveReviewState({ record: base, reviewReadError: 'timeout' })
   assert.equal(readFail.reviewState, 'unknown')
@@ -101,6 +101,13 @@ await test('review state separates original judgment, formal grade and dispositi
   assert.equal(j.reviewState, 'review'); assert.equal(j.reasonCode, 'source-unverified')
   assert.equal(normalizeSourceKind('样例'), 'sample')
   assert.equal(normalizeSourceKind('待核'), 'unverified')
+  assert.equal(normalizeSourceKind(''), 'unverified')
+  assert.equal(normalizeSourceKind('   '), 'unverified')
+  assert.equal(normalizeSourceKind('未知来源值'), 'unverified')
+  const noBasis = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '' } })
+  assert.equal(noBasis.reviewState, 'needs-grade')
+  const noRuleVersion = resolveReviewState({ record: base, formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '', basisNote: '依据' } })
+  assert.equal(noRuleVersion.reviewState, 'needs-grade')
 })
 
 await test('FindingPresentation keys and baseline counts across A-J (T01/T02/T06)', () => {
@@ -111,13 +118,13 @@ await test('FindingPresentation keys and baseline counts across A-J (T01/T02/T06
   })
   const presentations = []
   for (const id of ['A', 'B', 'F', 'G']) presentations.push(toFindingPresentation(row(id, {
-    formalReview: id === 'F' ? { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'custom', current: false }
-      : id === 'G' ? { decision: 'confirmed', issueConfirmed: false, disposition: 'excluded' } : null,
+    formalReview: id === 'F' ? { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '旧依据', current: false }
+      : id === 'G' ? { decision: 'confirmed', issueConfirmed: false, disposition: 'excluded', basisNote: '排除依据' } : null,
   }), { nameMeta: id === 'B' ? { entity: '示例学院' } : { entity: '星河学院', system: '教务系统', location: '成绩导出', issueType: '信息泄露漏洞' } }))
-  presentations.push(toFindingPresentation(row('C', { formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: null, ratingSystem: '' } })))
-  presentations.push(toFindingPresentation(row('D', { formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'custom' } })))
-  presentations.push(toFindingPresentation(row('E', { formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'custom' } })))
-  presentations.push(toFindingPresentation(row('H', { severity: 'low', formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'low', ratingSystem: 'custom', disposition: 'fixed' } })))
+  presentations.push(toFindingPresentation(row('C', { formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: null, ratingSystem: '', basisNote: '事实确认' } })))
+  presentations.push(toFindingPresentation(row('D', { formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '人工复核依据' } })))
+  presentations.push(toFindingPresentation(row('E', { formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '人工复核依据' } })))
+  presentations.push(toFindingPresentation(row('H', { severity: 'low', formalReview: { decision: 'confirmed', issueConfirmed: true, formalSeverity: 'low', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '修复依据', disposition: 'fixed' } })))
   presentations.push(toFindingPresentation(row('I', { sourceKind: 'sample' })))
   presentations.push(toFindingPresentation(row('J', { severity: '', sourceKind: 'unverified' })))
   const rows = presentations.map(p => ({ presentation: p }))
@@ -127,7 +134,7 @@ await test('FindingPresentation keys and baseline counts across A-J (T01/T02/T06
   assert.equal(summary.grades.medium, 1); assert.equal(summary.grades.high, 1); assert.equal(summary.grades.critical, 0)
   const all = findingsSummary(rows, { source: 'all', recordType: 'issue' })
   assert.equal(all.total, 10)
-  assert.equal(presentations.find(p => p.revision && false), undefined)
+  assert(presentations.every(p => p.revision === 'v1'))
   const pA = presentations[0]
   assert.deepEqual(JSON.parse(pA.entityKey), ['saker.finding', 's1', 'A'])
   assert.deepEqual(JSON.parse(pA.snapshotKey), ['saker.finding', 's1', 'A', 's1:1', 'v1'])
@@ -210,8 +217,17 @@ await test('formal review is append-only, validates rating, and invalidates on k
   let current = getFinding(store, 'formal-root', f.id)
   assert.throws(() => saveFindingFormalReview(store, {
     rootId: 'formal-root', findingId: f.id, requestId: 'formal-bad-0001', expectedFindingRevision: current.updatedAt,
-    decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'cvss-v4.0', ratingScore: '7.8', basisNote: 'score conflict',
+    decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'cvss-v4.0', ratingScore: '7.8',
+    ruleVersion: '4.0', basisNote: 'score conflict',
   }), /CVSS|评分|INVALID/)
+  assert.throws(() => saveFindingFormalReview(store, {
+    rootId: 'formal-root', findingId: f.id, requestId: 'formal-bad-0002', expectedFindingRevision: current.updatedAt,
+    decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '   ',
+  }), /依据/)
+  assert.throws(() => saveFindingFormalReview(store, {
+    rootId: 'formal-root', findingId: f.id, requestId: 'formal-bad-0003', expectedFindingRevision: current.updatedAt,
+    decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: '校规甲', ruleVersion: '', basisNote: '依据',
+  }), /版本/)
   const saved = saveFindingFormalReview(store, {
     rootId: 'formal-root', findingId: f.id, requestId: 'formal-good-0001', expectedFindingRevision: current.updatedAt,
     decision: 'confirmed', issueConfirmed: true, formalSeverity: 'medium', ratingSystem: 'cvss-v4.0', ratingScore: '5.5',
@@ -258,7 +274,7 @@ await test('historical round does not borrow later name or review', () => {
   saveFindingName(store, { rootId: 'hist-root', findingId: f.id, roundId: 'hist-root:1', requestId: 'hist-name-0001',
     expectedFindingRevision: f.updatedAt, name: { entity: '旧单位', system: '旧系统', location: '旧位置', issueType: '旧问题' } })
   const formal = saveFindingFormalReview(store, { rootId: 'hist-root', findingId: f.id, roundId: 'hist-root:1', requestId: 'hist-formal-0001',
-    expectedFindingRevision: f.updatedAt, decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: 'custom', basisNote: '旧轮结论' })
+    expectedFindingRevision: f.updatedAt, decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '旧轮结论' })
   const detailOld = findingPresentationDetail(store, 'hist-root', f.id, {
     sessionId: 'hist-root', findingId: f.id, updatedAt: f.updatedAt, title: f.title, severity: f.severity,
   }, { historical: true, roundId: 'hist-root:1' })
@@ -270,6 +286,27 @@ await test('historical round does not borrow later name or review', () => {
   assert.equal(detailOther.presentation.reviewState, 'review', 'later round has no decision')
   assert.equal(detailOther.presentation.displayTitle, '旧标题')
   assert.equal(formal.ok, true)
+})
+
+await test('substantive owner change invalidates review and restoring text does not revive it (04-1/04-2)', () => {
+  const store = openStore(':memory:')
+  startTaskPolicy(store, 'entity-root', { mode: 'regular', target: 'https://fixture.example', budget: { workers: 0 } })
+  const f = registerFinding(store, 'entity-root', 'pentest', { title: '原始问题', severity: 'high', target: 'https://fixture.example', description: '原依据' })
+  saveFindingName(store, { rootId: 'entity-root', findingId: f.id, requestId: 'entity-name-0001',
+    expectedFindingRevision: f.updatedAt, name: { entity: '星河学院', system: '教务系统', location: '导出', issueType: '信息泄露漏洞' } })
+  saveFindingFormalReview(store, { rootId: 'entity-root', findingId: f.id, requestId: 'entity-review-0001',
+    expectedFindingRevision: f.updatedAt, decision: 'confirmed', issueConfirmed: true, formalSeverity: 'high',
+    ratingSystem: '校规甲', ruleVersion: '1', basisNote: '原单位人工依据' })
+  saveFindingName(store, { rootId: 'entity-root', findingId: f.id, requestId: 'entity-name-0002',
+    expectedFindingRevision: f.updatedAt, expectedNameRevision: 1,
+    name: { entity: '乙学院', system: '教务系统', location: '导出', issueType: '信息泄露漏洞' } })
+  assert.equal(readFindingPresentationMeta(store, 'entity-root', f.id).formalLatest.current, false)
+  saveFindingName(store, { rootId: 'entity-root', findingId: f.id, requestId: 'entity-name-0003',
+    expectedFindingRevision: f.updatedAt, expectedNameRevision: 2,
+    name: { entity: '星河学院', system: '教务系统', location: '导出', issueType: '信息泄露漏洞' } })
+  assert.equal(readFindingPresentationMeta(store, 'entity-root', f.id).formalLatest.current, false,
+    'restoring the original wording must not auto-revive the old review')
+  assert.equal(readFindingFormalReviews(store, 'entity-root', f.id).length, 1)
 })
 
 await test('T10 stale writes conflict while independent name and note edits merge; lost response is idempotent', () => {

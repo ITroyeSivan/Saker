@@ -3292,14 +3292,16 @@ try {
     assert(json.includes('"user":"u"'), '普通字段保留');
     // 报告模板与 JSON 导出确实调用了遮蔽，而不是只写了个函数。
     assert(source.includes('maskSecrets(f.requestPkt)') && source.includes('maskSecrets(f.responsePkt)'));
-    assert(source.includes('maskSecrets(row.requestPkt)') && source.includes('maskSecrets(row.responsePkt)'));
+    assert(source.includes('var copy = sakerRedactDeep(row)'), 'JSON 导出对整行递归遮蔽');
   });
   await test('报告先预览再导出：导出入口只生成预览，下载按钮在预览面板里', () => {
     assert(source.includes('function previewReport('), '有统一的预览入口');
     for (const fn of ['exportAll', 'exportSelected', 'exportOne', 'exportOverview', 'exportHtml', 'exportJson']) {
       const start = source.indexOf('function ' + fn + '(');
       assert(start > 0, fn + ' 存在');
-      const body = source.slice(start, start + 600);
+      const rest = source.slice(start + 10);
+      const next = rest.search(/\r?\n\tfunction /);
+      const body = next >= 0 ? source.slice(start, start + 10 + next) : source.slice(start, start + 1600);
       assert(body.includes('previewReport('), fn + ' 应生成预览而不是直接下载');
       assert(!body.includes('download('), fn + ' 不应直接下载');
     }

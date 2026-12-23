@@ -2936,43 +2936,47 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 		if (mode === "pentest" && p.presentation === true) {
 			const sessionId = String(p.sessionId ?? "");
 			if (!sessionId && p.scope !== "all") throw new Error("sessionId required");
-			let rows = [];
-			if (p.scope === "all") {
-				const owners = st.db.prepare("SELECT DISTINCT session_id FROM findings WHERE mode='pentest'").all().map(row => String(row.session_id || '')).filter(Boolean);
-				const from = String(p.from || ''), to = String(p.to || '');
-				for (const owner of owners) {
-					let list = allFindings(st, owner, "pentest").map(row => ({ ...row, sessionId: owner }))
-						.filter(row => (!from || row.createdAt >= from) && (!to || row.createdAt <= to));
-					list = attachRetests(owner, { rows: list }).rows;
-					rows.push(...list);
-				}
-				rows = attachFindingPresentations(st, rows, { rootId: '' });
-			} else {
-				rows = attachRetests(sessionId, { rows: allFindings(st, sessionId, "pentest").map(row => ({ ...row, sessionId })) }).rows;
-				rows = attachFindingPresentations(st, rows, { rootId: sessionId });
-			}
-			const delivery = String(p.delivery || "all").toLowerCase();
-			if (delivery !== "all") rows = rows.filter(row => delivery === "ready"
-				? row.delivery?.ready === true : row.delivery?.ready !== true);
-			const severity = String(p.severity || "").trim().toLowerCase();
-			if (severity === "unrated") rows = rows.filter(row => !row.finalSeverity
-				&& !["info", "excluded", "fixed"].includes(row.reviewState));
-			else if (severity) rows = rows.filter(row => row.finalSeverity === severity);
-			const status = String(p.status || "").trim().toLowerCase();
-			if (status) rows = rows.filter(row => row.reviewState === status);
-			const needle = String(p.q ?? "").trim().toLowerCase();
-			if (needle) rows = rows.filter(row => [row.presentation?.searchText || "", row.summary || "",
-				row.target || "", row.type || ""].join(" ").toLowerCase().includes(needle));
 			const size = Math.max(1, Math.min(100, Number(p.pageSize) || 50));
-			const total = rows.length;
-			const pages = Math.max(1, Math.ceil(total / size));
-			const current = Math.min(pages, Math.max(1, Number(p.page) || 1));
+			const pageNumber = Math.max(1, Number(p.page) || 1);
+			const filter = {
+				mode: String(p.mode || "pentest"),
+				source: String(p.source || (p.scope === "sample" ? "sample" : "formal")),
+				recordType: String(p.recordType || "issue"),
+				reviewState: String(p.reviewState || p.status || ""),
+				severity: String(p.severity || ""),
+				delivery: String(p.delivery || "all"),
+				text: String(p.q || ""),
+				from: String(p.from || ""), to: String(p.to || ""),
+				verification: String(p.verification || ""),
+			};
+			const context = { rootId: p.scope === "all" ? "" : sessionId, scope: p.scope === "all" ? "all" : "current" };
+			if (p.roundId) context.roundId = String(p.roundId);
+			const result = workbenchQuery(ctx, st, { kind: "findings.list", context, filter,
+				page: { limit: size, number: pageNumber } });
+			if (!result || result.ok === false) throw Object.assign(new Error(result?.error || "发现列表查询失败"), { code: result?.code || "FINDING_QUERY_FAILED" });
+			const verifyCache = new Map();
+			const verifyingFor = (sid) => { if (!verifyCache.has(sid)) verifyCache.set(sid, listVerifyStarted(st, sid)); return verifyCache.get(sid); };
+			const rows = (result.data || []).map(row => {
+				const sid = String(row.sessionId || sessionId || "");
+				return { ...row, id: row.id || row.findingId, sessionId: sid,
+					retest: retestSummary(st, sid, row.findingId || row.id),
+					verifying: verifyingFor(sid).has(String(row.findingId || row.id)) };
+			});
+			const summary = result.summary || {};
+			const stats = { ...summary, total: summary.total || 0, formalIssues: summary.total || 0,
+				bySeverity: summary.grades || {}, byStatus: summary.states || {},
+				gradeComplete: summary.gradeComplete === true, incomplete: summary.incomplete === true,
+				summary };
 			return {
-				list: { rows: rows.slice((current - 1) * size, current * size), total, page: current, pageSize: size, pages },
-				stats: p.scope === 'all' ? computeStatsAll(st, mode, { from: String(p.from || ''), to: String(p.to || '') }) : computeStats(st, sessionId, mode),
-				counts: p.scope === 'all' ? modeCountsAll(st) : modeCounts(st, sessionId),
-				meta: p.scope === 'all' ? undefined : getMeta(st, sessionId),
+				list: { rows, total: result.page.total, page: result.page.page || pageNumber,
+					pageSize: size, pages: result.page.pages || Math.max(1, Math.ceil((result.page.total || 0) / size)) },
+				stats, summary,
+				counts: p.scope === "all" ? modeCountsAll(st) : modeCounts(st, sessionId),
+				meta: sessionId ? getMeta(st, sessionId) : undefined,
 				ordinaryReports: (() => { try { return listOrdinaryReports(st, sessionId, { limit: 20 }) } catch { return [] } })(),
+				query: { filter, context, revision: result.sourceRevision, at: result.updatedAt },
+				completeness: { sourceComplete: summary.sourceComplete !== false, gradeComplete: summary.gradeComplete === true,
+					incomplete: summary.incomplete === true, sourceReadFailed: summary.sourceReadFailed || 0 },
 			};
 		}
 		if (p.scope === "all") {
@@ -2990,6 +2994,39 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 	}
 	if (endpoint === "findings.groups") {
 		const mode = String(p.mode ?? "redteam");
+		if (mode === "pentest") {
+			const sessionId = String(p.sessionId ?? "");
+			if (!sessionId && p.scope !== "all") throw new Error("sessionId required");
+			const filter = {
+				mode: String(p.mode || "pentest"),
+				source: String(p.source || "formal"), recordType: String(p.recordType || "issue"),
+				reviewState: String(p.reviewState || p.status || ""), severity: String(p.severity || ""),
+				delivery: String(p.delivery || "all"), text: String(p.q || ""),
+				from: String(p.from || ""), to: String(p.to || ""), verification: String(p.verification || ""),
+			};
+			const context = { rootId: p.scope === "all" ? "" : sessionId, scope: p.scope === "all" ? "all" : "current" };
+			if (p.roundId) context.roundId = String(p.roundId);
+			const result = workbenchQuery(ctx, st, { kind: "findings.list", context, filter, page: { all: true } });
+			if (!result || result.ok === false) throw Object.assign(new Error(result?.error || "发现分组查询失败"), { code: result?.code || "FINDING_QUERY_FAILED" });
+			const grouped = new Map();
+			for (const row of result.data || []) {
+				const key = String(row.target || "未记录目标");
+				if (!grouped.has(key)) grouped.set(key, { target: key, count: 0, items: [] });
+				grouped.get(key).items.push(row);
+				grouped.get(key).count += 1;
+			}
+			const summary = result.summary || {};
+			const stats = {
+				...summary, total: summary.total || 0, formalIssues: summary.total || 0,
+				bySeverity: summary.grades || {}, byStatus: summary.states || {},
+				gradeComplete: summary.gradeComplete === true, incomplete: summary.incomplete === true,
+				summary,
+			};
+			return { groups: [...grouped.values()], stats, summary,
+				meta: sessionId ? getMeta(st, sessionId) : undefined,
+				ordinaryReports: p.scope === "all" ? undefined : (() => { try { return listOrdinaryReports(st, sessionId, { limit: 20 }) } catch { return [] } })(),
+				query: { filter, context, revision: result.sourceRevision, at: result.updatedAt } };
+		}
 		const attachGroups = (groups, fallbackSessionId = "") => Array.isArray(groups)
 			? groups.map(group => ({ ...group, items: attachFindingPresentations(st,
 				(group.items || []).map(row => ({ ...row, sessionId: row.sessionId || fallbackSessionId || "" })),
