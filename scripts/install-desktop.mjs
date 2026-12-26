@@ -14,7 +14,7 @@ import {
   finishDesktopInstallTransaction, prepareDesktopInstallTransaction, readInterruptedInstallTransaction,
   recoverInterruptedDesktopInstall, rollbackDesktopInstall,
 } from './lib/desktop-rollback.mjs'
-import { preflightDesktopShortcut, refreshDesktopShortcut } from './lib/desktop-shortcut.mjs'
+import { inspectPhysicalDesktopShortcut, preflightDesktopShortcut } from './lib/desktop-shortcut.mjs'
 import { shouldRefreshDailyShortcut } from './lib/desktop-shortcut-policy.mjs'
 import { productPluginDirectories, retireInstalledPlugins } from './lib/product-plugins.mjs'
 import { assertOfflineDependencyClosure } from './lib/offline-closure.mjs'
@@ -335,6 +335,10 @@ if (profileName !== 'desktop') {
   console.log(`Daily shortcut left unchanged: installed into ${refreshPolicy.home}, not the daily home ${refreshPolicy.dailyHome}.`
     + (refreshRequested ? ' --refresh-shortcut cannot retarget the physical Desktop from an isolated home.' : ''))
 } else {
-  const shortcut = refreshDesktopShortcut({ desktopDirectory: desktop, home })
-  console.log(`Desktop shortcut refreshed: ${shortcut.shortcut}`)
+  const legacy = inspectPhysicalDesktopShortcut()
+  if (legacy.shortcutExists) {
+    rmSync(legacy.shortcutPath, { force: true })
+    console.log(`Legacy Saker shortcut removed: ${legacy.shortcutPath}`)
+  }
+  console.log('Official DeepSeek Harness shortcut remains the only daily desktop entry; no Saker shortcut was created.')
 }

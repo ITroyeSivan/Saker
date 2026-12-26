@@ -1,5 +1,7 @@
 // Local, user-editable finding notes. Notes are scoped to the exact
 // root + round + finding and never modify the finding, evidence or reviews.
+import { assertFindingEditable } from './finding-presentation-store.js'
+
 export const FINDING_NOTES_SCHEMA = `CREATE TABLE IF NOT EXISTS saker_finding_notes (
  session_id TEXT NOT NULL, round_id TEXT NOT NULL, finding_id TEXT NOT NULL,
  body TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL,
@@ -13,11 +15,12 @@ export function readFindingNote(store, sessionId, roundId, findingId) {
   return row ? { body: row.body, revision: Number(row.revision) || 1, updatedAt: row.updated_at } : { body: '', revision: 0, updatedAt: '' }
 }
 
-export function saveFindingNote(store, { sessionId, roundId, findingId, body, expectedRevision = 0, at = new Date().toISOString() }) {
+export function saveFindingNote(store, { sessionId, roundId, findingId, body, expectedRevision = 0, at = new Date().toISOString(), ctx = null }) {
   const sid = String(sessionId || '')
   const rid = String(roundId || '')
   const fid = String(findingId || '')
   if (!sid || !rid || !fid) throw Object.assign(new Error('缺少轮次或发现 ID'), { code: 'MISSING_PREREQUISITE' })
+  assertFindingEditable(store, sid, fid, ctx)
   const next = clean(body)
   const current = readFindingNote(store, sid, rid, fid)
   if (Number(expectedRevision) !== Number(current.revision))

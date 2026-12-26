@@ -29,9 +29,11 @@ import { listFindingEvidenceReviews, readFindingEvidenceReviews, reviewBasisDige
 import { attachFindingPresentations, findingPresentationDetail, formalBasisDigest,
   formalContentBasisDigest,
   readFindingPresentationMeta, saveFindingFormalReview, saveFindingName,
-  findingAccessAllowed, assertFindingVisible, readFindingNameRequest, readFindingFormalRequest } from './finding-presentation-store.js'
+  findingAccessAllowed, findingEditAllowed, assertFindingVisible, readFindingNameRequest,
+  readFindingFormalRequest } from './finding-presentation-store.js'
 import { FORMAL_SEVERITIES, FORMAL_SEVERITY_LABELS, REVIEW_STATE_LABELS, findingsSummary,
-  formalSeverityRank, normalizeSourceKind, toFindingPresentation, dedupeFindingPresentations } from './finding-presentation.js'
+  formalSeverityRank, normalizeSourceKind, toFindingPresentation, dedupeFindingPresentations,
+  findingPresentationRevision } from './finding-presentation.js'
 import { readFindingNote, saveFindingNote } from './finding-notes.js'
 import { normalizedModelUsage, modelBudgetOwner, modelBudgetOverview } from './model-budget.js'
 import {
@@ -1036,6 +1038,7 @@ function attachPresentationsForRows(store, rows, rootId = '', ctx = null, option
     const decorated = attachFindingPresentations(store, bucket.items.map(item => item.row), {
       historical: bucket.historical, roundId: bucket.roundId, rootId,
       asOfCutoff: options.asOfCutoff || '',
+      ...(options.historicalAvailable === false ? { historicalAvailable: false } : {}),
       ...(customAccess ? { canView: row => findingAccessAllowed(store, row.sessionId, row.findingId, ctx) } : {}),
     })
     const byKey = new Map(decorated.map(row => [
@@ -1050,19 +1053,26 @@ function attachPresentationsForRows(store, rows, rootId = '', ctx = null, option
   return out.filter(Boolean)
 }
 
+function historicalCutoffFor(store, rootId, scope, requested = '') {
+  if (!scope || scope.state !== 'archived') return { asOfCutoff: '', historicalAvailable: true }
+  const archived = store.db.prepare('SELECT record FROM task_rounds WHERE session_id=? AND started_at=?')
+    .get(rootId, scope.startedAt)
+  const endedAt = Number(json(archived?.record)?.endedAt) || 0
+  if (!Number.isFinite(endedAt) || endedAt <= 0) return { asOfCutoff: '', historicalAvailable: false }
+  const requestedAt = String(requested || '').trim() ? Date.parse(String(requested)) : NaN
+  const cutoff = Number.isFinite(requestedAt) ? Math.min(requestedAt, endedAt) : endedAt
+  return { asOfCutoff: new Date(cutoff).toISOString(), historicalAvailable: true }
+}
+
 function queryFindings(store, query, ctx) {
   const rootId = query.context?.rootId || ''
   const taskLevel = query.context?.taskLevel === true
   const filter = query.filter || {}
   const modeFilter = String(filter.mode || (rootId ? 'pentest' : ''))
   const scope = rootId ? scopeForQuery(store, rootId, String(query.context?.roundId || '')) : null
-  let asOfCutoff = String(query.context?.asOf || query.filter?.asOf || '').trim()
-  if (!asOfCutoff && rootId && query.context?.roundId && scope?.state === 'archived') {
-    const archived = store.db.prepare('SELECT record FROM task_rounds WHERE session_id=? AND started_at=?')
-      .get(rootId, scope.startedAt)
-    const endedAt = Number(json(archived?.record)?.endedAt) || 0
-    if (endedAt) asOfCutoff = new Date(endedAt).toISOString()
-  }
+  const requestedAsOf = String(query.context?.asOf || query.filter?.asOf || '').trim()
+  const historicalState = historicalCutoffFor(store, rootId, scope, requestedAsOf)
+  const asOfCutoff = historicalState.asOfCutoff
   const directRootRows = () => findingRows(store, rootId)
     .map(row => ({ ...findingSummary(row), ...findingRoundMeta(store, row) }))
     .filter(row => !row.mode || row.mode === modeFilter)
@@ -1087,8 +1097,12 @@ function queryFindings(store, query, ctx) {
     return decorateFindingRow(store, owner, { ...row, roundId: row.roundId || round,
       note: readFindingNote(store, owner, round, row.findingId) })
   })
-  rows = attachPresentationsForRows(store, rows, rootId, ctx, { asOfCutoff })
+  rows = attachPresentationsForRows(store, rows, rootId, ctx, {
+    asOfCutoff,
+    ...(scope?.state === 'archived' && !historicalState.historicalAvailable ? { historicalAvailable: false } : {}),
+  })
   rows = dedupeFindingPresentations(rows)
+  rows = rows.map(row => ({ ...row, presentationRevision: findingPresentationRevision(row) }))
   const allCompleteness = findingsSummary(rows, { source: 'all', recordType: 'all' })
   // Source and record type are dimensions, not title heuristics.
   const sourceFilter = String(filter.source || 'formal').toLowerCase()
@@ -1112,6 +1126,7 @@ function queryFindings(store, query, ctx) {
   if (filter.verification === 'needs-recheck')
     rows = rows.filter(row => ['needs-recheck', 'candidate'].includes(row.verificationState))
   else if (filter.verification) rows = rows.filter(row => row.verificationState === filter.verification)
+  const reliabilitySummary = findingsSummary(rows, { source: 'all', recordType: 'all' })
   if (filter.reviewState) {
     const wanted = filter.reviewState === 'pending' || filter.reviewState === 'open-review'
       ? ['review', 'needs-grade', 'unknown']
@@ -1153,9 +1168,24 @@ function queryFindings(store, query, ctx) {
     summary.grades = null
     summary.gradeGroups = []
   }
-  const revision = digest(rows.map(row => [row.presentation.snapshotKey, row.revision, row.verificationState,
-    row.presentation.displayTitle, row.presentation.finalSeverity, row.presentation.reviewState,
-    row.presentation.sourceKind, row.presentation.recordType, row.presentation.referenceState, row.roundId, row.objectVersion]))
+  if (reliabilitySummary.reviewReadFailed > 0 || reliabilitySummary.states.unknown > 0) {
+    summary.gradeComplete = false
+    summary.grades = null
+    summary.gradeGroups = []
+    summary.incomplete = true
+    summary.reviewReadFailed = Math.max(Number(summary.reviewReadFailed) || 0,
+      Number(reliabilitySummary.reviewReadFailed) || 0, Number(reliabilitySummary.states.unknown) || 0)
+  }
+  const revision = digest(rows.map(row => [
+    row.sessionId || row.session_id || '', row.findingId || row.id || '', row.roundId || '', row.objectVersion || '',
+    findingPresentationRevision(row),
+    row.title || '', row.summary || '', row.description || '', row.impact || '', row.evidence || '',
+    row.reproduction || '', row.poc || '', row.chain || '', row.fix || '', row.cwe || '',
+    row.target || '', row.resource || '', row.identity || '', row.permission || '', row.entry || '',
+    row.note?.body || row.note || '', row.userReview || null,
+    row.retest?.latest || row.retest || null, row.delivery?.ready ?? row.deliveryState ?? '',
+    row.archived === true ? 1 : 0, row.evidenceRefs || [],
+  ]))
   if (query.page?.all === true) return {
     ok: true, data: rows, sourceRevision: revision, revisionVector: { saker: revision },
     updatedAt: nowIso(), stale: false, summary,
@@ -1168,7 +1198,7 @@ function queryFindings(store, query, ctx) {
     notices: summary.sourceReadFailed ? ['来源元数据读取失败，统计暂不可用；依赖该集合的导出已阻止。'] : [] })
 }
 
-function findingDetail(store, findingId, rootId, roundId = '', asOfOverride = '') {
+function findingDetail(store, findingId, rootId, roundId = '', asOfOverride = '', ctx = null) {
   const id = String(findingId || '')
   const root = String(rootId || '')
   if (!id) throw Object.assign(new Error('缺少 findingId'), { code: 'MISSING_PREREQUISITE' })
@@ -1178,13 +1208,8 @@ function findingDetail(store, findingId, rootId, roundId = '', asOfOverride = ''
   // and produced an undefined binding for session_id.
   const scope = roundId ? scopeForQuery(store, root, String(roundId)) : null
   let row = store.db.prepare('SELECT * FROM findings WHERE session_id=? AND id=?').get(root, id)
-  let asOfCutoff = String(asOfOverride || '').trim()
-  if (scope?.state === 'archived' && !asOfCutoff) {
-    const archived = store.db.prepare('SELECT record FROM task_rounds WHERE session_id=? AND started_at=?')
-      .get(root, scope.startedAt)
-    const endedAt = Number(json(archived?.record)?.endedAt) || 0
-    if (endedAt) asOfCutoff = new Date(endedAt).toISOString()
-  }
+  const historicalState = historicalCutoffFor(store, root, scope, String(asOfOverride || '').trim())
+  const asOfCutoff = historicalState.asOfCutoff
   if (scope) {
     const mapped = latestObjectRows(store, scope, 'finding').find(item => String(item.id) === id)
     if (!mapped) throw new Error('finding not found in selected round')
@@ -1317,10 +1342,13 @@ function findingDetail(store, findingId, rootId, roundId = '', asOfOverride = ''
       archived: scope.state === 'archived', source: 'round-object-map' } : null })
   const presentationInfo = findingPresentationDetail(store, row.session_id, row.id, detailData, {
     historical: scope?.state === 'archived', roundId: scope?.roundId || '', asOfCutoff,
+    historicalAvailable: scope?.state === 'archived' ? historicalState.historicalAvailable : true,
+    canEdit: findingEditAllowed(store, root, id, ctx),
   })
   Object.assign(detailData, presentationInfo)
   return { ok: true, data: detailData,
-  sourceRevision: digest([row.id, row.updated_at, scope?.roundId || '']), revisionVector: { saker: row.updated_at || '' }, updatedAt: nowIso(),
+  sourceRevision: digest([row.id, row.updated_at, presentationInfo.presentationRevision || '',
+    scope?.roundId || '']), revisionVector: { saker: presentationInfo.presentationRevision || row.updated_at || '' }, updatedAt: nowIso(),
   stale: false, page: { nextCursor: null, hasMore: false, total: 1, totalKnown: true }, capabilities: {}, notices: [] }
 }
 
@@ -3549,7 +3577,7 @@ function dashboard(store, ctx = null, query = {}) {
     const key = row.reviewState === 'confirmed' ? severityKeyOf(row.finalSeverity) : 'unrated'
     priorityCounts.set(key, (priorityCounts.get(key) || 0) + 1)
   }
-  const missingReferences = formalFindings.filter(row => row.presentation.referenceState !== 'available').length
+  const missingReferences = formalFindings.filter(row => row.presentation.referenceState === 'missing').length
   const deliverable = new Set(findings.filter(row => row.delivery?.ready === true)
     .map(row => row.deliveryKey).filter(Boolean)).size
   const assetMap = queryAssetMap(store, { context: { scope: scopeMode }, filter: {}, page: { limit: 20 } }, ctx)
@@ -4179,7 +4207,7 @@ export function workbenchQuery(ctx, store, payload = {}) {
     const findingId = String(query.context.findingId || payload.findingId || '')
     assertFindingVisible(store, rootId, findingId, ctx)
     return findingDetail(store, findingId, rootId, String(query.context.roundId || ''),
-      String(query.context.asOf || ''))
+      String(query.context.asOf || ''), ctx)
   }
   if (kind === 'findings.name-request' || kind === 'findings.formal-review-request') {
     const rootId = String(query.context.rootId || '')
@@ -4947,8 +4975,8 @@ async function executeCommand(ctx, store, kind, payload, context, services) {
     }
     const roundId = requestedRound || (policy ? roundIdOf(rootId, policy.startedAt) : '')
     const saved = kind === 'finding.name.save'
-      ? saveFindingName(store, { ...body, rootId, sessionId: rootId, findingId, roundId, requestId: body.requestId || ('name-' + payload.commandId) }, 'desktop-user')
-      : saveFindingFormalReview(store, { ...body, rootId, sessionId: rootId, findingId, roundId, requestId: body.requestId || ('formal-' + payload.commandId) }, 'desktop-user')
+      ? saveFindingName(store, { ...body, rootId, sessionId: rootId, findingId, roundId, requestId: body.requestId || ('name-' + payload.commandId) }, 'desktop-user', ctx)
+      : saveFindingFormalReview(store, { ...body, rootId, sessionId: rootId, findingId, roundId, requestId: body.requestId || ('formal-' + payload.commandId) }, 'desktop-user', ctx)
     return { ...saved, findingId }
   }
   if (kind === 'finding.note.save') {
@@ -4970,7 +4998,7 @@ async function executeCommand(ctx, store, kind, payload, context, services) {
     if (!latestObjectRows(store, scope, 'finding').some(row => String(row.id) === findingId))
       throw Object.assign(new Error('该发现不属于所选轮次'), { code: 'MISSING_PREREQUISITE' })
     return saveFindingNote(store, { sessionId: rootId, roundId: round, findingId,
-      body: body.note ?? body.body ?? '', expectedRevision: body.expectedRevision || 0 })
+      body: body.note ?? body.body ?? '', expectedRevision: body.expectedRevision || 0, ctx })
   }
   if (kind === 'finding.record') {
     const finding = registerFinding(store, rootId, body.mode || 'pentest', { ...body, ...(body.claim ? { title: body.claim.title || body.claim, summary: body.claim.summary || body.claim.description || '' } : {}) })
@@ -4978,6 +5006,9 @@ async function executeCommand(ctx, store, kind, payload, context, services) {
   }
   if (kind === 'finding.review') {
     const findingId = String(body.findingRef?.id || body.findingId || '')
+    assertFindingVisible(store, rootId, findingId, ctx)
+    if (!findingEditAllowed(store, rootId, findingId, ctx))
+      throw Object.assign(new Error('这条发现当前为只读：可以查看，但不能修改人工复核'), { code: 'READ_ONLY' })
     const current = getFinding(store, rootId, findingId)
     if (!current) throw Object.assign(new Error('finding not found'), { code: 'MISSING_PREREQUISITE' })
     const next = updateFinding(store, rootId, 'pentest', findingId, { status: body.reviewResult === 'confirmed' ? 'verified' : 'suspect',

@@ -98,6 +98,26 @@ const known = [
 }
 
 {
+  const coreKnown = [
+    "redteam_context", "redteam_execution", "redteam_finding_register", "redteam_finding_update",
+    "saker_assist", "saker_browser", "saker_component", "saker_material", "saker_role",
+    "saker_test_module", "saker_workflow", "tool_pack",
+    "redteam_task", "redteam_method", "redteam_checks", "redteam_research", "redteam_delivery",
+  ];
+  const denied = computeScenarioDeny("free", coreKnown);
+  const expectedVisible = [
+    "redteam_context", "redteam_execution", "redteam_finding_register", "redteam_finding_update",
+    "saker_assist", "saker_browser", "saker_component", "saker_material", "saker_role",
+    "saker_test_module", "saker_workflow",
+  ];
+  const retired = ["redteam_task", "redteam_method", "redteam_checks", "redteam_research", "redteam_delivery"];
+  ok("free keeps every active core security capability visible",
+    expectedVisible.every((name) => !denied.includes(name)));
+  ok("free keeps retired bookkeeping tools out of the model surface",
+    retired.every((name) => denied.includes(name)));
+}
+
+{
   const webshell = readPlugin("dsh-webshell-mgr");
   const webshellModes = /const ALLOWED_MODES = \[([^\]]*)\]/.exec(webshell);
   const webshellRule = RULES.find((rule) => rule.id === "webshell");

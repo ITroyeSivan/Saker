@@ -104,11 +104,29 @@ CREATE TABLE IF NOT EXISTS traces (
 	outcome    TEXT NOT NULL DEFAULT 'ok',
 	dur_ms     INTEGER,
 	last_seen  TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL
+	created_at TEXT NOT NULL,
+	record_type TEXT NOT NULL DEFAULT '',
+	source_kind TEXT NOT NULL DEFAULT '',
+	source_id   TEXT NOT NULL DEFAULT '',
+	source_meta TEXT NOT NULL DEFAULT '{}',
+	result_event_count INTEGER NOT NULL DEFAULT 0,
+	result_ids TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS traces_session ON traces(session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS traces_tool ON traces(tool);
 CREATE INDEX IF NOT EXISTS traces_created ON traces(created_at DESC);
+CREATE TABLE IF NOT EXISTS trace_corrections (
+	id TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL DEFAULT '',
+	claim TEXT NOT NULL,
+	original TEXT NOT NULL DEFAULT '',
+	corrected TEXT NOT NULL DEFAULT '',
+	reason TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'corrected',
+	evidence TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
 `;
 
 function now() {
@@ -181,6 +199,16 @@ export function openStore(dbPath, { retentionDays = 14, maxRows = 50000 } = {}) 
 	const db = openDatabase(); // busy_timeout/WAL 已就绪；首开会与其他实例竞争
 	db.exec(SCHEMA);
 	try { db.exec("ALTER TABLE traces ADD COLUMN last_seen TEXT NOT NULL DEFAULT ''"); } catch { /* 旧库已迁移 */ }
+	for (const [column, definition] of [
+		['record_type', "TEXT NOT NULL DEFAULT ''"],
+		['source_kind', "TEXT NOT NULL DEFAULT ''"],
+		['source_id', "TEXT NOT NULL DEFAULT ''"],
+		['source_meta', "TEXT NOT NULL DEFAULT '{}'"],
+		['result_event_count', 'INTEGER NOT NULL DEFAULT 0'],
+		['result_ids', "TEXT NOT NULL DEFAULT '[]'"],
+	]) {
+		try { db.exec(`ALTER TABLE traces ADD COLUMN ${column} ${definition}`); } catch { /* 旧库已迁移 */ }
+	}
 	const st = { db, retentionDays, maxRows, insertCount: 0, close() { db.close(); } };
 	purgeOld(st);
 	capRows(st);
@@ -188,15 +216,20 @@ export function openStore(dbPath, { retentionDays = 14, maxRows = 50000 } = {}) 
 	}
 
 /** 落一条完整调用（callId 已配对）。id 冲突时覆盖（同 callId 重放以最新为准）。 */
-export function insertTrace(st, { id, sessionId, mode, tool, args = "", result = "", isError = false, outcome, durMs, createdAt = "", lastSeen = "" }) {
+export function insertTrace(st, { id, sessionId, mode, tool, args = "", result = "", isError = false, outcome, durMs, createdAt = "", lastSeen = "",
+	recordType = "", sourceKind = "", sourceId = "", sourceMeta = {}, resultEventCount = 0, resultIds = [] }) {
 	const cls = outcome ?? classifyOutcome(isError, result, tool);
 	const at = String(createdAt || now());
+	const meta = typeof sourceMeta === "string" ? sourceMeta : JSON.stringify(sourceMeta ?? {});
+	const ids = Array.isArray(resultIds) ? resultIds : [];
 	st.db
 	.prepare(
-	`INSERT OR REPLACE INTO traces (id, session_id, mode, tool, args, result, is_error, outcome, dur_ms, last_seen, created_at)
-	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	`INSERT OR REPLACE INTO traces (id, session_id, mode, tool, args, result, is_error, outcome, dur_ms, last_seen, created_at,
+	  record_type, source_kind, source_id, source_meta, result_event_count, result_ids)
+	 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	)
-	.run(String(id), String(sessionId ?? ""), String(mode ?? ""), String(tool ?? ""), String(args ?? ""), String(result ?? ""), isError ? 1 : 0, cls, Number.isFinite(durMs) ? Math.max(0, Math.round(durMs)) : null, String(lastSeen || at), at);
+	.run(String(id), String(sessionId ?? ""), String(mode ?? ""), String(tool ?? ""), String(args ?? ""), String(result ?? ""), isError ? 1 : 0, cls, Number.isFinite(durMs) ? Math.max(0, Math.round(durMs)) : null, String(lastSeen || at), at,
+		String(recordType || ""), String(sourceKind || ""), String(sourceId || ""), meta, Number(resultEventCount) || ids.length, JSON.stringify(ids));
 	st.insertCount += 1;
 	if (st.insertCount % 200 === 0) { purgeOld(st); capRows(st); }
 	return { id: String(id), outcome: cls };
@@ -216,14 +249,18 @@ export function beginTrace(st, { id, sessionId, mode, tool, args = "" }) {
 		outcome: "running",
 		createdAt: at,
 		lastSeen: at,
+		recordType: "call",
+		sourceKind: "call",
 	});
 }
 
 /** Finish a running trace while preserving its original start time. */
-export function finishTrace(st, { id, result = "", isError = false, outcome, durMs, tool, args } = {}) {
-	const row = st.db.prepare("SELECT id, session_id, mode, tool, args, created_at FROM traces WHERE id = ?").get(String(id ?? ""));
+export function finishTrace(st, { id, result = "", isError = false, outcome, durMs, tool, args, resultId = "", recordType = "", sourceKind = "", sourceId = "", sourceMeta = {} } = {}) {
+	const row = st.db.prepare("SELECT id, session_id, mode, tool, args, created_at, result_ids, result_event_count FROM traces WHERE id = ?").get(String(id ?? ""));
 	if (!row) {
-		return insertTrace(st, { id, result, isError, outcome, durMs, tool: tool ?? "", args: args ?? "" });
+		return insertTrace(st, { id, result, isError, outcome, durMs, tool: tool ?? "", args: args ?? "",
+			recordType: recordType || "call", sourceKind: sourceKind || "call", sourceId, sourceMeta,
+			resultEventCount: resultId ? 1 : 0, resultIds: resultId ? [String(resultId)] : [] });
 	}
 	const cls = outcome ?? classifyOutcome(isError, result);
 	const at = now();
@@ -232,10 +269,76 @@ export function finishTrace(st, { id, result = "", isError = false, outcome, dur
 	const computed = Number.isFinite(duration)
 		? duration
 		: Number.isFinite(start) ? Date.now() - start : undefined;
+	let ids = [];
+	try { const parsed = JSON.parse(row.result_ids || "[]"); if (Array.isArray(parsed)) ids = parsed.map(String); } catch { ids = []; }
+	if (resultId) ids.push(String(resultId));
 	st.db.prepare(
-		"UPDATE traces SET result = ?, is_error = ?, outcome = ?, dur_ms = ?, last_seen = ? WHERE id = ?"
-	).run(String(result ?? ""), isError ? 1 : 0, cls, Number.isFinite(computed) ? Math.max(0, Math.round(computed)) : null, at, String(id));
+		"UPDATE traces SET result = ?, is_error = ?, outcome = ?, dur_ms = ?, last_seen = ?, record_type = COALESCE(NULLIF(?, ''), record_type), source_kind = COALESCE(NULLIF(?, ''), source_kind), source_id = COALESCE(NULLIF(?, ''), source_id), source_meta = COALESCE(NULLIF(?, ''), source_meta), result_event_count = ?, result_ids = ? WHERE id = ?"
+	).run(String(result ?? ""), isError ? 1 : 0, cls, Number.isFinite(computed) ? Math.max(0, Math.round(computed)) : null, at,
+		String(recordType || ""), String(sourceKind || ""), String(sourceId || ""),
+		typeof sourceMeta === "string" ? sourceMeta : JSON.stringify(sourceMeta ?? {}),
+		ids.length, JSON.stringify(ids), String(id));
 	return { id: String(id), outcome: cls, sessionId: row.session_id, mode: row.mode, tool: row.tool };
+}
+
+/** Record an additional result event for an already completed call without changing its first outcome. */
+export function appendResultEvent(st, id, resultId = "") {
+	const row = st.db.prepare("SELECT result_ids, result_event_count FROM traces WHERE id = ?").get(String(id ?? ""));
+	if (!row) return false;
+	let ids = [];
+	try { const parsed = JSON.parse(row.result_ids || "[]"); if (Array.isArray(parsed)) ids = parsed.map(String); } catch { ids = []; }
+	if (resultId) ids.push(String(resultId));
+	st.db.prepare("UPDATE traces SET result_event_count = ?, result_ids = ?, last_seen = ? WHERE id = ?")
+		.run(ids.length, JSON.stringify(ids), now(), String(id));
+	return true;
+}
+
+export function recordCorrection(st, input = {}) {
+	const id = String(input.id || input.claim || "").trim();
+	if (!id) throw new Error("correction id required");
+	const row = {
+		id,
+		sessionId: String(input.sessionId || ""),
+		claim: String(input.claim || ""),
+		original: String(input.original || ""),
+		corrected: String(input.corrected || ""),
+		reason: String(input.reason || ""),
+		source: String(input.source || ""),
+		status: String(input.status || "corrected"),
+		evidence: String(input.evidence || ""),
+		createdAt: String(input.createdAt || now()),
+	};
+	const existing = st.db.prepare("SELECT * FROM trace_corrections WHERE id = ?").get(id);
+	if (existing) {
+		const same = existing.session_id === row.sessionId && existing.claim === row.claim
+			&& existing.original === row.original && existing.corrected === row.corrected
+			&& existing.reason === row.reason && existing.source === row.source
+			&& existing.status === row.status && existing.evidence === row.evidence;
+		if (!same) throw Object.assign(new Error("correction id already used with different content"), { code: "correction_conflict" });
+		return { id, idempotent: true, correction: correctionRow(existing) };
+	}
+	st.db.prepare(`INSERT INTO trace_corrections
+		(id,session_id,claim,original,corrected,reason,source,status,evidence,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
+		row.id, row.sessionId, row.claim, row.original, row.corrected, row.reason,
+		row.source, row.status, row.evidence, row.createdAt,
+	);
+	return { id, idempotent: false, correction: correctionRow(st.db.prepare("SELECT * FROM trace_corrections WHERE id = ?").get(id)) };
+}
+
+export function listCorrections(st, sessionId = "") {
+	const rows = sessionId
+		? st.db.prepare("SELECT * FROM trace_corrections WHERE session_id = ? ORDER BY created_at, id").all(String(sessionId))
+		: st.db.prepare("SELECT * FROM trace_corrections ORDER BY created_at, id").all();
+	return rows.map(correctionRow);
+}
+
+function correctionRow(row) {
+	return {
+		id: row.id, sessionId: row.session_id, claim: row.claim, original: row.original,
+		corrected: row.corrected, reason: row.reason, source: row.source,
+		status: row.status, evidence: row.evidence, createdAt: row.created_at,
+	};
 }
 
 /** Refresh heartbeat for currently running traces. */
@@ -318,12 +421,30 @@ export function statsTraces(st, { sessionId = "", since = "" } = {}) {
  *  人工介入 = tool='(intervention)' 行（真人用户消息，插件注入已排除）。 */
 export function sessionStats(st, { sessionId = "" } = {}) {
 	const rows = sessionId
-	? st.db.prepare("SELECT tool, outcome FROM traces WHERE session_id = ? ORDER BY created_at, rowid").all(String(sessionId))
-	: st.db.prepare("SELECT tool, outcome FROM traces ORDER BY created_at, rowid").all();
+	? st.db.prepare("SELECT id, tool, outcome, record_type, source_kind, source_id FROM traces WHERE session_id = ? ORDER BY created_at, rowid").all(String(sessionId))
+	: st.db.prepare("SELECT id, tool, outcome, record_type, source_kind, source_id FROM traces ORDER BY created_at, rowid").all();
 	let ok = 0, blocked = 0, error = 0, running = 0, interrupted = 0, interventions = 0, sawBlocked = false, selfRecovered = false;
+	let messageMarkers = 0, autoMessages = 0, clientMessages = 0, confirmedHumanMessages = 0, unknownMessages = 0;
 	const blockedTools = new Map();
 	for (const r of rows) {
-	if (r.tool === "(intervention)") { interventions++; continue; }
+	const recordType = r.record_type || (r.tool === "(intervention)" || r.tool === "(message)" ? "message" : String(r.tool || "").startsWith("(") ? "other" : "call");
+	if (recordType === "message") {
+		if (r.tool === "(intervention)") interventions++;
+		messageMarkers++;
+		const kind = r.source_kind || (() => {
+			const id = String(r.source_id || r.id || "");
+			const messageId = id.includes(":human:") ? id.split(":human:").pop() : id;
+			if (/^(?:saker|auto-kickoff-|auto-advance-|atlas-nudge-|hunter-|rtr-|refusal-guard-|t2-task-)/.test(messageId)) return "auto";
+			if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(messageId)) return "client";
+			return "unknown";
+		})();
+		if (kind === "confirmed-human") confirmedHumanMessages++;
+		else if (kind === "client") clientMessages++;
+		else if (kind === "auto") autoMessages++;
+		else unknownMessages++;
+		continue;
+	}
+	if (recordType !== "call") continue;
 	if (r.outcome === "ok") { ok++; if (sawBlocked) selfRecovered = true; }
 	else if (r.outcome === "blocked") { blocked++; sawBlocked = true; blockedTools.set(r.tool, (blockedTools.get(r.tool) ?? 0) + 1); }
 	else if (r.outcome === "error") { error++; }
@@ -334,6 +455,9 @@ export function sessionStats(st, { sessionId = "" } = {}) {
 	return {
 	sessionId: String(sessionId || ""),
 	calls, ok, blocked, error, interrupted, running, interventions,
+	messageMarkers, autoMessages, clientMessages,
+	confirmedHumanCount: confirmedHumanMessages > 0 ? confirmedHumanMessages : null,
+	unknownMessages,
 	successRate: calls > 0 ? Math.round((ok / calls) * 1000) / 10 : null,
 	selfRecovered,
 	blockedTools: [...blockedTools.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([t, n]) => `${t}×${n}`)
@@ -346,7 +470,7 @@ export function sessionStats(st, { sessionId = "" } = {}) {
  *  - 时间戳精确到秒，差异可能为 0；没测到写 null，不写 0。 */
 export function sessionMetrics(st, { limit = 100 } = {}) {
 	const rows = st.db.prepare(
-		"SELECT session_id, tool, outcome, created_at FROM traces ORDER BY session_id, created_at, rowid"
+		"SELECT session_id, id, tool, outcome, created_at, record_type, source_kind, source_id FROM traces ORDER BY session_id, created_at, rowid"
 	).all();
 	const bySession = new Map();
 	for (const row of rows) {
@@ -355,11 +479,13 @@ export function sessionMetrics(st, { limit = 100 } = {}) {
 			sessionId: id, startedAt: String(row.created_at || ""), calls: 0, ok: 0, blocked: 0,
 			error: 0, interrupted: 0, interventions: 0, firstEffectiveActionMs: null,
 		};
-		if (row.tool === "(intervention)") {
-			item.interventions += 1;
+		const recordType = row.record_type || (row.tool === "(intervention)" || row.tool === "(message)" ? "message" : String(row.tool || "").startsWith("(") ? "other" : "call");
+		if (recordType === "message") {
+			if (row.tool === "(intervention)") item.interventions += 1;
 			bySession.set(id, item);
 			continue;
 		}
+		if (recordType !== "call") { bySession.set(id, item); continue; }
 		if (row.outcome === "ok") {
 			item.ok += 1;
 			if (item.firstEffectiveActionMs === null) {

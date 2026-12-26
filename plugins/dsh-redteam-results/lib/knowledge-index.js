@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { redactText } from './redaction.js';
 import { computeKnowledgeConflictState } from './knowledge-conflicts.js';
+import { knowledgeLifecycle, lifecycleInput, mergeKnowledgeLifecycle } from './knowledge-lifecycle.js';
 import {
   KNOWLEDGE_PROJECTION_VERSION,
   compareKnowledgeRecords,
@@ -971,6 +972,7 @@ function documentView(row) {
         : 'source-unverified';
   const withdrawn = metadata.withdrawn === true || metadata.withdrawn === 'true'
     || metadata.announcement?.withdrawn === true;
+  const lifecycle = knowledgeLifecycle(metadata);
   return {
     docId: row.doc_id, projectKey: row.project_key, visibility: row.visibility,
     sourceId: row.source_id, sourceKind: row.source_kind, sourceLabel: row.source_label,
@@ -982,6 +984,8 @@ function documentView(row) {
     revision: Number(row.revision) || 0, hidden: row.hidden === 1,
     scope: row.scope || (row.visibility === 'global' ? 'public' : row.project_key),
     withdrawn,
+    readOnly: lifecycle.readOnly,
+    lifecycle,
     announcement: metadata.announcement && typeof metadata.announcement === 'object' ? metadata.announcement : null,
     identifier: String(metadata.announcement?.identifier || row.source_id || ''),
     affectedScope: String(metadata.announcement?.affectedScope || ''),
@@ -1318,12 +1322,15 @@ export function searchKnowledgeIndex(projectKey, input = {}, options = {}) {
       try { rowMetadata = JSON.parse(item.row.metadata || '{}') || {}; } catch { rowMetadata = {}; }
       const withdrawn = rowMetadata.withdrawn === true || rowMetadata.withdrawn === 'true'
         || rowMetadata.announcement?.withdrawn === true;
+      const lifecycle = knowledgeLifecycle(rowMetadata);
       return {
         ref, title: item.row.title, section: item.row.heading || '正文',
         excerpt: buildExcerpt(item.row.text, concepts.conceptual),
         sourceKind: 'local', sourceLabel: item.row.source_label,
         revision: item.row.digest, product: item.row.product || null,
         version: item.row.version || null, withdrawn,
+        readOnly: lifecycle.readOnly,
+        lifecycle,
         applicability: withdrawn ? 'not-applicable' : (item.applicability || 'unknown'),
         sourceDate: item.row.source_date || null, stale: item.row.metadata?.stale === true ? true : 'unknown',
       };
@@ -1864,13 +1871,16 @@ export function readKnowledgeSource(projectKey, sourceId, input = {}, options = 
       docId: doc.doc_id, digest: doc.digest, sectionId: sections[sectionIndex + 1].section_id,
       sectionIndex: sectionIndex + 1, offset: 0 });
     const page = bytes.subarray(offset, end);
+    const metadata = (() => { try { return JSON.parse(doc.metadata || '{}') || {}; } catch { return {}; } })();
+    const lifecycle = knowledgeLifecycle(metadata);
     return {
       ok: true, status: 'read', title: doc.title, section: section.heading || '正文', text: page.toString('utf8'),
       sourceKind: 'local', sourceLabel: doc.source_label, revision: doc.digest,
       sourceId: doc.source_id, documentRevision: Number(doc.revision) || 0,
-      withdrawn: (() => { try { return JSON.parse(doc.metadata || '{}').withdrawn === true; } catch { return false; } })(),
+      withdrawn: metadata.withdrawn === true || metadata.withdrawn === 'true' || metadata.announcement?.withdrawn === true,
+      readOnly: lifecycle.readOnly,
+      lifecycle,
       announcement: (() => { try {
-        const metadata = JSON.parse(doc.metadata || '{}');
         return metadata.announcement && typeof metadata.announcement === 'object' ? metadata.announcement : null;
       } catch { return null; } })(),
       product: doc.product || null, version: doc.version || null,
@@ -1879,6 +1889,91 @@ export function readKnowledgeSource(projectKey, sourceId, input = {}, options = 
       sectionIndex, sectionCount: sections.length, nextCursor,
     };
   } finally { close(handle); }
+}
+
+export function updateKnowledgeLifecycle(projectKey, sourceId, patch = {}, options = {}) {
+  const key = String(projectKey || '')
+  const id = String(sourceId || '').trim()
+  if (!id) throw Object.assign(new Error('缺少来源 ID'), { code: 'invalid_field', field: 'sourceId' })
+  const visibility = options.visibility === 'global' ? 'global' : 'project'
+  const handle = open(options)
+  try {
+    const row = handle.db.prepare(`SELECT * FROM knowledge_documents
+      WHERE project_key=? AND source_id=? AND visibility=? AND hidden=0 LIMIT 1`).get(key, id, visibility)
+    if (!row) throw Object.assign(new Error('knowledge source not found'), { code: 'source_not_found' })
+    if (options.expectedRevision !== undefined && Number(options.expectedRevision) !== Number(row.revision)) {
+      throw Object.assign(new Error('资料已被其他操作修改，请重新核对'), {
+        code: 'revision_conflict', expectedRevision: Number(options.expectedRevision), currentRevision: Number(row.revision),
+      })
+    }
+    let metadata = {}
+    try {
+      const parsed = JSON.parse(row.metadata || '{}')
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed
+    } catch { metadata = {} }
+    const before = lifecycleInput({
+      ...(metadata.lifecycle && typeof metadata.lifecycle === 'object' ? metadata.lifecycle : {}),
+      withdrawn: metadata.withdrawn === true || metadata.announcement?.withdrawn === true,
+    })
+    const incoming = lifecycleInput(patch)
+    const merged = { ...before }
+    for (const field of ['effectiveDate', 'supersedes', 'supersededBy', 'correctionNote', 'insufficient', 'readOnly', 'withdrawn']) {
+      if (Object.prototype.hasOwnProperty.call(patch, field)) merged[field] = incoming[field]
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'effectiveDate') && patch.effectiveDate && !merged.effectiveDate) {
+      throw Object.assign(new Error('生效日期格式无效：' + String(patch.effectiveDate).slice(0, 80)),
+        { code: 'invalid_field', field: 'effectiveDate' })
+    }
+    metadata = mergeKnowledgeLifecycle(metadata, merged)
+    const snapshot = knowledgeDocumentSnapshot(key, row.source_id, { ...options, visibility })
+    const saved = indexKnowledgeEntry({
+      ...snapshot,
+      projectKey: key,
+      visibility,
+      sourceId: row.source_id,
+      metadata,
+    }, { ...options, visibility })
+    if (options.supersedesChanged !== false) {
+      if (before.supersedes && before.supersedes !== merged.supersedes) {
+        const prior = handle.db.prepare(`SELECT * FROM knowledge_documents
+          WHERE hidden=0 AND project_key=? AND source_id=? AND visibility=? LIMIT 1`)
+          .get(key, before.supersedes, visibility)
+        if (prior) {
+          let priorMeta = {}
+          try { priorMeta = JSON.parse(prior.metadata || '{}') || {} } catch { priorMeta = {} }
+          const lifecycle = lifecycleInput(priorMeta.lifecycle)
+          if (lifecycle.supersededBy === row.source_id) {
+            lifecycle.supersededBy = ''
+            priorMeta.lifecycle = lifecycle
+            handle.db.prepare('UPDATE knowledge_documents SET metadata=?,updated_at=? WHERE doc_id=?')
+              .run(JSON.stringify(priorMeta), nowIso(), prior.doc_id)
+          }
+        }
+      }
+      if (merged.supersedes) {
+        const target = handle.db.prepare(`SELECT * FROM knowledge_documents
+          WHERE hidden=0 AND project_key=? AND source_id=? AND visibility=? LIMIT 1`)
+          .get(key, merged.supersedes, visibility)
+        if (target && target.doc_id !== row.doc_id) {
+          let targetMeta = {}
+          try { targetMeta = JSON.parse(target.metadata || '{}') || {} } catch { targetMeta = {} }
+          const lifecycle = lifecycleInput(targetMeta.lifecycle)
+          lifecycle.supersededBy = row.source_id
+          targetMeta.lifecycle = lifecycle
+          handle.db.prepare('UPDATE knowledge_documents SET metadata=?,updated_at=? WHERE doc_id=?')
+            .run(JSON.stringify(targetMeta), nowIso(), target.doc_id)
+        }
+      }
+    }
+    const current = knowledgeDocumentSnapshot(key, row.source_id, { ...options, visibility })
+    return {
+      ok: true,
+      source: { ...saved, lifecycle: knowledgeLifecycle(metadata) },
+      revision: saved.revision,
+      lifecycle: knowledgeLifecycle(metadata),
+      current: { ...current, lifecycle: knowledgeLifecycle(metadata) },
+    }
+  } finally { close(handle) }
 }
 
 export function importLegacyCompetitionKnowledge(store, sessionId, options = {}) {

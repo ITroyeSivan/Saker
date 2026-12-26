@@ -22,7 +22,9 @@ const before = Object.fromEntries(Object.entries(files).map(([name, file]) => [n
 const installer = readFileSync(files.installer, 'utf8')
 assert.match(installer, /shouldRefreshDailyShortcut\(\{ home \}\)/, 'installer must use the daily-home policy')
 assert.doesNotMatch(installer, /override:\s*refreshRequested/, 'an explicit install flag must not bypass isolation')
-assert.match(installer, /refreshDesktopShortcut\(\{ desktopDirectory: desktop, home \}\)/, 'installer must call the shared refresh')
+assert.doesNotMatch(installer, /refreshDesktopShortcut\(/, 'installer must never create or refresh a Saker shortcut')
+assert.match(installer, /inspectPhysicalDesktopShortcut\(\)/, 'daily installer must inspect the legacy Saker shortcut for removal')
+assert.match(installer, /rmSync\(legacy\.shortcutPath/, 'daily installer must remove the legacy Saker shortcut')
 assert.ok(installer.indexOf('preflightDesktopShortcut(') >= 0
   && installer.indexOf('preflightDesktopShortcut(') < installer.indexOf('preserveDesktopArtifact('),
   'the daily shortcut must reject a temporary host before any profile or artifact write')

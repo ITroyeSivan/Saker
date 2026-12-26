@@ -751,6 +751,62 @@ await test('ModePage discards a late response from the previous page/filter requ
   page.hooks.unmount()
 })
 
+await test('ModePage clears preview and selection on revoked access before download and ignores a late success', async () => {
+  let mode = 'normal'
+  let lateResolve = null
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint !== 'findings.list') return { ok: true }
+    if (payload.pageSize === 100) {
+      if (mode === 'revoked') return { ok: false, error: '读取权限已撤回' }
+      return { ok: true, revision: 'v1', completeness: { sourceComplete: true, gradeComplete: true },
+        list: { rows: [modePageRow(1)], total: 1, page: 1, pages: 1, pageSize: 100 } }
+    }
+    if (mode === 'late') return new Promise(resolve => { lateResolve = resolve })
+    if (mode === 'revoked') throw new Error('读取权限已撤回')
+    const rows = [modePageRow(1), modePageRow(2)]
+    return { ok: true, query: { revision: 'v1', at: '2026-12-25T02:00:00.000Z' },
+      list: { rows, total: 2, page: 1, pages: 1, pageSize: 50 }, stats: { total: 2 }, counts: {}, meta: {} }
+  }
+  const page = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  await flush(20)
+  let tree = page.render()
+  const checkbox = nodes(tree).find(node => node.type === 'input' && node.props && node.props.type === 'checkbox')
+  assert(checkbox)
+  checkbox.props.onChange({ target: { checked: true } })
+  tree = page.render()
+  const menu = nodes(tree).find(node => textOf(node).trim() === '导出 ▾' && typeof node.props?.onClick === 'function')
+  menu.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } })
+  tree = page.render()
+  nodes(tree).find(node => Array.isArray(node.props?.items)).props.items.find(item => item.label === '全部（表格）').onClick()
+  await flush(35)
+  tree = page.render()
+  assert(nodes(tree).some(node => node.props?.['aria-label'] === '报告预览'))
+  mode = 'late'
+  const search = nodes(tree).find(node => node.type === 'input' && node.props.placeholder === '搜索名称/简介/地址/CWE')
+  search.props.onChange({ target: { value: 'A' } })
+  page.render()
+  await new Promise(resolve => setTimeout(resolve, 340))
+  page.render()
+  assert(lateResolve, 'late request started')
+  mode = 'revoked'
+  const severity = nodes(page.render()).find(node => node.props?.['aria-label'] === '按正式等级筛选发现')
+  severity.props.onChange({ target: { value: 'high' } })
+  page.render()
+  await flush(20)
+  tree = page.render()
+  assert(!nodes(tree).some(node => node.props?.['aria-label'] === '报告预览'), 'revoked lookup clears preview before click')
+  assert(textOf(tree).includes('读取失败'))
+  const checkedAfter = nodes(tree).filter(node => node.type === 'input' && node.props?.type === 'checkbox' && node.props.checked).length
+  assert.equal(checkedAfter, 0, 'revoked lookup clears stale selection')
+  lateResolve({ ok: true, query: { revision: 'late-v1' },
+    list: { rows: [modePageRow(9)], total: 1, page: 1, pages: 1, pageSize: 50 }, stats: { total: 1 }, counts: {}, meta: {} })
+  await flush(20)
+  tree = page.render()
+  assert(!nodes(tree).some(node => node.props?.['aria-label'] === '报告预览'), 'late success must not revive preview')
+  assert(!textOf(tree).includes('导出9'), 'late response for the revoked view is ignored')
+  page.hooks.unmount()
+})
+
 await test('07-4 actual Markdown/HTML/JSON export files parse to the same 163 records and selected subset', () => {
   const dir = fs.mkdtempSync(path.join(testTempRoot(import.meta.url), 'finding-export-files-'))
   try {

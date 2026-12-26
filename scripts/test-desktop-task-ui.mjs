@@ -6,7 +6,8 @@ import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { openStore, registerFinding } from '../plugins/dsh-redteam-results/lib/store.js';
 import { claimWork } from '../plugins/dsh-redteam-results/lib/work-lease.js';
-import { readTaskPolicy, updateTaskProgress, checkpointTask, chosenTaskOptions, startTaskPolicy, setTaskActionLimits, taskExecutionGuard, effectivePolicy, excludedPathDenial, finishTaskOnTurnEnd } from '../plugins/dsh-redteam-results/lib/task-policy.js';
+import { readTaskPolicy, updateTaskProgress, checkpointTask, chosenTaskOptions, startTaskPolicy, setTaskActionLimits, taskExecutionGuard, effectivePolicy, excludedPathDenial, finishTaskOnTurnEnd, pauseTaskPolicy } from '../plugins/dsh-redteam-results/lib/task-policy.js';
+import { pauseRootForNativeStop } from '../plugins/dsh-redteam-results/lib/native-stop.js';
 import { saveAccount } from '../plugins/dsh-redteam-results/lib/accounts.js';
 import { resolveTaskIdentity, identityDenial } from '../plugins/dsh-redteam-results/lib/identity-binding.js';
 import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js';
@@ -178,14 +179,12 @@ try {
     const hero=harness('ChatHeroPromptEntry',id,{blank:true,session:{id,blank:true,agentPreset:'pentest'},
       useProjection:()=> 'pentest',inputActions:{captureInsertion:()=>({start:0,end:0,revision:1})}});
     await hero.mount();
-    const promptButton=hero.button('提示词模板');
-    assert(promptButton,'hero options must expose the prompt-template entry on the two-control row');
-    await promptButton.props.onClick();
-    const heroEditor=hero.find(n=>typeof n.type==='function'&&n.type.name==='ChatPromptEditor');
-    assert(heroEditor&&heroEditor.props.open===true,'hero prompt entry opens the shared prompt editor');
+    assert(!hero.button('提示词模板'),'hero options must not keep a resident prompt-template entry');
+    assert(!hero.find(n=>typeof n.type==='function'&&n.type.name==='ChatPromptEditor'),
+      'blank hero must not mount the prompt editor without an explicit More action');
+    assert(hero.find(n=>typeof n.type==='function'&&n.type.name==='ExecutionModeChip'),
+      'hero keeps the single execution-mode control');
     assert(source.includes("conversation.hero.options"),'prompt-template entry is registered in the hero options slot');
-    assert(source.includes('@media(max-width:560px){.dsh-hero-prompt-label{display:none}}'),
-      'narrow hero keeps the icon-only prompt button on the same row');
     assert(!ui.find(n=>String(n.props.className||'').includes('dsh-chat-status-chip')));
     assert(!ui.button('更多'), 'removed Saker session-settings menu must not return');
     assert(!ui.find(n=>typeof n.type==='function'&&n.type.name==='UsageRow'),'idle bar must not mount UsageRow');
@@ -279,7 +278,9 @@ try {
     assert(!ui.button('审查一段代码'),'code starter card must be removed');
     assert(!ui.button('解一道比赛题'),'ctf starter card must be removed');
     assert(!ui.find(node=>node.props&&node.props['aria-label']==='Saker 新手指引'),'guide banner must be removed');
-    assert(ui.button('提示词模板'),'the prompt-template action remains available');
+    assert(!ui.button('提示词模板'),'blank hero must not keep a resident prompt-template action');
+    assert(ui.find(node=>typeof node.type==='function'&&node.type.name==='ExecutionModeChip'),
+      'blank hero keeps only the execution-mode control');
   });
   await test('test-flow panel opens from the composer and carries the session id', async () => {
     const id = 'workflow-panel';
@@ -857,7 +858,10 @@ try {
     const applySource=source.slice(source.lastIndexOf('function apply(ctx)'),source.indexOf('module.exports =',source.lastIndexOf('function apply(ctx)')));
     const apply=runInNewContext(applySource+';this.apply=apply;', {...sandbox,installStyles(){},installChatSetupStyles(){},injectVisibleConversationView(){}});apply(scope);
     assert(injects.includes('conversation.input.dock'));assert.equal(slots[0].options.id,'saker-chat-setup');
-    assert(injects.includes('conversation.chat.assistant-actions'),'answer actions register the curation entry');
+    assert(!injects.includes('conversation.chat.assistant-actions'),
+      'answer actions must not register the removed resident curation entry');
+    assert(injects.includes('conversation.session.header.actions'),
+      'session header must expose the read-only statistics and records entry');
   });
   await test('curation resolves the exact assistant message id instead of borrowing the whole history', async () => {
     const id='curation-message';sessionMap.set(id,{id,header:{agentPreset:'pentest'},ownEvents:()=>[
@@ -3217,11 +3221,48 @@ try {
   });
   await test('停止状态先显示正在停止，收到代理退出依据后才显示已停止', () => {
     const sandbox = {};
-    runInNewContext(source.slice(source.indexOf('function taskStatusLabel('), source.indexOf('function ChatSetup(')) + ';this.label=taskStatusLabel;', sandbox);
+    runInNewContext(source.slice(source.indexOf('function taskStatusLabel('), source.indexOf('function ChatSetup(')) + ';this.label=taskStatusLabel;this.chip=taskStopChipText;', sandbox);
     assert.equal(sandbox.label({ stopped: false }, {}), '本轮进行中');
     assert.equal(sandbox.label({ stopped: true, reason: 'plan_complete' }, {}), '本轮已完成');
     assert.equal(sandbox.label({ stopped: true, reason: 'cancelled', agentRunning: true }, { cancelled: true }), '正在停止…');
     assert.equal(sandbox.label({ stopped: true, reason: 'cancelled', agentRunning: false }, { cancelled: true }), '已停止');
+    assert.equal(sandbox.label({ phase: 'paused', agentRunning: false, stopState: { requested: true, pending: false, label: '已停止' } },
+      { scenario: 'pentest', blocker: { code: 'needs-user', source: 'host-user-stop' } }), '已暂停 · 发送新消息继续');
+    assert.equal(sandbox.label({ phase: 'paused', agentRunning: true, stopState: { requested: true, pending: true, label: '正在停止…' } },
+      { scenario: 'pentest', blocker: { code: 'needs-user', source: 'host-user-stop' } }), '正在停止…');
+    assert.equal(sandbox.chip({ requested: true, pending: false, confirmed: true, source: 'host-user-stop', label: '已停止', sourceLabel: '官方停止' }),
+      '已暂停 · 发送新消息继续');
+    assert.equal(sandbox.chip({ requested: true, pending: true, source: 'host-user-stop', label: '正在停止…', sourceLabel: '官方停止' }),
+      '正在停止… · 官方停止 · 停止全部');
+  });
+  await test('真人续发消息恢复原生停止，Saker 自动消息和其他阻断不恢复', () => {
+    const claimStopped = 'native-stop-wire';
+    const blockedId = 'native-stop-permission-block';
+    for (const id of [claimStopped, blockedId]) sessionMap.set(id, { id, header: { agentPreset: 'pentest' } });
+    startTaskPolicy(store, claimStopped, { mode: 'regular', target: 'https://fixture.test', budget: { toolCalls: 3 } });
+    pauseRootForNativeStop(store, claimStopped);
+    const handlers = eventHandlers.get('session/event') || [];
+    const emitUser = (id, messageId, source = { kind: 'user' }) => {
+      for (const handler of handlers) handler(sessionMap.get(id), {
+        type: 'user/message',
+        data: { id: messageId, source, content: [{ type: 'text', text: '继续，用 CDP 检查端口' }] },
+      });
+    };
+    emitUser(claimStopped, 'saker-auto-native-1');
+    assert.equal(readTaskPolicy(store, claimStopped).blocker.source, 'host-user-stop', 'Saker 注入消息不能恢复任务');
+    emitUser(claimStopped, 'human-native-1');
+    const resumed = readTaskPolicy(store, claimStopped);
+    assert.equal(resumed.blocker, undefined, '真实用户续发消息恢复原生停止');
+    assert.notEqual(resumed.needsBaselineRecheck, true, '原生停止恢复不强制增加基线复查');
+    assert.equal(resumed.blockerHistory.length, 1);
+    assert.equal(resumed.blockerHistory[0].resolution, '用户在同一会话发送新消息，明确继续原任务');
+
+    startTaskPolicy(store, blockedId, { mode: 'regular', target: 'https://fixture.test', budget: { toolCalls: 3 } });
+    pauseTaskPolicy(store, blockedId, {
+      code: 'login-expired', reason: '登录已过期', evidence: 'synthetic 401',
+    }, 'host-observation');
+    emitUser(blockedId, 'human-native-2');
+    assert.equal(readTaskPolicy(store, blockedId).blocker.code, 'login-expired', '权限阻断不能靠普通消息清除');
   });
   await test('旧任务策略缺少 flow 时工具行仍能渲染（不得整行崩溃）', async () => {
     const id='legacy-policy';sessionMap.set(id,{id,header:{agentPreset:'pentest'}});

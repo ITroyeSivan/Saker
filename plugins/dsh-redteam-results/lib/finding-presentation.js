@@ -2,6 +2,7 @@
 // finding, evaluates a target or calls a model. Legacy original values stay on
 // the record; final grade comes only from an explicit human formal review.
 
+import { createHash } from 'node:crypto'
 import { redactSensitiveText } from './redaction.js';
 
 export const FORMAL_SEVERITIES = ['critical', 'high', 'medium', 'low', 'none']
@@ -212,6 +213,10 @@ export function resolveReviewState(input = {}) {
     disposition: null, ratingSource: 'original', ratingSystem: '', ratingScore: null,
     ruleVersion: '', formalReviewCurrent: false, reasonCode: 'no-formal-review',
   }
+  if (input.historicalUnavailable === true || record.historicalUnavailable === true) {
+    return { ...base, reviewState: 'review', reviewStateLabel: REVIEW_STATE_LABELS.review,
+      reasonCode: 'historical-cutoff-missing' }
+  }
   const readError = input.reviewReadError || input.loadError || record.reviewReadError
   if (readError) return { ...base, reviewState: 'unknown', reviewStateLabel: REVIEW_STATE_LABELS.unknown, reasonCode: 'review-read-failed' }
   if (input.ambiguousVersion || input.versionUnresolved || record.ambiguousVersion) {
@@ -315,7 +320,8 @@ export function toFindingPresentation(record = {}, options = {}) {
   const historicalUnavailable = options.historical === true && options.historicalAvailable === false
   const review = resolveReviewState({
     ...record, ...options, sourceKind, recordType,
-    formalReview: options.formalReview ?? record.formalReview,
+    historicalUnavailable,
+    formalReview: historicalUnavailable ? null : (options.formalReview ?? record.formalReview),
     reviewReadError: options.reviewReadError ?? record.reviewReadError,
   })
   const nameMeta = historicalUnavailable ? {} : (options.nameMeta || record.nameMeta || record.titleParts || record.name || {})
@@ -377,13 +383,43 @@ export function toFindingPresentation(record = {}, options = {}) {
   }
 }
 
+export function findingPresentationRevision(row = {}) {
+  const p = row.presentation || toFindingPresentation(row)
+  const formal = row.formalReview || row.formal_review || p.formalReview || null
+  const nameRevision = Number(row.nameRevision ?? row.nameLatest?.nameSeq
+    ?? row.name_latest?.nameSeq ?? p.nameRevision ?? 0) || 0
+  const value = [
+    p.findingId, p.sessionId, p.roundId, p.sourceKind, p.recordType,
+    p.displayTitle, p.originalTitle, p.titleParts,
+    p.titleState, p.originalSeverity, p.originalSeverityRaw, p.finalSeverity, p.formalSeverity,
+    p.reviewState, p.ratingSource, p.ratingSystem, p.ratingScore, p.ruleVersion, p.basisNote, p.disposition,
+    p.formalReviewCurrent, p.referenceState, p.deliveryState,
+    nameRevision,
+    Number(formal?.reviewSeq ?? formal?.revision ?? 0) || 0,
+    String(formal?.decision || ''),
+    formal?.issueConfirmed === true || Number(formal?.issueConfirmed) === 1,
+    String(formal?.formalSeverity || ''),
+    String(formal?.ratingSystem || ''),
+    String(formal?.ruleVersion || ''),
+    String(formal?.ratingScore ?? ''),
+    String(formal?.ratingVector || ''),
+    String(formal?.basisNote || ''),
+    String(formal?.disposition || ''),
+    formal?.revoked === true,
+    formal?.stale === true,
+    formal?.current === false,
+    formal?.conflict === true,
+  ]
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
 export function findingsSummary(rows = [], { source = 'formal', recordType = 'issue' } = {}) {
   const states = { review: 0, 'needs-grade': 0, confirmed: 0, excluded: 0, fixed: 0, unknown: 0, info: 0 }
   const grades = { critical: 0, high: 0, medium: 0, low: 0, none: 0 }
   const gradeGroupsMap = new Map()
   let visible = 0, inScope = 0, info = 0, issues = 0, formalIssues = 0, formal = 0, sample = 0, unverified = 0
   let sourceReadFailed = 0, reviewReadFailed = 0
-  for (const row of rows) {
+  for (const row of dedupeFindingPresentations(rows)) {
     const p = row.presentation || toFindingPresentation(row)
     if (p.sourceReadError || row.sourceReadError) sourceReadFailed += 1
     if (p.reviewReadError || row.reviewReadError || p.reviewState === 'unknown') reviewReadFailed += 1

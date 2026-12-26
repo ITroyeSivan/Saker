@@ -17,6 +17,7 @@ import { EXECUTION_RECEIPT_SCHEMA } from './execution-receipts.js';
 import { migrateExecutionReceiptIndex } from './execution-receipt-index.js';
 import { FINDING_EVIDENCE_REVIEW_SCHEMA } from './finding-evidence-reviews.js';
 import { FINDING_PRESENTATION_SCHEMA, writeFindingMeta } from './finding-presentation-store.js';
+import { FINDING_BATCH_SCHEMA } from './finding-batch.js';
 import { FINDING_NOTES_SCHEMA } from './finding-notes.js';
 import { attachDeliveryEvidence } from './delivery-evidence.js';
 import { EFFECT_VERIFICATION_SCHEMA } from './effect-verifications.js';
@@ -38,6 +39,7 @@ import { INTERACTION_RECORD_SCHEMA } from './server-side-access.js';
 import { BROWSER_RECEIPT_SCHEMA } from './browser-execution.js';
 import { ROLE_ORCHESTRATION_SCHEMA } from './role-orchestration.js';
 import { WORKBENCH_SCHEMA } from './workbench-schema.js';
+import { PRODUCT_DOCUMENT_SCHEMA } from './product-documents.js';
 import { ANALYSIS_METHOD_SCHEMA } from './analysis-methods.js';
 import { CATALOG_CASE_SCHEMA } from './catalog-cases.js';
 import { resumePendingPurgeFiles } from './purge-files.js';
@@ -103,6 +105,7 @@ ${RESEARCH_SCHEMA}
 ${EXECUTION_RECEIPT_SCHEMA}
 ${FINDING_EVIDENCE_REVIEW_SCHEMA}
 ${FINDING_PRESENTATION_SCHEMA}
+${FINDING_BATCH_SCHEMA}
 ${FINDING_NOTES_SCHEMA}
 ${EFFECT_VERIFICATION_SCHEMA}
 ${EFFECT_JOB_SCHEMA}
@@ -125,6 +128,7 @@ ${INTERACTION_RECORD_SCHEMA}
 ${BROWSER_RECEIPT_SCHEMA}
 ${ROLE_ORCHESTRATION_SCHEMA}
 ${WORKBENCH_SCHEMA}
+${PRODUCT_DOCUMENT_SCHEMA}
 ${ANALYSIS_METHOD_SCHEMA}
 ${CATALOG_CASE_SCHEMA}
 CREATE TABLE IF NOT EXISTS task_rounds (
@@ -410,7 +414,7 @@ const MIGRATION_COLUMNS = [
 ];
 
 /** 库结构版本。写入 `PRAGMA user_version`，供后续迁移按版本排序与回退。 */
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 17;
 
 /**
  * 库比本构建新时的拒绝错误。
@@ -635,6 +639,8 @@ export function openStore(dbPath) {
 	applyColumnMigration(db, 'task_settings_meta', 'knowledge_source');
 	applyColumnMigration(db, 'task_settings_meta', 'knowledge_schema_version', 'INTEGER NOT NULL DEFAULT 0');
 	applyColumnMigration(db, 'saker_finding_names', 'substantive', 'INTEGER NOT NULL DEFAULT 1');
+	applyColumnMigration(db, 'saker_finding_access', 'can_edit', 'INTEGER NOT NULL DEFAULT 1');
+	applyColumnMigration(db, 'saker_finding_presentation_batches', 'input_hash');
 	applyColumnMigration(db, 'saker_round_scopes', 'binding_source');
 	applyColumnMigration(db, 'saker_round_scopes', 'label_source');
 	applyColumnMigration(db, 'saker_round_scopes', 'binding_revision', 'INTEGER NOT NULL DEFAULT 0');

@@ -6,6 +6,7 @@ import { desktopProcesses } from './lib/desktop-process.mjs';
 
 const read = rel => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const restore = read('./restore-desktop.mjs');
+const installer = read('./install-desktop.mjs');
 const launcher = read('./lib/desktop-launch.ps1');
 const redteamClient = read('../plugins/dsh-redteam-results/lib/client.js');
 const hasFixedPort = text => /19387/.test(text);
@@ -13,6 +14,8 @@ const hasFixedPort = text => /19387/.test(text);
 assert.equal(hasFixedPort(restore), false, '回退判断不能继续依赖固定端口 19387');
 assert.equal(hasFixedPort(launcher), false, '启动器不能继续依赖固定端口 19387');
 assert.equal(hasFixedPort('127.0.0.1:19387'), true, '反向：旧固定端口写法必须被门禁识别');
+assert.equal(/refreshDesktopShortcut/.test(installer), false, '安装器不得创建或刷新 Saker 专属桌面入口');
+assert.match(installer, /Legacy Saker shortcut removed/, '日常升级时应清理旧的 Saker 专属快捷方式');
 console.log('ok   desktop startup/restore no longer assumes fixed port 19387');
 
 const all = desktopProcesses({});

@@ -762,7 +762,7 @@ await test('知识库按四类来源分别计数，空目录不继承本机旧�
   assert.ok(source.includes('var matchedCountState = useState(null)'))
   assert.ok(source.includes('setMatchedCount(debounced ? Number(value.total || 0) : null)'))
   assert.ok(source.includes('var countsState = useState({ pack: 0, public: 0, project: 0, history: 0'))
-  assert.ok(source.includes('[["pack", "随包资料"], ["history", "本机历史资料"], ["public", "公共导入"], ["project", "当前项目"]]'))
+  assert.ok(source.includes('[["pack", "随包资料"], ["history", "本机历史资料"], ["public", "公共导入"], ["project", "当前项目"], ["handoff", "交接文档"]]'))
   assert.ok(!source.includes('builtinTotal > 0'))
   assert.ok(source.includes('bundleCount'))
   assert.ok(source.includes('" · 匹配 " + Number(matchedCount).toLocaleString() + " 篇"'))

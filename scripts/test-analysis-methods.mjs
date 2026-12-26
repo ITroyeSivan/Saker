@@ -573,8 +573,8 @@ try {
     assert.match(source, /props\.settingsMode\?h\("button",\{type:"button",className:"saker-wb-btn",onClick:focusModeSelector\},"定位到会话模式"\):null/)
     assert.match(source, /if\(props\.settingsMode\)\{[\s\S]*?closeBtn\.click\(\); setTimeout\(fire,260\)/)
     assert.doesNotMatch(source, /\["session", "Saker 会话设置"\]/)
-    assert.match(source, /\[\s*\["methods", "Saker 方法库"\],\s*\["knowledge", "Saker 知识库"\]\s*\]\.forEach/,
-      'settings.section 必须只注册方法库和知识库')
+    assert.match(source, /\[\s*\["methods", "Saker 方法库"\],\s*\["knowledge", "Saker 知识库"\],\s*\["audit", "Saker 过程审计"\]\s*\]\.forEach/,
+      'settings.section 必须注册方法库、知识库和过程审计')
     assert.doesNotMatch(source, /embeddedSettings:true/,
       '不得再把旧的 Saker 会话设置组件挂进设置侧栏')
     assert.match(source, /settingsMode:true/)

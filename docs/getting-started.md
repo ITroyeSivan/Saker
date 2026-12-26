@@ -1,12 +1,12 @@
 # 桌面端安装与首次配置
 
-当前版本：Saker **0.9.118**。安装器同时接受 0.2.2-rc.5、0.2.2-rc.2、0.2.2-rc.1、0.2.1-rc.5、0.2.1-rc.2、0.2.0-rc.2、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4；正式 0.3.0 与后续未知 RC 不按相近版本号推断支持。
+当前版本：Saker **0.9.119**。安装器同时接受 0.2.2-rc.5、0.2.2-rc.2、0.2.2-rc.1、0.2.1-rc.5、0.2.1-rc.2、0.2.0-rc.2、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4；正式 0.3.0 与后续未知 RC 不按相近版本号推断支持。
 
 [官方 Desktop](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4) · [源码仓库](https://github.com/ITroyeSivan/Saker)
 
 ## 使用发布包安装
 
-从 [Releases](https://github.com/ITroyeSivan/Saker/releases/latest) 下载并解压 `Saker-0.9.118-desktop.zip`。
+从 [Releases](https://github.com/ITroyeSivan/Saker/releases/latest) 下载并解压 `Saker-0.9.119-desktop.zip`。
 完成官方 Desktop 的初始化与模型配置，完全退出应用，在解压目录打开 PowerShell：
 
 ```powershell
@@ -22,7 +22,7 @@ node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek H
 
 离线模式先核对 11 个包的运行时依赖闭包。发现外部依赖或闭包外的 `file:` 依赖时会直接停止，不写入 profile；通过后才调用官方桌面命令并附带 `--offline`。
 
-安装完成后使用桌面的 **Saker (dsh Desktop)** 快捷方式。
+安装完成后继续使用原有的 **DeepSeek Harness** 桌面快捷方式。Saker 在官方应用内加载，不新增第二套桌面入口；历史遗留的 `Saker (dsh Desktop).lnk` 会在日常安装时清理。
 
 安装器会把 11 个包（10 个功能插件 + 1 个根包）复制到
 `%USERPROFILE%\.dsh\saker-desktop-artifacts\desktop`，再把 profile 依赖和锁文件指向这份持久副本。
@@ -57,7 +57,7 @@ node scripts/install-desktop.mjs --desktop-dir "C:/实际安装目录/DeepSeek H
 安装器接受 Desktop 0.2.0-rc.2、0.2.1-rc.2、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 与 0.3.0-rc.4；
 Windows x64 的 **0.3.0-rc.1**、**0.3.0-rc.2**、**0.3.0-rc.3** 与 **0.3.0-rc.4** 已有对应宿主验收记录。新配置首次启动若显示“登录/添加 API Key”，应由用户本人在官方窗口完成；Saker 不代办登录、不复制凭据。每次重新打包后新增改动仍须重新进行官方桌面复核；“安装器接受”与历史宿主验收不等于任意后续构建已经通过实机验收。
 
-安装完成后双击桌面的 **Saker (dsh Desktop)** 快捷方式。脚本每次更新都会刷新它；更换应用目录时保留原来的用户数据目录和 `.dsh` 配置。
+安装完成后双击原有的 **DeepSeek Harness** 官方快捷方式。脚本更新时保留原来的用户数据目录和 `.dsh` 配置，不创建或重定向 Saker 专属桌面图标。
 
 再次安装、隔离验证或回退时使用对应发布包；已安装依赖已复制到上述持久目录，不会随解压目录一起消失。已停用的插件不会被脚本擅自启用，可在官方「插件」页自行开启。
 

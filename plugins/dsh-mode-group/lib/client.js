@@ -655,29 +655,15 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 	}
 	function performSwitch(s, target, view) {
 		var scene = SCENE_DEFS.find(function (item) { return item.id === target; });
-		var generation = selectGeneration;
 		var work;
 		if (scene) {
-			var hasDraft = draftOrAttachmentsPresent();
-			work = Promise.resolve(view).then(function (view) {
-				var inPlace = view.saker === true && view.canSwitchInPlace === true && hasDraft === false && view.presetId === scene.preset;
-				if (inPlace) {
-					return selectHostPreset(remote, s.id, scene.preset).then(function () {
-						return sceneApi("scene.select", { sessionId: s.id, scene: scene.id, expectedRevision: view.sceneRevision, requestId: "scene-" + Date.now() + "-" + Math.random().toString(36).slice(2), hasDraft: false });
-					}).then(function () { return s.id; });
-				}
-				return createWithPreset(s, scene.preset).then(function (sessionId) {
-					return sceneApi("scene.bind", { sessionId: sessionId, scene: scene.id, expectedRevision: 0, requestId: "scene-bind-" + Date.now() + "-" + Math.random().toString(36).slice(2) }).then(function () { return sessionId; });
-				}).then(function (sessionId) { return openCreated(sessionId, s.id); })
-					.then(function (openedId) {
-						return ensureOpenedScene(openedId, scene.id, scene.preset, s.id).then(function (finalId) {
-							pendingOpenedScene = { sceneId: scene.id, presetId: scene.preset, openedSessionId: finalId, at: Date.now() };
-							return finalId;
-						});
-					});
-			});
+			work = selectHostPreset(remote, s.id, scene.preset).then(function () {
+				return sceneApi("scene.bind", {
+					sessionId: s.id, scene: scene.id, expectedRevision: Number(view && view.sceneRevision) || 0,
+					requestId: "scene-bind-" + Date.now() + "-" + Math.random().toString(36).slice(2),
+				});
+			}).then(function () { return s.id; });
 		} else {
-			pendingOpenedScene = null;
 			work = selectHostPreset(remote, s.id, target).then(function () {
 				return sceneApi("scene.get", { sessionId: s.id, hasDraft: draftOrAttachmentsPresent() });
 			}).then(function (view) {
@@ -685,24 +671,12 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 				if (target === "standard" && view && view.saker === true) throw new Error("宿主未应用通用对话预设");
 				if (target !== "standard" && view && view.presetId && view.presetId !== target) throw new Error("宿主未应用所选预设");
 				return s.id;
-			}).catch(function () {
-				if (uiWorkspace && typeof uiWorkspace.startSession === "function") {
-					uiWorkspace.startSession(undefined, { agentPreset: target, clearPreviousDraft: false });
-					return waitForMainSessionChange(s.id).then(function (openedId) {
-						if (!openedId) return "__new-session__";
-						return selectHostPreset(remote, openedId, target).then(function () { return openedId; })
-							.catch(function () { return "__new-session__"; });
-					});
-				}
-				return createWithPreset(s, target).then(function (sessionId) { return openCreated(sessionId, s.id); });
 			});
 		}
 		return work.then(function (sessionId) {
 			var current = currentSession();
-			if (sessionId === "__new-session__" && current && current.id !== s.id) sessionId = current.id;
-			if (generation !== selectGeneration && (!sessionId || !current || current.id !== sessionId)) return "";
 			if (!sessionId) {
-				if (generation === selectGeneration) set({ busy: false, error: "切换未完成：新会话未打开" });
+				set({ busy: false, error: "切换未完成：原会话未确认新模式，请重试" });
 				return "";
 			}
 			set({ busy: false, error: null });
@@ -733,7 +707,7 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 			if (generation !== selectGeneration) return false;
 			if (view && view.__error) throw new Error(view.__error);
 			if (view.task && view.task.active && (view.task.agentRunning || ['preparing','running','waiting'].includes(view.task.projectState))) {
-				set({ busy: false, pendingTaskChoice: { target: target, session: s, view: view } });
+				set({ busy: false, pendingTaskChoice: null, error: "当前任务仍在进行，结束后可在原会话切换" });
 				return false;
 			}
 			return withRequestTimeout(performSwitch(s, target, view)).then(function (sessionId) {
@@ -1023,7 +997,7 @@ function SceneChip(props) {
 	var otherBuiltins = methods.filter(function (method) { return methodOwnerKey(method) === "builtin" && method !== wish; });
 	var personal = methods.filter(function (method) { return methodOwnerKey(method) !== "builtin"; });
 	var hasGeneral = snap.presets.some(function (item) { return item.id === "standard"; }) || snap.currentPreset === "standard";
-	var generalDesc = (PRESET_META.standard.desc || "使用 dsh 原生能力。") + (snap.currentPreset !== "standard" && snap.currentSessionBlank !== true ? " · 新会话打开" : "");
+	var generalDesc = PRESET_META.standard.desc || "使用 dsh 原生能力。";
 	var recommendDesc = "按当前问题选择方法和模块，不固定为某一种方法" + (!pentest ? " · 新会话打开" : "");
 	var wishDesc = wish ? methodDescription(wish) + (!pentest ? " · 新会话打开" : "") : "";
 	var filteredBuiltins = otherBuiltins.filter(function (method) {
@@ -1175,13 +1149,6 @@ function SceneChip(props) {
 				snap.pendingWrite.sourceSessionId && snap.pendingWrite.sourceSessionId !== snap.sessionId
 					? React.createElement("button", { type: "button", className: "dsh-mg-retry", disabled: !!switching, onClick: goOriginal }, "返回原会话")
 					: null)));
-	}
-	if (snap.pendingTaskChoice) {
-		menuItems.push(React.createElement("div", { key: "pending-task", role: "dialog", "aria-label": "切换场景时如何处理正在运行的任务", className: "dsh-mg-section" },
-			React.createElement("p", { style: { margin: "0 0 8px", fontSize: "12px" } }, "旧任务仍在运行。选择切换后的处理方式："),
-			React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("continue"); } }, "保留旧任务继续，在新会话打开所选场景"),
-			React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("pause"); } }, "暂停旧任务后切换"),
-			React.createElement("button", { type: "button", className: "dsh-mg-item", onClick: function () { ctl.resolveTaskChoice("cancel"); } }, "取消旧任务后切换")));
 	}
 	return React.createElement(React.Fragment, null,
 		React.createElement("button", { ref: btnRef, type: "button", className: "dsh-mg-chip",

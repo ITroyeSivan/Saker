@@ -24,7 +24,8 @@ import path from "node:path";
 import os from "node:os";
 import z from "@deepseek-ai/schemastery";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import { openStore, insertTrace, beginTrace, finishTrace, heartbeatRunning, recoverStaleRunning, searchTraces, getTrace, listRecent, statsTraces, sessionStats, classifyOutcome, argsTextOf, resultTextOf } from "./store.js";
+import { openStore, insertTrace, beginTrace, finishTrace, appendResultEvent, heartbeatRunning, recoverStaleRunning, searchTraces, getTrace, listRecent, statsTraces, sessionStats, classifyOutcome, argsTextOf, resultTextOf } from "./store.js";
+import { auditTraceSession, classifyMessageSource } from "./audit.js";
 
 const name = "dsh-trace-vault";
 const inject = ["tools", "agentPresets", "systemPrompt"];
@@ -133,12 +134,17 @@ export function createCapture(ctx, st, modeResolver = modeOfSession) {
 		if (typeof callId !== "string") return;
 		const key = `${sessionId}:${callId}`;
 		const entry = inflight.get(key);
-		if (!entry) return;
+		if (!entry) {
+			const resultId = String(event?.data?.message?.id || event?.data?.resultId || "");
+			if (resultId) appendResultEvent(st, key, resultId);
+			return;
+		}
 		inflight.delete(key);
 		const mode = modeResolver(ctx, sessionId);
 		if (!MODE_IDS.includes(mode)) return; // 仅安全模式入库
 		const result = resultTextOf(event?.data?.content ?? event?.data?.message?.content);
 		const cancelled = isCancelledResult(event);
+		const resultId = String(event?.data?.message?.id || event?.data?.resultId || "");
 		const patch = {
 			id: key,
 			result,
@@ -147,20 +153,34 @@ export function createCapture(ctx, st, modeResolver = modeOfSession) {
 			durMs: Date.now() - entry.t0,
 			tool: entry.tool,
 			args: entry.args,
+			resultId,
 		};
 		if (entry.mode && MODE_IDS.includes(entry.mode)) finishTrace(st, patch);
 		else insertTrace(st, { ...patch, sessionId: String(sessionId ?? ""), mode });
 	};
-	// 人工介入画像：真人用户消息落 '(intervention)' 行（插件注入的 followup 按 id 前缀排除）
+	// 消息来源画像：保留旧 '(intervention)' 行兼容，同时把系统消息与客户端标记分开。
 	const onHuman = (sessionId, event) => {
 		const msg = event?.data;
-		if (msg?.source?.kind !== "user") return;
 		const id = String(msg?.id ?? "");
-		if (!id || PLUGIN_MSG_PREFIX.some((p) => id.startsWith(p))) return;
+		if (!id) return;
 		const mode = modeResolver(ctx, sessionId);
 		if (!MODE_IDS.includes(mode)) return;
 		const text = Array.isArray(msg.content) ? msg.content.map((b) => (b?.type === "text" ? String(b.text ?? "") : "")).join("") : String(msg.content ?? "");
-		insertTrace(st, { id: `${sessionId}:human:${id}`, sessionId: String(sessionId ?? ""), mode, tool: "(intervention)", args: text.slice(0, 2000), result: "", isError: false });
+		const source = msg?.source && typeof msg.source === "object" ? msg.source : {};
+		const sourceKind = classifyMessageSource(msg);
+		const isLegacyIntervention = source.kind === "user" && !PLUGIN_MSG_PREFIX.some((p) => id.startsWith(p)) && !id.startsWith("saker");
+		const at = Number.isFinite(Number(event?.time))
+			? new Date(Number(event.time)).toISOString().replace("T", " ").slice(0, 19)
+			: undefined;
+		insertTrace(st, {
+			id: `${sessionId}:human:${id}`, sessionId: String(sessionId ?? ""), mode,
+			tool: isLegacyIntervention ? "(intervention)" : "(message)",
+			args: text.slice(0, 2000), result: "", isError: false, outcome: "ok",
+			createdAt: at,
+			recordType: "message", sourceKind, sourceId: id,
+			sourceMeta: { kind: source.kind || "", rpcId: source.rpcId || "", form: source.form || "",
+				confirmedHuman: source.confirmedHuman === true },
+		});
 	};
 	const heartbeat = () => heartbeatRunning(st, [...inflight.keys()]);
 	return { onCall, onResult, onHuman, inflight, heartbeat };
@@ -329,13 +349,13 @@ function apply(ctx, config) {
 
 	ctx.tools.register(defineTool({
 		name: "trace_stats",
-		description: "查看本会话工具调用成功率、blocked 后自救、人工介入和受阻工具统计。",
+		description: "查看本会话工具调用成功率、blocked 后自救、消息来源标记和受阻工具统计；客户端标记不证明真人操作。",
 		parameters: {
 			session_id: { type: "string", description: "限定会话（默认=当前会话）" }
 		},
 		output: {
 			schema: { type: "object", additionalProperties: true, properties: { ok: { type: "boolean", required: true } } },
-			render: (_a, v) => [{ type: "text", text: v.ok ? `会话画像：调用 ${v.stats.calls} 次（ok ${v.stats.ok} / blocked ${v.stats.blocked} / error ${v.stats.error} / interrupted ${v.stats.interrupted} / running ${v.stats.running}，成功率 ${v.stats.successRate ?? "-"}%）｜自救信号 ${v.stats.selfRecovered ? "有（blocked 后推进到 ok）" : "无"}｜人工介入 ${v.stats.interventions} 次${v.stats.blockedTools.length ? `｜受阻工具 top：${v.stats.blockedTools.join("、")}` : ""}` : `统计失败：${v.error}` }]
+			render: (_a, v) => [{ type: "text", text: v.ok ? `会话画像：调用 ${v.stats.calls} 次（ok ${v.stats.ok} / blocked ${v.stats.blocked} / error ${v.stats.error} / interrupted ${v.stats.interrupted} / running ${v.stats.running}，成功率 ${v.stats.successRate ?? "-"}%）｜自救信号 ${v.stats.selfRecovered ? "有（blocked 后推进到 ok）" : "无"}｜消息标记 ${v.stats.messageMarkers ?? 0} 条（自动 ${v.stats.autoMessages ?? 0} / 客户端 ${v.stats.clientMessages ?? 0} / 已确认人工 ${v.stats.confirmedHumanCount === null ? "未核实" : v.stats.confirmedHumanCount} / 未知 ${v.stats.unknownMessages ?? 0}）${v.stats.blockedTools.length ? `｜受阻工具 top：${v.stats.blockedTools.join("、")}` : ""}` : `统计失败：${v.error}` }]
 		},
 		execute(args, exec) {
 			const session = sessionOfExec(ctx, exec);
@@ -343,6 +363,41 @@ function apply(ctx, config) {
 			try {
 				const sessionId = args.session_id || session.id;
 				return Promise.resolve({ ok: true, stats: sessionStats(theStore(), { sessionId }) });
+			} catch (e) {
+				return Promise.resolve({ ok: false, error: e?.message ?? String(e) });
+			}
+		}
+	}));
+
+	ctx.tools.register(defineTool({
+		name: "trace_audit",
+		description: "生成只读过程审计：分离调用与消息、核对双源事件、版本区段、能力归因、单位分栏、快照增量与更正记录。",
+		parameters: {
+			session_id: { type: "string", description: "限定会话（默认=当前会话）" },
+			transcript_path: { type: "string", description: "可选：原始会话 .jsonl.zstd 档案路径" },
+			context_json: { type: "string", description: "可选：版本观察、快照、主张、类别映射与更正记录的 JSON" }
+		},
+		output: {
+			schema: { type: "object", additionalProperties: true, properties: { ok: { type: "boolean", required: true } } },
+			render: (_a, v) => [{ type: "text", text: v.ok ? v.audit.markdown : `审计失败：${v.error}` }]
+		},
+		execute(args, exec) {
+			const session = sessionOfExec(ctx, exec);
+			if (!session?.mode) return Promise.resolve({ ok: false, error: "仅安全模式会话内可用" });
+			try {
+				const sessionId = String(args.session_id || session.id || "");
+				let context = {};
+				if (args.context_json) {
+					const parsed = JSON.parse(String(args.context_json));
+					if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) context = parsed;
+				}
+				const audit = auditTraceSession({
+					dbPath: process.env.DSH_TRACE_VAULT_DB || DB_PATH,
+					transcriptPath: String(args.transcript_path || ""),
+					sessionId,
+					context,
+				});
+				return Promise.resolve({ ok: true, audit });
 			} catch (e) {
 				return Promise.resolve({ ok: false, error: e?.message ?? String(e) });
 			}

@@ -153,6 +153,7 @@ const STUBBED_DEFINITIONS = [
   ['concurrency-ladder', 'test-concurrency-ladder.mjs'],
   ['desktop-backup', 'test-desktop-backup.mjs'],
   ['desktop-backup-reverse', 'revcheck-desktop-backup.mjs'],
+  ['desktop-merge', 'test-desktop-merge.mjs'],
   ['desktop-process', 'test-desktop-process.mjs'],
   ['purpose-tasks', 'test-purpose-tasks.mjs'],
   ['worker-dispatch-integrity', 'test-worker-dispatch-integrity.mjs'],
@@ -271,6 +272,8 @@ const STUBBED_DEFINITIONS = [
   ['finding-presentation-ui', 'test-finding-presentation-ui.mjs'],
   ['finding-round-safety', 'test-finding-round-safety.mjs'],
   ['finding-p0-remediation', 'test-finding-p0-remediation.mjs'],
+  ['finding-secondary-remediation', 'test-finding-secondary-remediation.mjs'],
+  ['finding-presentation-batch', 'test-finding-presentation-batch.mjs'],
   ['finding-data-protection', 'test-finding-data-protection.mjs'],
   ['planner-worker-state', 'test-planner-worker-state.mjs'],
   ['settings-desktop-r1-r6', 'test-settings-desktop-r1-r6.mjs'],
@@ -280,6 +283,11 @@ const STUBBED_DEFINITIONS = [
   ['worker-budget-isolation', 'test-worker-budget-isolation.mjs'],
   ['target-rotation', 'test-target-rotation.mjs'],
   ['ui-role-summary', 'test-ui-role-summary.mjs'],
+  ['product-experience', 'test-product-experience.mjs'],
+  ['product-documents', 'test-product-documents.mjs'],
+  ['trace-audit', 'test-trace-audit.mjs'],
+  ['session-ledger', 'test-session-ledger.mjs'],
+  ['session-ledger-portal', 'test-session-ledger-portal.mjs'],
 ]
 
 const REQUIRED_SCRIPT_NAMES = `
@@ -315,7 +323,7 @@ ordinary-reports-reverse effect-verifications path-read-effect state-change-effe
 config-disclosure-effect input-processing-effect server-side-access-effect browser-execution-effect
 retest write-failure-rollback write-failure-rollback-reverse concurrent-fault concurrent-fault-reverse
 child-concurrent-fault child-concurrent-fault-reverse concurrency-ladder desktop-backup
-desktop-backup-reverse desktop-process purpose-tasks worker-dispatch-integrity
+desktop-backup-reverse desktop-merge desktop-process purpose-tasks worker-dispatch-integrity
 worker-dispatch-integrity-reverse architecture-contracts architecture-contracts-reverse
 finding-update-consistency finding-update-consistency-reverse project-store project-store-reverse
 project-documents project-documents-reverse project-execution project-execution-reverse browser-session
@@ -338,8 +346,8 @@ workbench-list-filters native-stop auto-recon-reverse execution-receipts-reverse
 adaptive-execution-reverse verification-basis-reverse delivery-semantics-reverse public-content
 wire-token-count working-directory preset-root-restore preset-root-restore-reverse
  client-json-response suite-preflight release-evidence-binding knowledge-paging-ui
-finding-presentation finding-list-consistency finding-presentation-ui finding-round-safety finding-p0-remediation finding-data-protection
-planner-worker-state settings-desktop-r1-r6 settings-desktop-ui-r1-r6 planner-single-task worker-receipt-reconcile worker-budget-isolation target-rotation ui-role-summary
+finding-presentation finding-list-consistency finding-presentation-ui finding-round-safety finding-p0-remediation finding-secondary-remediation finding-presentation-batch finding-data-protection
+planner-worker-state settings-desktop-r1-r6 settings-desktop-ui-r1-r6 planner-single-task worker-receipt-reconcile worker-budget-isolation target-rotation ui-role-summary product-experience product-documents trace-audit session-ledger session-ledger-portal
 `.trim().split(/\s+/)
 
 export function createSakerSuitePlan({

@@ -454,13 +454,15 @@ function context(store, sessions) {
   const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...(node.children || []).flat(Infinity).flatMap(nodes)];
   render(); for (const effect of effects.slice()) effect(); await wait(0);
   const prefetched = JSON.stringify(render());
-  assert.match(prefetched, /本地模型/, 'model/route must be visible before the click');
+  assert(!prefetched.includes('本地模型'), 'unused curation must not display model/route before the click');
+  assert(!calls.includes('curation.available'), 'unused curation must not query availability before the click');
   assert(!calls.includes('curation.start'), 'mount-time prefetch must not send');
   const trigger = () => nodes(render()).find(node => node.type === 'button' && node.props.className === 'dsh-curation-trigger');
   await trigger().props.onClick();
   await wait(0);
+  assert.match(JSON.stringify(render()), /fixture \/ fixture-model/, 'the opened panel must show the model actually used');
   assert.equal(calls.filter(call => call === 'curation.start').length, 1, 'one trigger click must start exactly one curation');
-  ok('F11 curation exposes model/route before the click and still starts with one action');
+  ok('F11 curation stays quiet before the click and shows the real model after opening');
 }
 
 {

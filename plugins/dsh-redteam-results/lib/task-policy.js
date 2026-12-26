@@ -28,6 +28,7 @@ const UNRESTRICTED_MIGRATION = '0.9.112';
 const modes = new Set(['nday', 'regular', '0day']);
 const stops = new Set(['first-high', 'first-rce', 'queue', 'budget']);
 const startModes = new Set(['materials-first', 'auto-recon', 'direct-test']);
+const nativeUserStopSources = new Set(['host-user-stop', 'native-user-stop']);
 const localTools = new Set(['redteam_task', 'redteam_context', 'redteam_checks', 'redteam_delivery',
   'redteam_method', 'redteam_research', 'redteam_execution', 'saker_component', 'saker_test_module',
   'redteam_finding_register', 'redteam_finding_update', 'redteam_finding_delete', 'redteam_chain_reconcile',
@@ -1375,13 +1376,37 @@ export function sakerNoticeSource(summary = 'Saker 任务状态') {
 }
 
 /**
- * A real human follow-up reopens the same task after ordinary end-of-turn or
- * model-declared completion. Hard stops, blockers, confirmations and limits stay.
+ * A real human follow-up reopens the same task after ordinary end-of-turn,
+ * model-declared completion, or a host-native stop of generation. Native stop
+ * is a user-initiated pause, so the next explicit human message is the user's
+ * resume action. Cancellations, permission blockers, confirmations and limits stay.
  */
 export function resumeTurnEndedTask(store, sessionId, source = 'user-message') {
   return taskTransaction(store, () => {
     const state = taskPolicyStatus(store, sessionId);
     if (!state.configured || state.policy.parentSession) return null;
+    const policy = state.policy;
+    const nativeUserStop = policy.cancelled !== true && policy.scenario !== 'project'
+      && policy.blocker?.code === 'needs-user'
+      && nativeUserStopSources.has(String(policy.blocker?.source || ''));
+    if (nativeUserStop) {
+      const pausedAt = Number(policy.pausedAt || policy.blocker.recordedAt);
+      const pausedElapsedMs = (Number(policy.pausedElapsedMs) || 0)
+        + (Number.isFinite(pausedAt) ? Math.max(0, Date.now() - pausedAt) : 0);
+      const history = [...(policy.blockerHistory || []), {
+        ...policy.blocker,
+        resolvedAt: Date.now(),
+        resolution: '用户在同一会话发送新消息，明确继续原任务',
+      }].slice(-20);
+      const next = { ...policy };
+      for (const field of ['blocker', 'pausedAt', 'stopRequest', 'stopConfirmedAt', 'stopUnconfirmed']) delete next[field];
+      const written = writeTaskPolicy(store, sessionId, {
+        ...next, pausedElapsedMs, blockerHistory: history,
+      }, 'task-continued', {
+        source, reason: state.reason, blockerSource: policy.blocker.source, workId: sessionId,
+      });
+      return { ...written, continued: true, source, resumedFrom: policy.blocker.source };
+    }
     if (!['turn_ended', 'plan_complete', 'queue_complete'].includes(state.reason)) return null;
     const { turnEndedAt, finishedAt, ...next } = state.policy;
     if (state.reason === 'plan_complete' || state.reason === 'queue_complete') {

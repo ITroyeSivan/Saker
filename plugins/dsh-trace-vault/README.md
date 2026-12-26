@@ -8,7 +8,8 @@
   pentest / code-audit / ctf-solver 会话的每次调用落 SQLite（`~/.dsh/trace-vault/traces.db`）：
   调用参数、结果文本、出局分类、耗时。零行为改变——不拦截、不改写、不注入。
 - **过程检索**（模型工具）：`trace_search`（关键词子串命中参数/响应）、
-  `trace_get`（按 id 取全文）、`trace_recent`（最近调用+出局统计）。
+  `trace_get`（按 id 取全文）、`trace_recent`（最近调用+出局统计）、
+  `trace_audit`（只读过程审计：调用/消息分母、来源、双源事件、版本区段、能力归因、单位分栏、快照与更正记录）。
 - **中断恢复**：`tool/call` 开始即落 `running` 行，结果回来后更新为 ok/blocked/error；
   心跳过期或进程崩溃后自动转 `interrupted`。多进程并发首开不会把尚未写完的 SQLite
   头误判成坏库。
@@ -26,6 +27,7 @@
 - **与战役记忆分工**：campaign-memory 存成果（结构化打法），trace-vault 存
   原始调用流（未成形的观察——某次报错、拦截页、回显）。
 - **仅安全模式入库**（pentest / code-audit / ctf-solver）：其余会话零捕获。本地库不做脱敏（过程证据的价值所在）。
+- **审计投影不输出原文**：`trace_audit` 只输出计数、哈希、工具名与安全标识，不输出参数、响应正文、凭据或原始消息文本；缺少原始事件或版本观察时保持未知。
 - **LIKE 检索**：子串语义、跨机器行为一致；量级上来后升级 FTS5 trigram，接口不变。
 
 ## 配置

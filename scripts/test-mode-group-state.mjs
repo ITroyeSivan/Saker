@@ -30,6 +30,7 @@ const state = {
   ignoreCommand: false,
   delayNextCommand: false,
   sceneSaker: true,
+  rejectPreset: false,
 }
 let session = { id: 'A', agentPreset: 'pentest', blank: false, running: false, workspaceId: 'w1' }
 
@@ -281,7 +282,11 @@ assert.equal(placed.style.left, '100px')
 const remote = {
   agentPresets: {
     list: async () => ({ ok: true, value: { presets: [{ id: 'standard', name: '通用对话' }, { id: 'pentest', name: 'Web 安全测试' }] } }),
-    select: async (sessionId, preset) => ({ ok: true, value: preset }),
+    select: async (sessionId, preset) => {
+      if (state.rejectPreset) return { ok: false, error: { message: '宿主拒绝切换' } }
+      if (session && session.id === sessionId) session = { ...session, agentPreset: preset }
+      return { ok: true, value: preset }
+    },
   },
 }
 const sessions = { list: { subscribe() { return () => {} } }, create: async request => {
@@ -342,39 +347,50 @@ assert.equal(state.choice.C.mode, 'recommend')
 assert.equal(ctl.snap().sessionId, 'C')
 assert.equal(createdSessions, 0, 'blank Saker selection must not create a replacement session')
 
-state.sceneSaker = false
+state.sceneSaker = true
 state.choice.D = { mode: 'recommend', methodRef: null }
 state.revision.D = 1
-state.choice.new = { mode: 'reference', methodRef: methods[0].ref }
-state.revision.new = 0
 session = { id: 'D', agentPreset: 'standard', blank: true, running: false, workspaceId: 'w1' }
 await ctl.refresh()
 assert.equal(ctl.snap().currentPreset, 'standard')
 const switchedFromGeneral = await ctl.selectMethod({ kind: 'recommend' })
-assert.equal(switchedFromGeneral, true, 'choosing 智能判断 from 通用对话 must not no-op on the old method choice')
-assert.equal(createdSessions, 1, '通用对话 must open a Saker session when choosing a method')
-assert.equal(state.choice.new?.mode, 'recommend')
+assert.equal(switchedFromGeneral, true, 'choosing 智能判断 from 通用对话 must switch the current session in place')
+assert.equal(createdSessions, 0, '通用对话 switch must not create a replacement session')
+assert.equal(ctl.snap().sessionId, 'D')
+assert.equal(ctl.snap().currentPreset, 'pentest')
 
 state.sceneSaker = true
 session = { id: 'E', agentPreset: 'pentest', blank: true, running: false, workspaceId: 'w1' }
 await ctl.refresh()
 const generalSwitch = await ctl.select('standard')
-assert.equal(generalSwitch, true, 'general mode must fall back to a new host session when preset select does not stick')
-assert.equal(ctl.snap().busy, false, 'general mode switch must clear busy even when session change invalidates the first generation')
+assert.equal(generalSwitch, true, 'general mode must apply on the same host session')
+assert.equal(ctl.snap().busy, false, 'general mode switch must clear busy')
 assert.equal(ctl.snap().currentPreset, 'standard')
-assert.equal(createdSessions, 2)
+assert.equal(ctl.snap().sessionId, 'E')
+assert.equal(createdSessions, 0)
+
+state.sceneSaker = true
+session = { id: 'R', agentPreset: 'pentest', blank: false, running: false, workspaceId: 'w1' }
+await ctl.refresh()
+state.rejectPreset = true
+const rejectedSwitch = await ctl.select('standard')
+assert.equal(rejectedSwitch, false)
+assert.equal(ctl.snap().sessionId, 'R')
+assert.match(String(ctl.snap().error || ''), /宿主拒绝切换/)
+assert.equal(createdSessions, 0, 'a rejected mode switch must stay in the original session')
+state.rejectPreset = false
 
 state.choice.W = { mode: 'recommend', methodRef: null }
 state.revision.W = 1
-state.choice.new = { mode: 'reference', methodRef: methods[0].ref }
-state.revision.new = 0
 session = { id: 'W', agentPreset: 'standard', blank: true, running: false, workspaceId: '' }
 const workspaceCtl = client.sceneController(remote, sessions, null,
   { getSnapshot() { return { items: [{ workspaceId: 'workspace-default', sessionIds: ['W'] }] } } }, () => session)
 await workspaceCtl.refresh()
 assert.equal(await workspaceCtl.selectMethod({ kind: 'recommend' }), true)
-assert.equal(lastCreateRequest.workspaceId, 'workspace-default',
-  'new session opened from a workspace-bound session must inherit workspace id')
+assert.equal(createdSessions, 0, 'workspace-bound mode selection must stay in the same session')
+assert.equal(workspaceCtl.snap().sessionId, 'W')
+assert.equal(workspaceCtl.snap().currentPreset, 'pentest')
+assert.equal(lastCreateRequest, null)
 
 // A timed-out write must remain provisional: one write only, no speculative UI
 // update, readback-only retry, and an explicit path back to the original session.

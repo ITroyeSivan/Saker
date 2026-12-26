@@ -2871,3 +2871,8 @@ html[data-ds-theme-source="dark"] .saker-wb{
   .saker-wb-v2 .saker-findings-table td.saker-col-updated{display:block;color:var(--sk-muted,var(--saker-muted));font-size:var(--dsh-content-font-size-secondary,13px)}
   .saker-wb-v2 .saker-findings-table .saker-finding-state-note{display:none}
 }
+.saker-audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:12px 0}
+.saker-audit-card{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--sk-line,var(--dsh-border));border-radius:10px;background:var(--sk-surface,Canvas)}
+.saker-audit-card strong{font-size:var(--dsh-content-font-size-secondary,13px);color:var(--sk-muted,var(--saker-muted));font-weight:600}
+.saker-audit-card span{font-size:var(--dsh-content-font-size,14px);line-height:1.5;overflow-wrap:anywhere}
+.saker-audit-report{max-height:70vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}

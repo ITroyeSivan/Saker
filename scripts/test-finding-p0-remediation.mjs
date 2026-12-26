@@ -335,8 +335,18 @@ await test('04-3 historical cutoff returns names and reviews that existed at tha
   assert.equal(old.presentation.displayTitle, '二〇二四学院-教务系统-导出处存在信息泄露漏洞')
   assert.equal(old.reviewState, 'confirmed')
   const later = workbenchQuery({}, store, { kind: 'findings.detail', context: { rootId, roundId, findingId: f.id, asOf: '2026-12-31T23:59:59.000Z' } }).data
-  assert.equal(later.presentation.displayTitle, '二〇二六学院-教务系统-导出处疑似存在信息泄露问题')
-  assert.equal(later.reviewState, 'review')
+  assert.equal(later.presentation.displayTitle, '二〇二四学院-教务系统-导出处存在信息泄露漏洞')
+  assert.equal(later.reviewState, 'confirmed')
+  const archived = store.db.prepare('SELECT record FROM task_rounds WHERE session_id=? AND started_at=?')
+    .get(rootId, t1)
+  const withoutEnd = JSON.parse(archived.record)
+  delete withoutEnd.endedAt
+  store.db.prepare('UPDATE task_rounds SET record=? WHERE session_id=? AND started_at=?')
+    .run(JSON.stringify(withoutEnd), rootId, t1)
+  const noCutoff = workbenchQuery({}, store, { kind: 'findings.detail', context: { rootId, roundId, findingId: f.id } }).data
+  assert(!noCutoff.presentation.displayTitle.includes('二〇二六学院'))
+  assert.equal(noCutoff.reviewState, 'review')
+  assert.equal(noCutoff.presentation.reasonCode, 'historical-cutoff-missing')
 })
 
 await test('05-1 missing basis, unknown system, missing version, bad grade and spoofed identity are rejected', async () => {

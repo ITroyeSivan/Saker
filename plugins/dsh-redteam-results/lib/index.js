@@ -124,7 +124,20 @@ import {
   readKnowledgeIndexRef,
   readKnowledgeSource,
   searchKnowledgeIndex,
+  updateKnowledgeLifecycle,
 } from './knowledge-index.js';
+import {
+  listProductDocuments,
+  readProductDocument,
+  createProductDocument,
+  saveProductDocument,
+  reconcileProductDocumentRequest,
+  setProductDocumentAccess,
+  previewProductDocument,
+  exportProductDocument,
+} from './product-documents.js';
+import { auditTraceSession } from './trace-audit.js';
+import { buildSessionLedger } from './session-ledger.js';
 import {
   importKnowledgePackage, knowledgePackageImports, previewKnowledgePackage,
   previewKnowledgePackageRollback, resolveKnowledgePackageBatch, rollbackKnowledgePackageBatch,
@@ -580,6 +593,18 @@ function presetOfSession(session, ctx) {
 	}
 	if (!preset) preset = session?.mode || session?.header?.agentPreset || '';
 	return typeof preset === 'string' ? preset : '';
+}
+
+function sessionBlankState(session) {
+  try {
+    const snapshot = typeof session?.getSnapshot === 'function' ? session.getSnapshot() : session?.session?.getSnapshot?.() ?? session;
+    if (typeof snapshot?.blank === 'boolean') return snapshot.blank;
+    if (typeof session?.blank === 'boolean') return session.blank;
+    const metadata = snapshot?.projectionValues?.sessionListMetadata
+      ?? session?.projectionValues?.sessionListMetadata;
+    if (typeof metadata?.blank === 'boolean') return metadata.blank;
+  } catch { /* host snapshot unavailable */ }
+  return null;
 }
 
 /**
@@ -1053,9 +1078,13 @@ function referenceAdapters(ctx, store, sessionId) {
         } catch { /* the legacy table remains visible to the caller */ }
       }
       const current = searchKnowledgeIndex(projectKey, request);
+      const usableCurrent = {
+        ...current,
+        rows: (current.rows || []).filter(row => row.lifecycle?.usable !== false),
+      };
       let legacy = null;
       try { legacy = searchLegacyKnowledge(request.query, request); } catch { legacy = null; }
-      return mergeKnowledgeSearch(current, legacy);
+      return mergeKnowledgeSearch(usableCurrent, legacy);
     },
     webSearch(request, signal) {
       if (!web || typeof web.search !== 'function') throw new Error('宿主 web 搜索服务不可用');
@@ -1134,6 +1163,14 @@ export async function referenceReadForSession(ctx, store, sessionId, input, sign
     recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'read',
       outcome: signal?.aborted ? 'cancelled' : 'error', detail: 'read-failed' });
     throw error;
+  }
+  if (result?.lifecycle && result.lifecycle.usable === false) {
+    recordKnowledgeAccess(store, sessionId, { channel: 'model', kind: 'read', outcome: 'blocked',
+      detail: 'knowledge_not_current' });
+    return { ok: false, code: 'knowledge_not_current', status: 'blocked',
+      error: '所引资料已撤回、已被取代或尚未生效，不能作为当前依据',
+      text: JSON.stringify({ ok: false, code: 'knowledge_not_current',
+        error: '所引资料已撤回、已被取代或尚未生效，不能作为当前依据' }) };
   }
   const latest = referenceKnowledgeState(store, sessionId);
   if (latest.enabled !== true || latest.revision !== knowledge.revision) {
@@ -1609,6 +1646,106 @@ export async function dispatch(ctx, st, endpoint, payload) {
     if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw new Error('Saker scene required');
     return { ok: true, scene: setSceneContinuation(st, sessionId, p.paused === true, p.reason) };
   }
+  if (String(endpoint).startsWith('product.docs.')) {
+    const sessionId = String(p.sessionId || '');
+    const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
+    if (!sessionId || !session) throw Object.assign(new Error('请从当前会话打开交接文档'), { code: 'session_required' });
+    const projectKey = knowledgeScope(st, sessionId, ctx, { migrate: true }).projectKey;
+    if (endpoint === 'product.docs.list') return listProductDocuments(st, projectKey, p);
+    if (endpoint === 'product.docs.read') return readProductDocument(st, projectKey, String(p.docId || ''), { revision: p.revision });
+    if (endpoint === 'product.docs.create') return createProductDocument(st, projectKey, p);
+    if (endpoint === 'product.docs.save') return saveProductDocument(st, projectKey, String(p.docId || ''), p);
+    if (endpoint === 'product.docs.request') return reconcileProductDocumentRequest(st, projectKey, String(p.requestId || ''));
+    if (endpoint === 'product.docs.access') return setProductDocumentAccess(st, projectKey, String(p.docId || ''), p);
+    if (endpoint === 'product.docs.preview') return previewProductDocument(st, projectKey, String(p.docId || ''), {
+      revision: p.revision, expectedDigest: p.expectedDigest,
+    });
+    if (endpoint === 'product.docs.download') return exportProductDocument(st, projectKey, String(p.docId || ''), {
+      expectedDigest: p.expectedDigest,
+    });
+    throw Object.assign(new Error('unknown product document endpoint: ' + endpoint), { code: 'unknown_endpoint' });
+  }
+  if (endpoint === 'trace.audit' || endpoint === 'trace.audit-export') {
+    const sessionId = String(p.sessionId || '');
+    if (!sessionId) throw Object.assign(new Error('请选择要审计的会话'), { code: 'session_required' });
+    const root = path.resolve(DSH_HOME);
+    const inside = (value, fallback) => {
+      const resolved = path.resolve(value || fallback);
+      if (resolved !== root && !resolved.startsWith(root + path.sep))
+        throw Object.assign(new Error('审计文件必须位于当前 dsh 数据目录内'), { code: 'path_forbidden' });
+      return resolved;
+    };
+    const dbPath = inside(p.dbPath, path.join(DSH_HOME, 'trace-vault', 'traces.db'));
+    let transcriptPath = p.transcriptPath ? inside(p.transcriptPath, '') : '';
+    if (!transcriptPath) {
+      const sessionsRoot = path.join(DSH_HOME, 'sessions');
+      try {
+        for (const entry of fs.readdirSync(sessionsRoot, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const candidate = path.join(sessionsRoot, entry.name, sessionId, 'session.v4.jsonl.zstd');
+          if (fs.existsSync(candidate)) { transcriptPath = candidate; break; }
+        }
+      } catch { /* no local transcript */ }
+    }
+    let context = p.context && typeof p.context === 'object' && !Array.isArray(p.context) ? { ...p.context } : {};
+    try {
+      const contextFile = path.join(DSH_HOME, 'trace-vault', 'audit-context.json');
+      if (fs.existsSync(contextFile)) {
+        const saved = JSON.parse(fs.readFileSync(contextFile, 'utf8'));
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) context = { ...saved, ...context };
+      }
+    } catch { /* optional audit context */ }
+    if (!context.candidateClientSha256) {
+      try {
+        const clientFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'client.js');
+        context.candidateClientSha256 = crypto.createHash('sha256').update(fs.readFileSync(clientFile)).digest('hex');
+      } catch { /* keep unknown */ }
+    }
+    const audit = auditTraceSession({ dbPath, transcriptPath, sessionId, context });
+    if (endpoint === 'trace.audit') return { ok: true, audit };
+    return { ok: true, filename: 'trace-audit-' + sessionId.slice(0, 16) + '.md',
+      mime: 'text/markdown;charset=utf-8', text: audit.markdown, projection: audit.projection, audit };
+  }
+  if (endpoint === 'session.ledger') {
+    const sessionId = String(p.sessionId || '');
+    const sessions = ctx.sessions || ctx.get?.('sessions');
+    let session = sessionId ? sessions?.get?.(sessionId) : null;
+    let listed = null;
+    try { listed = sessionId ? sessions?.list?.getSnapshot?.()?.byId?.[sessionId] : null; } catch { listed = null; }
+    if (!sessionId || (!session && !listed)) {
+      throw Object.assign(new Error('当前会话不存在或无权读取'), { code: 'session_forbidden' });
+    }
+    const query = (() => {
+      try { return ctx.sessionQuery || ctx.get?.('sessionQuery'); } catch { return null; }
+    })();
+    if (typeof query?.readSession !== 'function') {
+      throw Object.assign(new Error('宿主会话读取服务尚未就绪，请重试'), { code: 'session_read_unavailable' });
+    }
+    const blank = sessionBlankState(session || listed);
+    let snapshot
+    try {
+      snapshot = await query.readSession(sessionId)
+    } catch (error) {
+      const code = String(error?.code || error?.name || '')
+      if (blank === true && /SESSION_QUERY_SESSION_NOT_FOUND|SESSION_NOT_FOUND|not found/i.test(code + ' ' + String(error?.message || ''))) {
+        snapshot = { session: { id: sessionId, blank: true }, inheritedEventCount: 0, events: [] }
+      } else if (/SESSION_QUERY_CORRUPT_SESSION|CORRUPT/i.test(code)) {
+        throw Object.assign(new Error('当前会话记录无法读取，请保留记录并检查宿主错误'), { code: 'session_ledger_corrupt', cause: error });
+      } else if (/SESSION_QUERY_SESSION_NOT_FOUND|NOT_FOUND/i.test(code)) {
+        throw Object.assign(new Error('当前会话不存在或无权读取'), { code: 'session_forbidden', cause: error });
+      } else {
+        throw Object.assign(new Error('读取当前会话记录失败，请重试'), { code: 'session_read_failed', cause: error });
+      }
+    }
+    const ledger = buildSessionLedger({
+      sessionId,
+      events: Array.isArray(snapshot?.events) ? snapshot.events : [],
+      transcript: { source: 'session-query' },
+      inheritedEventCount: Number(snapshot?.inheritedEventCount) || 0,
+      timeZone: 'Asia/Shanghai',
+    });
+    return { ok: true, ledger };
+  }
   if (String(endpoint).startsWith('competition.') || String(endpoint).startsWith('knowledge.')) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
@@ -1619,6 +1756,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
     if (session && !isSakerPreset(presetOfSession(session, ctx))) throw new Error('请选择当前可用的 Saker 会话');
     if (!session && !publicKnowledgeDelete && !['knowledge.list', 'knowledge.search', 'knowledge.read', 'knowledge.status', 'knowledge.legacy-list',
       'knowledge.import-text', 'knowledge.import-base64',
+      'knowledge.lifecycle',
       'knowledge.package-preview', 'knowledge.package-import', 'knowledge.package-history',
       'knowledge.package-batches', 'knowledge.package-rollback-preview', 'knowledge.package-rollback',
       'knowledge.package-batch-resolve', 'knowledge.operation-status',
@@ -1725,6 +1863,17 @@ export async function dispatch(ctx, st, endpoint, payload) {
         visibility,
         defaultSourceLabel: p.sourceLabel || (visibility === 'global' ? 'Saker 知识库' : '项目资料'),
         projectKey: visibility === 'global' ? '__public__' : knowledgeProjectKey(st, sessionId, ctx) }) };
+    }
+    if (endpoint === 'knowledge.lifecycle') {
+      const publicScope = p.scope === 'public' || p.visibility === 'global';
+      if (!publicScope && !session) throw Object.assign(new Error('项目资料必须由当前有效会话解析'), { code: 'scope_session_required' });
+      const targetProject = publicScope ? '__public__' : scope.projectKey;
+      const visibility = publicScope ? 'global' : 'project';
+      const sourceId = String(p.sourceId || '').trim();
+      if (!sourceId) throw new Error('knowledge sourceId required');
+      return { ok: true, ...updateKnowledgeLifecycle(targetProject, sourceId,
+        p.patch && typeof p.patch === 'object' ? p.patch : p,
+        { visibility, expectedRevision: p.expectedRevision }) };
     }
     if (endpoint === 'knowledge.import-base64') {
       const buffer = Buffer.from(String(p.base64 || ''), 'base64')
@@ -1961,8 +2110,10 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (['chat.settings', 'chat.defaults', 'chat.draft', 'chat.templates', 'chat.models'].includes(endpoint)) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw Error('请选择当前可用的 Saker 会话');
+    if (!session) throw Error('请选择当前可用的会话');
     const presetId = presetOfSession(session, ctx);
+    if (!isSakerPreset(presetId) && presetId !== 'standard' && presetId !== 'chat')
+      throw Error('请选择当前可用的 Saker 会话');
     const scene = readSceneContext(st, sessionId, presetId);
     if (endpoint === 'chat.draft') return { ok: true, draft: promptDraft(st, sessionId, p.mode, p.draft) };
     if (endpoint === 'chat.templates') return { ok: true, templates: promptTemplates(st, p.template) };
@@ -2032,7 +2183,7 @@ export async function dispatch(ctx, st, endpoint, payload) {
   if (String(endpoint).startsWith('curation.')) {
     const sessionId = String(p.sessionId || '');
     const session = (ctx.sessions || ctx.get?.('sessions'))?.get(sessionId);
-    if (!session || !isSakerPreset(presetOfSession(session, ctx))) throw new Error('请选择当前可用的 Saker 会话');
+    if (!session) throw new Error('请选择当前可用的会话');
     const agent = (ctx.agents || ctx.get?.('agents'))?.get(sessionId);
     const knowledge = knowledgeScope(st, sessionId, ctx);
     const projectKey = knowledge.projectKey;
@@ -2944,6 +3095,9 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 				recordType: String(p.recordType || "issue"),
 				reviewState: String(p.reviewState || p.status || ""),
 				severity: String(p.severity || ""),
+				ratingSystem: String(p.ratingSystem || ""),
+				ruleVersion: String(p.ruleVersion || ""),
+				evidence: String(p.evidence || ""),
 				delivery: String(p.delivery || "all"),
 				text: String(p.q || ""),
 				from: String(p.from || ""), to: String(p.to || ""),
@@ -2963,7 +3117,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 					verifying: verifyingFor(sid).has(String(row.findingId || row.id)) };
 			});
 			const summary = result.summary || {};
-			const stats = { ...summary, total: summary.total || 0, formalIssues: summary.total || 0,
+			const stats = { ...summary, total: summary.total || 0, formalIssues: summary.formalIssues ?? 0,
 				bySeverity: summary.grades || {}, byStatus: summary.states || {},
 				gradeComplete: summary.gradeComplete === true, incomplete: summary.incomplete === true,
 				summary };
@@ -2976,7 +3130,8 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 				ordinaryReports: (() => { try { return listOrdinaryReports(st, sessionId, { limit: 20 }) } catch { return [] } })(),
 				query: { filter, context, revision: result.sourceRevision, at: result.updatedAt },
 				completeness: { sourceComplete: summary.sourceComplete !== false, gradeComplete: summary.gradeComplete === true,
-					incomplete: summary.incomplete === true, sourceReadFailed: summary.sourceReadFailed || 0 },
+					incomplete: summary.incomplete === true, sourceReadFailed: summary.sourceReadFailed || 0,
+					reviewReadFailed: summary.reviewReadFailed || 0 },
 			};
 		}
 		if (p.scope === "all") {
@@ -3001,6 +3156,8 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 				mode: String(p.mode || "pentest"),
 				source: String(p.source || "formal"), recordType: String(p.recordType || "issue"),
 				reviewState: String(p.reviewState || p.status || ""), severity: String(p.severity || ""),
+				ratingSystem: String(p.ratingSystem || ""), ruleVersion: String(p.ruleVersion || ""),
+				evidence: String(p.evidence || ""),
 				delivery: String(p.delivery || "all"), text: String(p.q || ""),
 				from: String(p.from || ""), to: String(p.to || ""), verification: String(p.verification || ""),
 			};
@@ -3017,7 +3174,7 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 			}
 			const summary = result.summary || {};
 			const stats = {
-				...summary, total: summary.total || 0, formalIssues: summary.total || 0,
+				...summary, total: summary.total || 0, formalIssues: summary.formalIssues ?? 0,
 				bySeverity: summary.grades || {}, byStatus: summary.states || {},
 				gradeComplete: summary.gradeComplete === true, incomplete: summary.incomplete === true,
 				summary,
