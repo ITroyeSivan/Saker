@@ -3,6 +3,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { parseDocumentIsolated } from './project-document-parser.js'
 import { indexKnowledgeEntry, knowledgeDocumentSnapshot } from './knowledge-index.js'
+import { applyKnowledgeWithdrawal, metadataWithdrawalOverride } from './knowledge-lifecycle.js'
 
 const nowIso = () => new Date().toISOString()
 const parse = row => { try { return row ? JSON.parse(row.record) : null } catch { return null } }
@@ -114,12 +115,31 @@ export async function importKnowledgeBuffer(store, sessionId, input) {
     const existingMetadata = existingIndex && existingIndex.metadata
       && typeof existingIndex.metadata === 'object' && !Array.isArray(existingIndex.metadata)
       ? existingIndex.metadata : {}
-    const metadata = {
+    const incomingMetadata = input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+      ? input.metadata : {}
+    const mergeNested = key => {
+      const left = existingMetadata[key]
+      const right = incomingMetadata[key]
+      if (left && typeof left === 'object' && !Array.isArray(left)
+        && right && typeof right === 'object' && !Array.isArray(right)) {
+        return { ...left, ...right }
+      }
+      return right !== undefined ? right : left
+    }
+    let metadata = {
       ...existingMetadata,
-      ...(input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
-        ? input.metadata : {}),
+      ...incomingMetadata,
+      lifecycle: mergeNested('lifecycle'),
+      announcement: mergeNested('announcement'),
       digest, bytes: buffer.length, revision, parseState,
       ...(input.license !== undefined ? { license: String(input.license) } : {}),
+    }
+    if (metadata.lifecycle === undefined) delete metadata.lifecycle
+    if (metadata.announcement === undefined) delete metadata.announcement
+    const explicitWithdrawal = metadataWithdrawalOverride(incomingMetadata)
+    if (explicitWithdrawal !== undefined) metadata = applyKnowledgeWithdrawal(metadata, explicitWithdrawal)
+    else if (Object.prototype.hasOwnProperty.call(input, 'withdrawn')) {
+      metadata = applyKnowledgeWithdrawal(metadata, input.withdrawn)
     }
     indexKnowledgeEntry({
       projectKey, sourceId, sourceKind,

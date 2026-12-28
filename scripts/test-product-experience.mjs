@@ -485,6 +485,26 @@ await test('audit page shows one projection and copies/downloads the same report
   component.hooks.unmount()
 })
 
+await test('audit page visibly reports result conflicts instead of hiding them in the JSON tail', async () => {
+  const audit = auditFixture({
+    summary: {
+      ...auditFixture().summary,
+      results: { available: true, events: 2446, uniqueIds: 2444, conflictCount: 1 },
+    },
+  })
+  apiHandler = async endpoint => {
+    if (endpoint === 'trace.audit') return { ok: true, audit }
+    return { ok: true }
+  }
+  const component = mount(Ui.SakerAuditPage, { sessionId: 's1' })
+  await flush(16)
+  component.tree = component.render()
+  const text = textOf(component.tree)
+  assert.match(text, /结果冲突/, 'audit page must label result conflicts')
+  assert.match(text, /结果冲突\s*1|结果冲突.*1/, 'audit page must show the conflict count received from the backend')
+  component.hooks.unmount()
+})
+
 await test('audit page clears old session data before a late response and ignores it', async () => {
   const oldAudit = deferred()
   let calls = 0

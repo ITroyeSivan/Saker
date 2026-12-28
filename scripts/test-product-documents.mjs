@@ -12,6 +12,9 @@ import {
 import {
   indexKnowledgeEntry, updateKnowledgeLifecycle, knowledgeDocumentSnapshot, listKnowledgeEntries,
 } from '../plugins/dsh-redteam-results/lib/knowledge-index.js'
+import {
+  deleteKnowledgeSource, importKnowledgeText,
+} from '../plugins/dsh-redteam-results/lib/competition-knowledge.js'
 import { testTempRoot } from './lib/test-temp-root.mjs'
 
 const root = mkdtempSync(join(testTempRoot(import.meta.url), 'saker-product-docs-'))
@@ -172,6 +175,30 @@ try {
   const readOnly = updateKnowledgeLifecycle('__public__', 'notice-1', { readOnly: true }, { home, visibility: 'global' })
   assert.equal(readOnly.lifecycle.readOnly, true)
   assert.equal(knowledgeDocumentSnapshot('__public__', 'notice-1', { home, visibility: 'global' }).text, '旧公告：周二南厅；相同编号必须保留。')
+
+  const lifecycleStore = openStore(join(root, 'knowledge-restore.db'))
+  await importKnowledgeText(lifecycleStore, 'lifecycle-session', {
+    projectKey: '__public__', visibility: 'global', sourceId: 'restore-notice',
+    title: '受限公告', text: '旧原文', withdrawn: true,
+    metadata: { withdrawn: true, lifecycle: { withdrawn: true, effectiveDate: '2026-03-02', correctionNote: '受限资料' } },
+  })
+  deleteKnowledgeSource(lifecycleStore, 'lifecycle-session', 'restore-notice')
+  await importKnowledgeText(lifecycleStore, 'lifecycle-session', {
+    projectKey: '__public__', visibility: 'global', sourceId: 'restore-notice',
+    title: '受限公告（重新授权）', text: '恢复访问后的最新正文', withdrawn: false,
+    metadata: { withdrawn: false, lifecycle: { withdrawn: false, effectiveDate: '2026-03-03', correctionNote: '恢复访问后最新值' } },
+  })
+  const restoredRow = listKnowledgeEntries('__public__', { visibility: 'global' }).rows
+    .find(row => row.sourceId === 'restore-notice')
+  assert.equal(restoredRow.withdrawn, false)
+  assert.equal(restoredRow.lifecycle.withdrawn, false)
+  assert.equal(restoredRow.lifecycle.state, 'current')
+  assert.equal(restoredRow.lifecycle.usable, true)
+  const restoredSnapshot = knowledgeDocumentSnapshot('__public__', 'restore-notice', { visibility: 'global' })
+  assert.equal(restoredSnapshot.withdrawn, false)
+  assert.equal(restoredSnapshot.metadata.lifecycle.withdrawn, false)
+  assert.equal(restoredSnapshot.metadata.announcement.withdrawn, false)
+  lifecycleStore.close()
 
   // The HTTP dispatch path must allow ordinary (non-pentest) sessions for handoff documents.
   const dispatchStore = openStore(':memory:')

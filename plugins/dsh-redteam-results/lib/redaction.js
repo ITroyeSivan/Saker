@@ -69,5 +69,5 @@ export function redactValue(value, key = '') {
 }
 
 export function redactError(error) {
-  return redactText(error?.message || error || '未知错误');
+  return redactSensitiveText(error?.message || error || '未知错误');
 }

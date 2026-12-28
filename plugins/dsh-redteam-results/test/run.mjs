@@ -800,6 +800,20 @@ ok("二次复核：登记时不能直接写入 verified 绕过成对校验", () 
 	st.close();
 });
 
+ok("非法原评级登记不得消耗序号", () => {
+	const st = openStore(":memory:");
+	assert.throws(
+		() => registerFinding(st, "s-bad-severity", "pentest", { title: "非法评级", severity: "urgent" }),
+		/severity/,
+	);
+	const counter = st.db.prepare("SELECT last_seq FROM counters WHERE session_id=? AND mode=?").get("s-bad-severity", "pentest");
+	assert.ok(!counter || Number(counter.last_seq) === 0, "拒绝非法评级前不得写入序号计数器");
+	const f = registerFinding(st, "s-bad-severity", "pentest", { title: "正常登记" });
+	assert.equal(f.id, "pentest-1", "下一条合法记录必须从 1 开始");
+	assert.equal(f.seq, 1);
+	st.close();
+});
+
 ok("二次复核：secondRatingNote 只要求非空具体依据", () => {
 	const st = openStore(":memory:");
 	const f = registerFinding(st, "s-sr2", "pentest", { title: "越权", type: "broken-access-control", target: "http://t/api", summary: "s", severity: "high" });

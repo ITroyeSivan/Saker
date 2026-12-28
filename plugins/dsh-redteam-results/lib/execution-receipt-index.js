@@ -145,8 +145,9 @@ CREATE TABLE IF NOT EXISTS execution_receipt_index_meta (
  value INTEGER NOT NULL
 );`
 
-export function migrateExecutionReceiptIndex(db) {
-  db.exec('BEGIN IMMEDIATE')
+export function migrateExecutionReceiptIndex(db, options = {}) {
+  const inTransaction = options?.inTransaction === true
+  if (!inTransaction) db.exec('BEGIN IMMEDIATE')
   try {
     let from = 0
     try {
@@ -154,7 +155,7 @@ export function migrateExecutionReceiptIndex(db) {
     } catch { from = 0 }
     if (from >= EXECUTION_RECEIPT_INDEX_VERSION) {
       db.exec(triggerDefinitions(true))
-      db.exec('COMMIT')
+      if (!inTransaction) db.exec('COMMIT')
       return { from, to: from, rebuilt: false }
     }
     db.exec(DROP_TRIGGER_SQL)
@@ -162,10 +163,12 @@ export function migrateExecutionReceiptIndex(db) {
     db.exec(REBUILD_SQL)
     db.prepare(`INSERT INTO execution_receipt_index_meta(key,value) VALUES('version',?)
       ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(EXECUTION_RECEIPT_INDEX_VERSION)
-    db.exec('COMMIT')
+    if (!inTransaction) db.exec('COMMIT')
     return { from, to: EXECUTION_RECEIPT_INDEX_VERSION, rebuilt: true }
   } catch (error) {
-    try { db.exec('ROLLBACK') } catch { /* preserve the original migration error */ }
+    if (!inTransaction) {
+      try { db.exec('ROLLBACK') } catch { /* preserve the original migration error */ }
+    }
     throw error
   }
 }

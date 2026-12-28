@@ -11,6 +11,8 @@ const dateOnly = value => {
   return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : ''
 }
 const asBoolean = value => value === true || value === 'true' || value === 1 || value === '1'
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key)
+const objectValue = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {}
 
 export function lifecycleInput(value = {}) {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -35,6 +37,30 @@ export function lifecycleFromMetadata(metadata = {}) {
   return lifecycleInput(merged)
 }
 
+export function metadataWithdrawalOverride(metadata = {}) {
+  const meta = objectValue(metadata)
+  if (hasOwn(meta, 'withdrawn')) return asBoolean(meta.withdrawn)
+  const lifecycle = objectValue(meta.lifecycle)
+  if (hasOwn(lifecycle, 'withdrawn')) return asBoolean(lifecycle.withdrawn)
+  const announcement = objectValue(meta.announcement)
+  if (hasOwn(announcement, 'withdrawn')) return asBoolean(announcement.withdrawn)
+  return undefined
+}
+
+export function applyKnowledgeWithdrawal(metadata = {}, value) {
+  const meta = { ...objectValue(metadata) }
+  const withdrawn = asBoolean(value)
+  if (withdrawn || hasOwn(meta, 'withdrawn')) meta.withdrawn = withdrawn
+  if (hasOwn(meta, 'lifecycle') || withdrawn) {
+    meta.lifecycle = { ...objectValue(meta.lifecycle), withdrawn }
+  }
+  if (hasOwn(meta, 'announcement') && meta.announcement && typeof meta.announcement === 'object'
+    && !Array.isArray(meta.announcement)) {
+    meta.announcement = { ...meta.announcement, withdrawn }
+  }
+  return meta
+}
+
 export function mergeKnowledgeLifecycle(metadata = {}, patch = {}) {
   const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? { ...metadata } : {}
   const current = lifecycleFromMetadata(meta)
@@ -50,8 +76,8 @@ export function mergeKnowledgeLifecycle(metadata = {}, patch = {}) {
     next.effectiveDate = normalized
   }
   meta.lifecycle = { ...next }
-  if (next.withdrawn) meta.withdrawn = true
-  else if (patch.withdrawn === false) delete meta.withdrawn
+  if (hasOwn(patch, 'withdrawn')) return applyKnowledgeWithdrawal(meta, next.withdrawn)
+  if (next.withdrawn) return applyKnowledgeWithdrawal(meta, true)
   return meta
 }
 

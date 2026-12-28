@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { apply, bundledSkills, presetSkills } from '../lib/skill-registry.js'
 
 const bundled = bundledSkills()
@@ -20,10 +21,10 @@ const dispose = apply({ skills: { register(skill) {
   registered.set(skill.name, skill)
   return () => registered.delete(skill.name)
 } } })
-const prompt = registered.get(names[0])
-assert(prompt, 'shared skill body unavailable')
-assert.equal(prompt.resourceBase.kind, 'directory')
-assert(prompt.path.endsWith('SKILL.md'))
-dispose()
-assert.equal(registered.size, 0, 'skill registrations not disposed')
-console.log(`ok prompt skills registered ${names.length}, CTF stays out of the global menu`)
+assert.equal(registered.size, 0, '安全技能不得注册进宿主全局菜单；应由三个 Saker 预设的 skill-filesystem 自行挂载')
+if (typeof dispose === 'function') dispose()
+for (const preset of ['pentest', 'code-audit', 'ctf-solver']) {
+  const config = readFileSync(new URL(`../preset/${preset}/agent.patch.yml`, import.meta.url), 'utf8')
+  assert(config.includes('../../shared/skills/'), `${preset} 必须挂载共享技能目录`)
+}
+console.log(`ok prompt skills bundled ${names.length}, global registration 0, preset mounts verified`)

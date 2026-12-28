@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { applyKnowledgeWithdrawal } from './knowledge-lifecycle.js';
 
 export const KNOWLEDGE_PROJECTION_VERSION = 2;
 export const KNOWLEDGE_FIELD_LIMITS = Object.freeze({
@@ -157,7 +158,7 @@ function semanticMetadata(metadata, sourceLabel) {
 
 export function normalizeKnowledgeRecord(input = {}) {
   if (!input || typeof input !== 'object') throw fieldError('record', '资料记录必须是对象');
-  const metadata = parseMetadata(input.metadata);
+  let metadata = parseMetadata(input.metadata);
   const announcement = metadata.announcement && typeof metadata.announcement === 'object'
     && !Array.isArray(metadata.announcement) ? metadata.announcement : {};
   const projectKey = limited(input.projectKey, 'projectKey', '');
@@ -190,7 +191,17 @@ export function normalizeKnowledgeRecord(input = {}) {
   }
   if (!textValue.trim() && status !== 'empty' && hasText) throw fieldError('text', '资料正文为空');
   const contentDigest = hasText ? sha(Buffer.from(textValue, 'utf8')) : String(input.digest).toLowerCase();
-  const withdrawn = bool(input.withdrawn) || bool(metadata.withdrawn) || bool(announcement.withdrawn);
+  const hasInputWithdrawal = Object.prototype.hasOwnProperty.call(input, 'withdrawn');
+  const lifecycleMetadata = metadata.lifecycle && typeof metadata.lifecycle === 'object'
+    && !Array.isArray(metadata.lifecycle) ? metadata.lifecycle : {};
+  const hasWithdrawalState = hasInputWithdrawal
+    || Object.prototype.hasOwnProperty.call(metadata, 'withdrawn')
+    || Object.prototype.hasOwnProperty.call(announcement, 'withdrawn')
+    || Object.prototype.hasOwnProperty.call(lifecycleMetadata, 'withdrawn');
+  const withdrawn = hasInputWithdrawal
+    ? bool(input.withdrawn)
+    : (bool(metadata.withdrawn) || bool(announcement.withdrawn) || bool(lifecycleMetadata.withdrawn));
+  if (hasWithdrawalState) metadata = applyKnowledgeWithdrawal(metadata, withdrawn);
   const declaredConflict = bool(input.declaredConflict) || bool(announcement.declaredConflict);
   const declarationSource = input.declaredApplicability
     ?? announcement.declaredApplicability

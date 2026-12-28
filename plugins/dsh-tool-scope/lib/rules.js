@@ -143,6 +143,27 @@ export const RULES = [
     source: 'dsh-tool-scope/lib/packs.js —— 工具包是三个安全预设的运行期能力',
     note: '仅防御旧 profile 残留的 WebShell 工具；当前产品不提供 WebShell 工具包或启用入口',
   },
+  {
+    id: 'saker-standard',
+    label: 'Saker 插件工具面按模式隔离',
+    prefixes: [
+      'saker_', 'redteam_', 'campaign_', 'gates_', 'trace_', 'ctf_', 'competition_',
+      'project_', 'webshell_', 'operation_', 'stage_gate', 'tool_pack', 'semgrep_scan',
+      'mcp_search', 'mcp_call', 'mcp__',
+      'asset_search', 'asset_search_batch', 'asset_candidate_search_batch', 'asset_ingest',
+      'nuclei_scan', 'httpx_probe', 'ffuf_fuzz', 'tls_probe', 'ad_export_ingest',
+      'js_deobfuscate', 'version_reproduce', 'oob_probe',
+      'katana_crawl', 'afrog_scan', 'fscan_portscan', 'nmap_portscan', 'masscan_portscan',
+      'subfinder_enum', 'gau_urls', 'whatweb_fingerprint', 'wafw00f_detect', 'dirsearch_dirs',
+      'sqlmap_inject', 'nikto_scan', 'hydra_brute', 'impacket_suite', 'netexec_scan',
+      'crackmapexec_scan', 'seatbelt_posture', 'prowler_cloud_audit', 'trivy_scan',
+      'checkov_iac_scan', 'kube_hunter_scan', 'arjun_params', 'dalfox_xss',
+      'volatility3_analyze', 'binwalk_analyze',
+    ],
+    modes: ['pentest', 'code-audit', 'ctf-solver'],
+    source: 'dsh-saker / @dsh-external/* —— Saker 只是安全测试插件，标准对话不暴露其工具面',
+    note: '标准对话与未知模式隐藏全部 Saker 插件工具；三个安全模式仍由各自既有规则决定可见性',
+  },
 ]
 
 /**

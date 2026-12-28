@@ -719,6 +719,10 @@ export function attachFindingPresentations(store, rows, options = {}) {
     const substantiveName = namesForRow.find(item => Number(item.substantive) !== 0) || null
     const formalForRow = formalRows.filter(item => String(item.session_id) === owner && String(item.finding_id) === id)
     const latestFormal = formalForRow[0] || null
+    const versionUnresolved = historical && (
+      (row.archived === true && !String(row.objectVersion ?? row.object_version ?? '').trim())
+      || [...namesForRow, ...formalForRow].some(item => !String(item.finding_revision ?? '').trim())
+    )
     const legacy = basisMap.get(key) || null
     const contentDigest = contentMap.get(key) || legacy
     const versioned = contentDigest
@@ -745,7 +749,7 @@ export function attachFindingPresentations(store, rows, options = {}) {
       ...options, nameMeta, formalReview, roundId: row.roundId || options.roundId || '',
       reviewReadError: readError || row.reviewReadError || options.reviewReadError || '',
       sourceReadError,
-      historical, historicalAvailable,
+      historical, historicalAvailable, versionUnresolved,
       reviewConflict: conflict,
     })
     const nameRevision = Number(latestName?.name_seq || 0)
@@ -809,6 +813,11 @@ export function findingPresentationDetail(store, rootId, findingId, row, options
     }
   }
   if (!reviewReadError && nameReadError) reviewReadError = nameReadError
+  const versionUnresolved = options.versionUnresolved === true || (historical && (
+    (row && Object.prototype.hasOwnProperty.call(row, 'objectVersion') && !String(row.objectVersion || '').trim())
+    || names.some(item => !String(item.findingRevision || item.finding_revision || '').trim())
+    || formal.some(item => !String(item.findingRevision || item.finding_revision || '').trim())
+  ))
   const reviewConflict = formal.length > 1
     && formal[0].basisDigest === formal[1].basisDigest
     && String(formal[0].createdAt || '') === String(formal[1].createdAt || '')
@@ -828,7 +837,7 @@ export function findingPresentationDetail(store, rootId, findingId, row, options
   }, {
     ...options, nameMeta: names[0]?.name, formalReview: formal[0] || null, reviewConflict,
     reviewReadError, sourceReadError,
-    roundId, historical, historicalAvailable,
+    roundId, historical, historicalAvailable, versionUnresolved,
   })
   const revision = historical && row && (row.updatedAt || row.updated_at)
     ? String(row.updatedAt || row.updated_at || '')

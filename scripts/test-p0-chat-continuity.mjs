@@ -151,13 +151,26 @@ function harness(name, sessionId, props = {}, extras = {}) {
   }
   return {
     calls,
+    timers,
     render,
     mount: async () => {
       render()
       for (const effect of effects.slice()) effect()
       await new Promise(setImmediate)
     },
+    runNextTimer: async () => {
+      const fn = timers.shift()
+      if (typeof fn === 'function') fn()
+      await new Promise(setImmediate)
+    },
   }
+}
+
+function treeContains(node, predicate) {
+  if (!node || typeof node !== 'object') return false
+  if (predicate(node)) return true
+  if (Array.isArray(node.children)) return node.children.some(child => treeContains(child, predicate))
+  return false
 }
 
 await test('首轮完成后续写不改写宿主 placeholder 文本节点', async () => {
@@ -216,6 +229,34 @@ await test('新会话输入区保持挂载，首轮前后都返回 Saker 输入�
     blank: true,
     useProjection: () => 'standard',
   }), null, '通用对话不得挂载 Saker 专属输入区')
+})
+
+await test('ChatSetup 遇到会话装载瞬态 400 自动重试并在成功后清除错误', async () => {
+  sessionMap.set('transient-session', {
+    id: 'transient-session',
+    header: { agentPreset: 'standard' },
+    projectionValues: { agentPreset: 'standard' },
+  })
+  let chatSettingsCalls = 0
+  const ui = harness('ChatSetup', 'transient-session', { blank: false, preset: 'standard' }, {
+    api: async (endpoint, payload) => {
+      if (endpoint === 'chat.settings') {
+        chatSettingsCalls += 1
+        if (chatSettingsCalls === 1) throw Error('请选择当前可用的会话')
+      }
+      return results.dispatch(ctx, store, endpoint, payload)
+    },
+  })
+  await ui.mount()
+  const first = ui.render()
+  assert.equal(treeContains(first, node => node.props?.className === 'dsh-chat-error'), false,
+    '会话装载瞬态 400 不得立刻显示为红色聊天错误')
+  assert.ok(ui.timers.length > 0, '瞬态会话错误必须安排自动重试')
+  for (let index = 0; index < 3 && chatSettingsCalls < 2; index += 1) await ui.runNextTimer()
+  assert.ok(chatSettingsCalls >= 2, '重试必须重新请求 chat.settings')
+  const recovered = ui.render()
+  assert.equal(treeContains(recovered, node => node.props?.className === 'dsh-chat-error'),
+    false, '会话恢复后不得残留旧错误')
 })
 
 for (const dispose of disposers.reverse()) {

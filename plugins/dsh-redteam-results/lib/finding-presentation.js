@@ -219,7 +219,7 @@ export function resolveReviewState(input = {}) {
   }
   const readError = input.reviewReadError || input.loadError || record.reviewReadError
   if (readError) return { ...base, reviewState: 'unknown', reviewStateLabel: REVIEW_STATE_LABELS.unknown, reasonCode: 'review-read-failed' }
-  if (input.ambiguousVersion || input.versionUnresolved || record.ambiguousVersion) {
+  if (input.ambiguousVersion || input.versionUnresolved || record.ambiguousVersion || record.versionUnresolved || record.historicalVersionUnresolved) {
     return { ...base, reviewState: 'unknown', reviewStateLabel: REVIEW_STATE_LABELS.unknown, reasonCode: 'version-unresolved' }
   }
   if (input.reviewConflict || formal?.conflict === true) {

@@ -1103,6 +1103,18 @@ function queryFindings(store, query, ctx) {
   })
   rows = dedupeFindingPresentations(rows)
   rows = rows.map(row => ({ ...row, presentationRevision: findingPresentationRevision(row) }))
+  const ratingChoiceMap = new Map()
+  for (const row of rows) {
+    const presentation = row.presentation || row
+    const side = String(presentation.ratingSystem || row.ratingSystem || '').trim().toLowerCase()
+    const version = String(presentation.ruleVersion || row.ruleVersion || '').trim()
+    if (!side) continue
+    const key = `${side}\u0000${version}`
+    if (!ratingChoiceMap.has(key)) ratingChoiceMap.set(key, { ratingSystem: side, ruleVersion: version })
+  }
+  const ratingChoices = [...ratingChoiceMap.values()]
+    .sort((left, right) => left.ratingSystem.localeCompare(right.ratingSystem)
+      || left.ruleVersion.localeCompare(right.ruleVersion))
   const allCompleteness = findingsSummary(rows, { source: 'all', recordType: 'all' })
   // Source and record type are dimensions, not title heuristics.
   const sourceFilter = String(filter.source || 'formal').toLowerCase()
@@ -1157,6 +1169,7 @@ function queryFindings(store, query, ctx) {
     : sortableTime(right.updatedAt || right.revision) - sortableTime(left.updatedAt || left.revision)
       || String(left.presentation.snapshotKey).localeCompare(String(right.presentation.snapshotKey)))
   const summary = findingsSummary(rows, { source: 'all', recordType: 'all' })
+  summary.ratingChoices = ratingChoices
   summary.formal = allCompleteness.formal
   summary.sample = allCompleteness.sample
   summary.unverified = allCompleteness.unverified
@@ -1186,15 +1199,19 @@ function queryFindings(store, query, ctx) {
     row.retest?.latest || row.retest || null, row.delivery?.ready ?? row.deliveryState ?? '',
     row.archived === true ? 1 : 0, row.evidenceRefs || [],
   ]))
+  // Public query rows are copies: the stored record remains byte-for-byte
+  // intact while contacts, credentials and control characters never leave
+  // the read boundary as raw values.
+  const publicRows = rows.map(row => redactValue(row))
   if (query.page?.all === true) return {
-    ok: true, data: rows, sourceRevision: revision, revisionVector: { saker: revision },
+    ok: true, data: publicRows, sourceRevision: revision, revisionVector: { saker: revision },
     updatedAt: nowIso(), stale: false, summary,
     page: { nextCursor: null, hasMore: false, total: rows.length, totalKnown: true,
       page: 1, pages: 1, pageSize: rows.length || 1 },
     notices: summary.sourceReadFailed ? ['来源元数据读取失败，统计暂不可用；依赖该集合的导出已阻止。'] : [],
     capabilities: {},
   }
-  return pageResult(rows, query, revision, { summary,
+  return pageResult(publicRows, query, revision, { summary,
     notices: summary.sourceReadFailed ? ['来源元数据读取失败，统计暂不可用；依赖该集合的导出已阻止。'] : [] })
 }
 
@@ -1208,11 +1225,13 @@ function findingDetail(store, findingId, rootId, roundId = '', asOfOverride = ''
   // and produced an undefined binding for session_id.
   const scope = roundId ? scopeForQuery(store, root, String(roundId)) : null
   let row = store.db.prepare('SELECT * FROM findings WHERE session_id=? AND id=?').get(root, id)
+  let mappedObjectVersion = null
   const historicalState = historicalCutoffFor(store, root, scope, String(asOfOverride || '').trim())
   const asOfCutoff = historicalState.asOfCutoff
   if (scope) {
     const mapped = latestObjectRows(store, scope, 'finding').find(item => String(item.id) === id)
     if (!mapped) throw new Error('finding not found in selected round')
+    mappedObjectVersion = mapped.version
     const record = mapped.record || {}
     row = {
       id, session_id: root, seq: record.seq, mode: record.mode || 'pentest',
@@ -1343,6 +1362,7 @@ function findingDetail(store, findingId, rootId, roundId = '', asOfOverride = ''
   const presentationInfo = findingPresentationDetail(store, row.session_id, row.id, detailData, {
     historical: scope?.state === 'archived', roundId: scope?.roundId || '', asOfCutoff,
     historicalAvailable: scope?.state === 'archived' ? historicalState.historicalAvailable : true,
+    versionUnresolved: scope?.state === 'archived' && !String(mappedObjectVersion ?? '').trim(),
     canEdit: findingEditAllowed(store, root, id, ctx),
   })
   Object.assign(detailData, presentationInfo)
@@ -3556,14 +3576,15 @@ function dashboard(store, ctx = null, query = {}) {
   const reviewSummary = findingsSummary(findings, { source: 'formal', recordType: 'issue' })
   const confirmedFormalFindings = formalFindings.filter(row => row.presentation.reviewState === 'confirmed')
   const formalSeverityOrder = ['critical', 'high', 'medium', 'low', 'none']
-  const gradeComplete = reviewSummary.gradeComplete === true && reviewSummary.gradesCombinable !== false
-  const gradeSource = reviewSummary.grades || {}
+  const gradeComplete = reviewSummary.gradeComplete === true
+  const gradesCombinable = reviewSummary.gradesCombinable !== false
+  const gradeSource = gradesCombinable ? (reviewSummary.grades || {}) : {}
   const findingSeverities = {
     total: gradeComplete ? reviewSummary.confirmedTotal : null,
     groups: formalSeverityOrder.map(severity => ({ severity, label: FORMAL_SEVERITY_LABELS[severity],
-      total: gradeComplete ? (gradeSource[severity] || 0) : null })),
+      total: gradeComplete && gradesCombinable ? (gradeSource[severity] || 0) : null })),
     gradeGroups: reviewSummary.gradeGroups || [],
-    gradesCombinable: reviewSummary.gradesCombinable !== false,
+    gradesCombinable,
     complete: gradeComplete,
     unit: 'formal-confirmed-unresolved-records',
   }

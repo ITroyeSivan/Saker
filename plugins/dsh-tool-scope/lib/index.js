@@ -18,7 +18,14 @@
 export const name = 'dsh-tool-scope'
 
 /** 需要 tools 服务（读全局工具清单 + 在 agent scope 下挂过滤）；agents 用于工具热变更时找回存活 Agent。 */
-export const inject = { tools: { required: true }, agents: { required: false }, sakerTaskScenario: { required: false }, sakerSceneContext: { required: false } }
+export const inject = {
+  tools: { required: true },
+  agents: { required: false },
+  agentPresets: { required: false },
+  sessionProjections: { required: false },
+  sakerTaskScenario: { required: false },
+  sakerSceneContext: { required: false },
+}
 
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { computeDeny, computeScenarioDeny, enabledRules, matchByRule, RULES } from './rules.js'
@@ -50,14 +57,59 @@ export function apply(ctx, config = {}) {
     console.log('[tool-scope] ' + line)
   }
 
-  /** 读当前会话的模式 id；composedPreset 优先（它能处理子代理继承），退回 header。 */
+  /** 读当前会话的模式 id；优先宿主当前投影，避免创建时冻结的 header 覆盖切换后的模式。 */
   const modeOf = (agent) => {
+    const session = agent?.session
+    let preset = ''
     try {
-      const id = ctx.agentPresets?.composedPreset?.(agent?.ctx)
-      if (typeof id === 'string' && id) return id
-    } catch { /* 组合未就绪 */ }
-    const header = agent?.session?.header?.agentPreset
-    return typeof header === 'string' ? header : ''
+      const projected = ctx.agentPresets?.presetForSession?.(session)
+      if (typeof projected === 'string' && projected) preset = projected
+    } catch { /* 投影尚未就绪 */ }
+    if (!preset) {
+      try {
+        const projected = ctx.sessionProjections?.snapshot?.(session)?.values?.agentPreset
+        if (typeof projected === 'string' && projected) preset = projected
+      } catch { /* 投影尚未就绪 */ }
+    }
+    if (!preset) {
+      try {
+        const id = ctx.agentPresets?.composedPreset?.(agent?.ctx)
+        if (typeof id === 'string' && id) preset = id
+      } catch { /* 组合未就绪 */ }
+    }
+    if (!preset) {
+      const fallback = session?.mode || session?.header?.agentPreset
+      preset = typeof fallback === 'string' ? fallback : ''
+    }
+    return preset
+  }
+
+  const refreshBase = (agent, state) => {
+    const mode = modeOf(agent)
+    const baseDeny = restrictableNames(computeDeny(mode, state.toolNames, rules), state.restrictable)
+    const signature = JSON.stringify([mode, baseDeny])
+    if (state.baseSignature === signature) return
+    try { state.baseDispose?.() } catch { /* agent scope may already be gone */ }
+    state.baseDispose = null
+    state.baseSignature = signature
+    state.mode = mode
+    if (!baseDeny.length) return
+    try {
+      state.baseDispose = agent.ctx.tools.restrict({ deny: baseDeny })
+      const byRule = matchByRule(state.toolNames, rules)
+      const parts = []
+      for (const [rid, names] of byRule) {
+        const hit = names.filter((n) => baseDeny.includes(n))
+        if (hit.length) parts.push(`${rid}×${hit.length}`)
+      }
+      say(`模式 ${mode || '(默认)'} 隐藏 ${baseDeny.length} 个工具（${parts.join(' ')}）`)
+    } catch (error) {
+      state.baseSignature = ''
+      // 不静默：宁可多带工具，也不要把工具面改成半截。
+      const msg = `restrict 失败（工具面保持原样）: ${String(error?.message ?? error)}`
+      ctx.logger?.warn?.('dsh-tool-scope: %s', msg)
+      console.error('[tool-scope] ' + msg)
+    }
   }
 
   const knownTools = () => {
@@ -186,6 +238,7 @@ export function apply(ctx, config = {}) {
       const current = visibleTools(agent)
       state.toolNames = [...new Set([...state.toolNames, ...current])]
       for (const name of restrictableTools(agent)) state.restrictable.add(name)
+      refreshBase(agent, state)
       refreshScenario(agent, state)
       refreshPacks(agent, state)
       return state
@@ -194,36 +247,16 @@ export function apply(ctx, config = {}) {
     const known = knownTools()
     if (!known.length) return
 
-    const mode = modeOf(agent)
-    const deny = computeDeny(mode, known, rules)
     const agentTools = visibleTools(agent)
-    const state = { baseDispose: null, scenarioDispose: null, scenario: '', scenarioSignature: '', packDisposers: new Map(), loadedPacks: new Set(), mode, refreshing: false,
+    const state = { baseDispose: null, baseSignature: '', scenarioDispose: null, scenario: '', scenarioSignature: '', packDisposers: new Map(), loadedPacks: new Set(), mode: '', refreshing: false,
       lastKnownNames: new Set(), refreshPending: false, refreshFollowUps: 0,
       toolNames: agentTools, restrictable: restrictableTools(agent) }
     states.set(agent.id, state)
 
-    const baseDeny = restrictableNames(deny, state.restrictable)
-    if (baseDeny.length) {
-      try {
-        state.baseDispose = agent.ctx.tools.restrict({ deny: baseDeny })
-        const byRule = matchByRule(known, rules)
-        const parts = []
-        for (const [rid, names] of byRule) {
-          const hit = names.filter((n) => baseDeny.includes(n))
-          if (hit.length) parts.push(`${rid}×${hit.length}`)
-        }
-        say(`模式 ${mode || '(默认)'} 隐藏 ${baseDeny.length} 个工具（${parts.join(' ')}）`)
-      } catch (error) {
-        states.delete(agent.id)
-        // 不静默：宁可多带工具，也不要把工具面改成半截。
-        const msg = `restrict 失败（工具面保持原样）: ${String(error?.message ?? error)}`
-        ctx.logger?.warn?.('dsh-tool-scope: %s', msg)
-        console.error('[tool-scope] ' + msg)
-        return state
-      }
-    }
-
+    refreshBase(agent, state)
     refreshScenario(agent, state)
+    const mode = state.mode
+    const baseDeny = restrictableNames(computeDeny(mode, state.toolNames, rules), state.restrictable)
     const packDeny = restrictableNames(deferredPackTools(mode, agentTools, packs), state.restrictable)
     refreshPacks(agent, state)
     if (!baseDeny.length && !packDeny.length) say(`模式 ${mode || '(默认)'} 无需要收窄的工具`)
@@ -340,6 +373,7 @@ export function apply(ctx, config = {}) {
       const current = visibleTools(agent)
       state.toolNames = [...new Set([...state.toolNames, ...current])]
       for (const name of restrictableTools(agent)) state.restrictable.add(name)
+      refreshBase(agent, state)
       refreshScenario(agent, state)
       refreshPacks(agent, state)
     } catch (error) {

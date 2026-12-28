@@ -1485,7 +1485,10 @@ var SEV_COLORS = { critical: "#c2182f", high: "#ff4d4d", medium: "#c2650a", low:
 function StatsPanel(props) {
 	var stats = props.stats || {}, total = stats.total || 0;
 	var formalStats = props.mode === "pentest" && !!(stats.grades || stats.states || stats.summary);
-	var gradeValues = stats.bySeverity || stats.grades || (stats.summary && stats.summary.grades) || {};
+	var gradeIncomplete = props.mode === "pentest" && (
+		stats.gradeComplete === false || stats.complete === false || stats.grades === null
+		|| !!(stats.summary && stats.summary.gradeComplete === false));
+	var gradeValues = gradeIncomplete ? {} : (stats.grades || stats.bySeverity || (stats.summary && stats.summary.grades) || {});
 	var statusValues = stats.byStatus || stats.states || (stats.summary && stats.summary.states) || {};
 	var gradeKeys = formalStats ? ["critical", "high", "medium", "low", "none"] : SEVERITY_ORDER;
 	var gradeLabel = function (severity) {
@@ -1574,10 +1577,11 @@ function StatsPanel(props) {
 	var cards = [{ key: "", label: "总数", color: null }].concat(gradeKeys.map(function (s) { return { key: s, label: gradeLabel(s), color: SEV_COLORS[s] }; }));
 	return React.createElement("div", { className: "dsh-rtr-stats" },
 		props.mode === 'pentest' && stats.delivery ? React.createElement('div', { role: 'status' }, '已确认漏洞 ' + stats.delivery.ready + '；其他记录 ' + stats.delivery.incomplete) : null,
+		gradeIncomplete ? React.createElement('div', { role: 'status', className: 'dsh-rtr-incomplete' }, '等级统计不完整：部分复核读取失败，暂不显示精确等级分布；依赖完整等级的导出已阻止。') : null,
 		React.createElement("div", { className: "dsh-rtr-cardsrow" }, cards.map(function (c) {
-			var value = c.key === "" ? total : (gradeValues[c.key] || 0);
+			var value = c.key === "" ? total : (gradeIncomplete ? "—" : (gradeValues[c.key] || 0));
 			var active = props.severityFilter === c.key || (c.key === "" && !props.severityFilter);
-			return React.createElement("div", { key: c.key || "all", className: "dsh-rtr-statcard" + (active ? "" : " is-dim"), onClick: function () { props.onSeverity(c.key); } },
+			return React.createElement("div", { key: c.key || "all", className: "dsh-rtr-statcard" + (active ? "" : " is-dim"), onClick: function () { if (!gradeIncomplete || c.key === "") props.onSeverity(c.key); } },
 			React.createElement("div", { className: "dsh-rtr-statlabel" }, c.label),
 			React.createElement("div", { className: "dsh-rtr-statnum", style: c.color ? { color: c.color } : null }, value));
 		})),
@@ -2432,7 +2436,7 @@ function ChatPromptEditor(props) {
   }
   function isStorageFailure(error){
     var text=String(error&&error.message||'');
-    return /请选择当前可用的 Saker 会话|会话尚未持久化|sessionId required|草稿存储/.test(text);
+    return isSessionLoadingError(text)||/草稿存储/.test(text);
   }
   function handleDraftConflict(record,draftResult){
     record.conflict=draftResult;
@@ -6173,7 +6177,8 @@ function ExecutionModeChip(props){
       }).finally(function(){if(accept())pending.current=false;});
     }
     var payload={sessionId:target,executionMode:next};
-    if(current.meta&&Number.isInteger(current.meta.policyRev))payload.expectedPolicyRev=current.meta.policyRev;
+    if(validExecutionMode(previousValue))payload.expectedExecutionMode=previousValue;
+    else if(current.meta&&Number.isInteger(current.meta.policyRev))payload.expectedPolicyRev=current.meta.policyRev;
     else if(current.meta&&Number.isInteger(current.meta.settingsRevision))payload.expectedSettingsRevision=current.meta.settingsRevision;
     api('task.execution-mode',payload).then(function(result){
       if(!accept())return null;
@@ -6277,6 +6282,10 @@ function RoleDetailPanel(props){
     React.createElement(TargetRotationCard,{planner:props.planner}));
 }
 
+function isSessionLoadingError(value){
+  var text=typeof value==='string'?value:String(value&&value.message||value||'');
+  return /请选择当前可用的 ?(?:Saker )?会话|会话尚未持久化|sessionId required/.test(text);
+}
 function ChatSetup(props) {
   var state=useState(null), busy=useState(false), notice=useState(''), error=useState(''), panel=useState(props.embeddedSettings?'settings':null);
   // 「继续其他检查」只关掉本会话这一条提示，不改变任何任务状态（v6 第 5.2 节）。
@@ -6324,6 +6333,7 @@ function ChatSetup(props) {
       var empty={ok:true,phase:'preparing',scene:emptyScene,policy:null,agentRunning:false,active:0,attention:[]};
       state[1](empty);readError[1]('');return Promise.resolve(empty);
     }
+    clearTimeout(retryTimer.current);
     var revision=++request.current;return api('chat.settings',{sessionId:props.sessionId}).then(function(result){
     if(!result.ok)throw Error(chatError(result));
     if(!mounted.current||request.current!==revision||saving.current)return result;
@@ -6336,10 +6346,14 @@ function ChatSetup(props) {
     // 新打开的旧会话可能在宿主完成会话装载前到达这里。先快速重试，避免
     // 输入区短暂闪出一条吓人的 HTTP 400；连续失败才如实显示。
     var rawMessage=String(failure&&failure.message||'');
-    var retrying=(Number(attempt)||0)<4&&/请选择当前可用的 ?Saker 会话/.test(rawMessage);
-    if(retrying){clearTimeout(retryTimer.current);retryTimer.current=setTimeout(function(){if(mounted.current)load((Number(attempt)||0)+1);},400);return;}
+    var retrying=(Number(attempt)||0)<8&&isSessionLoadingError(rawMessage);
+    if(retrying){
+      clearTimeout(retryTimer.current);
+      retryTimer.current=setTimeout(function(){if(mounted.current)load((Number(attempt)||0)+1);},Math.min(1200,300+(Number(attempt)||0)*180));
+      return;
+    }
     // 宿主要在会话装载完成后才认这个 id；不要把内部 HTTP 400 原样甩给新用户。
-    if(!props.embeddedSettings&&/请选择当前可用的 ?Saker 会话/.test(rawMessage)){
+    if(!props.embeddedSettings&&isSessionLoadingError(rawMessage)){
       state[1]({ok:true,phase:'preparing',scene:{sceneId:'free',title:'渗透测试'},policy:null,agentRunning:false,active:0,attention:[]});
       readError[1]('');
       return;
@@ -7922,6 +7936,9 @@ function ModePage(props) {
 	var severity = useState(""); var setSeverity = severity[1];
 	var status = useState(""); var setStatus = status[1];
 	var delivery = useState('all'); var setDelivery = delivery[1];
+	var ratingSystem = useState(""); var setRatingSystem = ratingSystem[1];
+	var ruleVersion = useState(""); var setRuleVersion = ruleVersion[1];
+	var exportEpoch = useRef(0);
 	var emptyMessage = mode === 'pentest' && delivery[0] === 'ready' ? '暂无已确认漏洞。切换“全部记录”可查看待验证或已排除的问题。' : meta.empty;
 	var q = useState(""); var setQ = q[1];
 	var qDraft = useState(""); var setQDraft = qDraft[1];
@@ -7935,7 +7952,8 @@ function ModePage(props) {
 	var customTo = useState(""); var setCustomTo = customTo[1];
 	// 「首次空页」（v6 第 5.3 节）：本会话、没有任何筛选、也没有任何记录时才提示怎么开始；
 	// 有筛选或历史范围时空了要说"没有匹配"，不能把用户引到"添加资料"。必须放在全部筛选 state 之后。
-	var firstEmpty = scope === 'session' && !severity[0] && !status[0] && delivery[0] === 'all' && !q[0] && range[0] === 'all';
+	var firstEmpty = scope === 'session' && !severity[0] && !status[0] && delivery[0] === 'all'
+		&& !ratingSystem[0] && !ruleVersion[0] && !q[0] && range[0] === 'all';
 	var rt = rangeIso(range[0], customFrom[0], customTo[0]);
 	var metaDraft = useState({ targetLabel: "", version: "", scope: "" }); var setMetaDraft = metaDraft[1];
 	// 人工复核标记向导：原生 confirm/prompt 会阻塞渲染进程（Agent 驱动整页卡死），改为组件内三步状态机
@@ -7959,6 +7977,7 @@ function ModePage(props) {
 			severity: o.severity !== undefined ? o.severity : severity[0],
 			status: o.status !== undefined ? o.status : status[0],
 			delivery: delivery[0],
+			ratingSystem: ratingSystem[0], ruleVersion: ruleVersion[0],
 			presentation: mode === "pentest" ? true : undefined,
 			q: o.q !== undefined ? o.q : q[0],
 			from: rangeIso(range[0], customFrom[0], customTo[0])[0], to: rangeIso(range[0], customFrom[0], customTo[0])[1]
@@ -7992,20 +8011,20 @@ function ModePage(props) {
 		}).finally(function () {
 			if (token === stale.current) setLoading(false);
 		});
-	}, [sessionId, mode, scope, page[0], severity[0], status[0], delivery[0], q[0], range[0], customFrom[0], customTo[0]]);
+	}, [sessionId, mode, scope, page[0], severity[0], status[0], delivery[0], q[0], range[0], customFrom[0], customTo[0], ratingSystem[0], ruleVersion[0]]);
 
 	var fetchGroups = useCallback(function () {
 		var token = ++stale.current;
 		setLoading(true);
 		setListError("");
-		api("findings.groups", { scope: scope, sessionId: sessionId, mode: mode, severity: severity[0], status: status[0], delivery: delivery[0], q: q[0], from: rangeIso(range[0], customFrom[0], customTo[0])[0], to: rangeIso(range[0], customFrom[0], customTo[0])[1] })
+		api("findings.groups", { scope: scope, sessionId: sessionId, mode: mode, severity: severity[0], status: status[0], delivery: delivery[0], ratingSystem: ratingSystem[0], ruleVersion: ruleVersion[0], q: q[0], from: rangeIso(range[0], customFrom[0], customTo[0])[0], to: rangeIso(range[0], customFrom[0], customTo[0])[1] })
 				.then(function (res) {
 					if (token !== stale.current) return;
 					setListError("");
 					lastLoadedRef.current = String((res && res.query && res.query.at) || new Date().toISOString());
 					setLastLoadedAt(lastLoadedRef.current);
 					var rev = String((res && res.query && res.query.revision) || "");
-					if (rev && listRevision.current && rev !== listRevision.current) setSelected({});
+					if (rev && listRevision.current && rev !== listRevision.current) { setSelected({}); setReportPreview(null); }
 					if (rev) listRevision.current = rev;
 					var groups = (res || {}).groups || [];
 					setData({
@@ -8024,12 +8043,20 @@ function ModePage(props) {
 				}
 			})
 			.finally(function () { if (token === stale.current) setLoading(false); });
-	}, [sessionId, mode, scope, severity[0], status[0], delivery[0], q[0], range[0], customFrom[0], customTo[0]]);
+	}, [sessionId, mode, scope, severity[0], status[0], delivery[0], q[0], range[0], customFrom[0], customTo[0], ratingSystem[0], ruleVersion[0]]);
 
 	useEffect(function () {
+		exportEpoch.current += 1;
 		setPage(1); setExpanded(""); setSelected({}); setConfirmDel(""); setReportPreview(null);
 		if (grouped[0]) fetchGroups(); else fetchList({ page: 1 });
-	}, [sessionId, mode, scope, severity[0], status[0], delivery[0], q[0], grouped[0], range[0], customFrom[0], customTo[0]]);
+	}, [sessionId, mode, scope, severity[0], status[0], delivery[0], q[0], range[0], customFrom[0], customTo[0], ratingSystem[0], ruleVersion[0]]);
+
+	var initialGroupedEffect = useRef(true);
+	useEffect(function () {
+		if (initialGroupedEffect.current) { initialGroupedEffect.current = false; return; }
+		setPage(1); setExpanded(""); setConfirmDel("");
+		if (grouped[0]) fetchGroups(); else fetchList({ page: 1 });
+	}, [grouped[0]]);
 
 	useEffect(function () {
 		if (!notice) return;
@@ -8172,17 +8199,34 @@ function ModePage(props) {
 	}
 	function fetchAllForExport() {
 		var rtx = rangeIso(range[0], customFrom[0], customTo[0]);
-		var acc = [], seen = {}, total = null, pages = null, revision = null;
+		var epoch = exportEpoch.current;
+		var acc = [], seen = {}, total = null, pages = null, revision = null, revMode = "";
 		function keyOf(f) {
 			var id = String(f && (f.findingId || f.id) || "");
 			if (!id) throw Error("导出记录缺少稳定标识");
 			return [String(f.sessionId || sessionId || ""), id, String(f.roundId || "")].join("|");
 		}
+		function legacyExportRevision(rows) {
+			var parts = [];
+			(rows || []).forEach(function (f) {
+				parts.push(JSON.stringify(f));
+			});
+			var text = parts.join("\n"), h1 = 2166136261 >>> 0, h2 = 5381 >>> 0;
+			for (var i = 0; i < text.length; i += 1) {
+				var code = text.charCodeAt(i);
+				h1 ^= code; h1 = Math.imul(h1, 16777619) >>> 0;
+				h2 = ((h2 << 5) + h2 + code) >>> 0;
+			}
+			return "legacy-" + rows.length + "-" + ("00000000" + h1.toString(16)).slice(-8)
+				+ ("00000000" + h2.toString(16)).slice(-8);
+		}
 		function pageOf(n) {
 			return api("findings.list", { scope: scope, sessionId: sessionId, mode: mode, page: n, pageSize: 100,
 				severity: severity[0], status: status[0], delivery: delivery[0],
+				ratingSystem: ratingSystem[0], ruleVersion: ruleVersion[0],
 				presentation: mode === "pentest" ? true : undefined, q: q[0], from: rtx[0], to: rtx[1] })
 				.then(function (raw) {
+					if (epoch !== exportEpoch.current) throw Error("筛选条件或会话已变化，已取消旧导出");
 					if (!raw || raw.ok === false) throw Error((raw && raw.error) || ("第 " + n + " 页返回业务失败"));
 					var l = raw.list;
 					if (!l || !Array.isArray(l.rows)) throw Error("第 " + n + " 页缺少 list.rows");
@@ -8191,17 +8235,26 @@ function ModePage(props) {
 						|| l.sourceRevision || l.revision || "");
 					if (!Number.isSafeInteger(nextTotal) || nextTotal < 0) throw Error("第 " + n + " 页缺少有效总数");
 					if (!Number.isSafeInteger(nextPages) || nextPages < 1) throw Error("第 " + n + " 页缺少有效页数");
-					if (!nextRevision) throw Error("第 " + n + " 页缺少查询版本");
+					var isPentestMode = String(mode || "").toLowerCase() === "pentest";
+					if (!nextRevision && isPentestMode) throw Error("第 " + n + " 页缺少查询版本");
+					if (n === 1) {
+						revMode = nextRevision ? "versioned" : "legacy";
+						revision = nextRevision || "";
+					} else if (revMode === "versioned") {
+						if (!nextRevision) throw Error("第 " + n + " 页缺少查询版本");
+						if (nextRevision !== revision) throw Error("导出期间结果版本发生变化，已中止");
+					} else if (nextRevision) {
+						throw Error("导出期间结果版本发生变化，已中止");
+					}
 					var completeness = raw.completeness || (raw.summary && raw.summary.completeness) || {};
 					if (completeness.sourceComplete === false)
 						throw Error("来源元数据读取失败，统计不可用，已阻止导出");
 					if (completeness.gradeComplete === false)
 						throw Error("正式等级统计不完整，已阻止导出完整分布");
 					if (l.page !== undefined && Number(l.page) !== n) throw Error("第 " + n + " 页页号异常");
-					if (total === null) { total = nextTotal; pages = nextPages; revision = nextRevision; }
+					if (total === null) { total = nextTotal; pages = nextPages; }
 					else if (total !== nextTotal) throw Error("导出期间总数发生变化，已中止");
 					else if (pages !== nextPages) throw Error("导出期间页数发生变化，已中止");
-					else if (revision !== nextRevision) throw Error("导出期间结果版本发生变化，已中止");
 					var expected = n < pages ? 100 : Math.max(0, total - (pages - 1) * 100);
 					if (l.rows.length !== expected) throw Error("第 " + n + " 页数量异常（期望 " + expected + "，实际 " + l.rows.length + "）");
 					l.rows.forEach(function (f) {
@@ -8213,13 +8266,13 @@ function ModePage(props) {
 					if (acc.length > total) throw Error("导出结果超过声明总数");
 					if (n < pages) return pageOf(n + 1);
 					if (acc.length !== total || Object.keys(seen).length !== total) throw Error("导出结果不完整，已中止");
-					return { rows: acc, revision, keys: Object.keys(seen) };
+					return { rows: acc, revision: revMode === "versioned" ? revision : legacyExportRevision(acc), keys: Object.keys(seen), epoch: epoch };
 				});
 		}
 		return pageOf(1);
 	}
 	function previewReport(name, text, mime, validation) {
-		setReportPreview({ name: name, text: text, mime: mime || "text/markdown", validation: validation || null });
+		setReportPreview({ name: name, text: text, mime: mime || "text/markdown", validation: validation || null, epoch: exportEpoch.current });
 	}
 	function failExport(label, error) {
 		setReportPreview(null);
@@ -8228,6 +8281,8 @@ function ModePage(props) {
 	function validatePreview(p) {
 		var v = p && p.validation;
 		if (!v) return Promise.reject(new Error("预览缺少可核对快照，已拒绝下载"));
+		if (p.epoch !== undefined && p.epoch !== exportEpoch.current)
+			return Promise.reject(new Error("筛选条件或会话已变化，预览已失效"));
 		if (v.kind === "item") {
 			return api("workbench.query", { kind: "findings.detail",
 				context: { rootId: v.rootId, findingId: v.findingId, roundId: v.roundId || "" }, page: { limit: 20 } })
@@ -8255,6 +8310,7 @@ function ModePage(props) {
 		var p = reportPreview[0];
 		if (!p) return;
 		validatePreview(p).then(function () {
+			if (p.epoch !== undefined && p.epoch !== exportEpoch.current) throw Error("筛选条件或会话已变化，已取消旧导出");
 			download(p.name, p.text, p.mime);
 			setNotice("已重新核验权限与版本并下载 " + p.name);
 		}).catch(function (error) {
@@ -8265,6 +8321,7 @@ function ModePage(props) {
 	function exportAll() {
 		setReportPreview(null);
 		fetchAllForExport().then(function (snapshot) {
+			if (snapshot.epoch !== exportEpoch.current) throw Error("筛选条件或会话已变化，已取消旧导出");
 			var all = snapshot.rows;
 			previewReport(meta.allName + localDate() + ".md", mdTable(all, meta.tableTitle, mode), "text/markdown",
 				{ kind: "collection", revision: snapshot.revision, keys: snapshot.keys });
@@ -8276,6 +8333,7 @@ function ModePage(props) {
 		if (!Object.keys(chosen).some(function (key) { return chosen[key]; })) { setNotice("先勾选要导出的成果"); return; }
 		setReportPreview(null);
 		fetchAllForExport().then(function (snapshot) {
+			if (snapshot.epoch !== exportEpoch.current) throw Error("筛选条件或会话已变化，已取消旧导出");
 			var all = snapshot.rows;
 			var picked = all.filter(function (f) { return chosen[uidOf(f)]; });
 			var chosenKeys = Object.keys(chosen).filter(function (key) { return chosen[key]; });
@@ -8299,6 +8357,7 @@ function ModePage(props) {
 	function exportOverview() {
 		setReportPreview(null);
 		fetchAllForExport().then(function (snapshot) {
+			if (snapshot.epoch !== exportEpoch.current) throw Error("筛选条件或会话已变化，已取消旧导出");
 			var all = snapshot.rows;
 			previewReport(mode + "-overview-" + localDate() + ".md", mdOverview(sesMeta, stats, all, mode), "text/markdown",
 				{ kind: "collection", revision: snapshot.revision, keys: snapshot.keys });
@@ -8308,6 +8367,7 @@ function ModePage(props) {
 	function exportHtml() {
 		setReportPreview(null);
 		fetchAllForExport().then(function (snapshot) {
+			if (snapshot.epoch !== exportEpoch.current) throw Error("筛选条件或会话已变化，已取消旧导出");
 			var all = snapshot.rows;
 			previewReport(mode + "-report-" + localDate() + ".html", htmlReport(sesMeta, stats, all, mode), "text/html",
 				{ kind: "collection", revision: snapshot.revision, keys: snapshot.keys });
@@ -8317,6 +8377,7 @@ function ModePage(props) {
 	function exportJson() {
 		setReportPreview(null);
 		fetchAllForExport().then(function (snapshot) {
+			if (snapshot.epoch !== exportEpoch.current) throw Error("筛选条件或会话已变化，已取消旧导出");
 			var all = snapshot.rows;
 			previewReport(mode + "-report-" + localDate() + ".json", jsonReport(sesMeta, stats, all, mode), "application/json",
 				{ kind: "collection", revision: snapshot.revision, keys: snapshot.keys });
@@ -8582,6 +8643,8 @@ function ModePage(props) {
 						: (statusLabelSetFor(meta.archetype, mode)[s] || STATUS_LABEL[s] || s));
 				})),
 			React.createElement("input", { className: "dsh-rtr-search", placeholder: "搜索名称/简介/地址/CWE", value: qDraft[0], onChange: function (e) { setQDraft(e.target.value); } }),
+			mode === "pentest" ? React.createElement("input", { className: "dsh-rtr-search", "aria-label": "按评级制度筛选发现", placeholder: "评级制度", value: ratingSystem[0], onChange: function (e) { setRatingSystem(e.target.value); } }) : null,
+			mode === "pentest" ? React.createElement("input", { className: "dsh-rtr-search", "aria-label": "按规则版本筛选发现", placeholder: "规则版本", value: ruleVersion[0], onChange: function (e) { setRuleVersion(e.target.value); } }) : null,
 			meta.archetype !== "timeline" ? React.createElement(Btn, { onClick: function () { setGrouped(!grouped[0]); } }, grouped[0] ? "平铺视图" : meta.groupLabel) : null,
 			React.createElement("span", { className: "dsh-rtr-spacer" }),
 			React.createElement("span", { style: { position: "relative" } },
@@ -9494,12 +9557,9 @@ function wbReasonLabel(value) {
 	if (text.startsWith("model_budget:")) return "模型额度不足：" + text.slice(13);
 	return text;
 }
-var scopeContextCache = {};
 function scopeContextFor(sessionId) {
 	var id = String(sessionId || "");
 	if (!id) return Promise.resolve({});
-	var cached = scopeContextCache[id];
-	if (cached && Date.now() - cached.at < 30000) return Promise.resolve(cached.value);
 	return api("workbench.query", { kind: "scope.resolve", context: { sessionId: id } })
 		.then(function (response) {
 			var data = response && response.data;
@@ -9509,7 +9569,6 @@ function scopeContextFor(sessionId) {
 				workspaceKey: data.workspaceKey,
 				scopeRevision: data.scopeRevision,
 			} : {};
-			scopeContextCache[id] = { at: Date.now(), value: value };
 			return value;
 		})
 		.catch(function () { return {}; });
@@ -11903,8 +11962,9 @@ function SakerOverviewV2(props) {
 	var contextView = contextUsageView(summary.contextUsage);
 	var groups = severity.groups || [];
 	var priorityGroups = priority.groups || [];
-	var severityComplete = severity.complete !== false && severity.gradesCombinable !== false
-		&& groups.every(function (group) { return group.total !== null && group.total !== undefined; });
+	var severityComplete = severity.complete !== false && (severity.gradesCombinable === false
+		? (severity.gradeGroups || []).every(function (group) { return Number.isFinite(Number(group.total)); })
+		: groups.every(function (group) { return group.total !== null && group.total !== undefined; }));
 	var highVerified = severityComplete ? ((groups.find(function (group) { return group.severity === "high"; }) || {}).total || 0) : null;
 	var criticalVerified = severityComplete ? ((groups.find(function (group) { return group.severity === "critical"; }) || {}).total || 0) : null;
 	var highPending = (priorityGroups.find(function (group) { return group.severity === "high"; }) || {}).total || 0;
@@ -11940,7 +12000,8 @@ function SakerOverviewV2(props) {
 	var metrics = [
 		{ id: "verified", label: "已确认问题（正式）", total: confirmedCount,
 			detail: !sourceComplete ? "来源读取失败，统计暂不可用"
-				: !severityComplete ? (severity.gradesCombinable === false ? "不同制度不可合算，按制度分列" : "等级统计不完整")
+				: !severityComplete ? "等级统计不完整"
+				: severity.gradesCombinable === false ? "不同制度不可合算，按制度分列"
 				: "高危 " + highVerified + " · 严重 " + criticalVerified + " · 缺失 " + (summary.missingReferences || 0),
 			icon: "findings", color: "#c96045", action: props.onOpenFindings.bind(null, { source: "formal", recordType: "issue", reviewState: "confirmed" }) },
 		{ id: "pending", label: "待复核 / 待定级 / 状态待核", total: openReviewCount,
@@ -14382,8 +14443,11 @@ function SakerWorkbenchPage(props) {
 				selectedKey: selectedRef && selectedRef.kind === "asset" ? selectionKey : "", onSelect: openAsset });
 		}
 		if (!evidenceQuery.data && !evidenceQuery.error) table = h(SakerInspectorLoading, { label: "读取记录…" });
-		var evidenceRatingChoices = [];
-		(evidenceQuery.data || []).forEach(function (row) {
+		var evidenceRatingChoices = evidenceQuery.meta && evidenceQuery.meta.summary &&
+			Array.isArray(evidenceQuery.meta.summary.ratingChoices)
+			? evidenceQuery.meta.summary.ratingChoices.slice()
+			: [];
+		if (!evidenceRatingChoices.length) (evidenceQuery.data || []).forEach(function (row) {
 			var p = row.presentation || row;
 			var system = String(p.ratingSystem || row.ratingSystem || "");
 			var version = String(p.ruleVersion || row.ruleVersion || "");
@@ -19604,6 +19668,11 @@ function SakerAuditPage(props) {
   var sessionChanged=sessionRef.current!==sessionId;
   var visible=sessionChanged?null:audit;
   var summary=visible&&visible.summary||null;
+  var resultConflictCount=null;
+  if(summary&&summary.results&&summary.results.available){
+    if(Number.isFinite(Number(summary.results.conflictCount)))resultConflictCount=Number(summary.results.conflictCount);
+    else if(Array.isArray(summary.results.conflicts))resultConflictCount=summary.results.conflicts.length;
+  }
   var header=h(SakerSettingsHeader,{title:"过程审计",description:"只读核对调用与消息分母、来源、双源事件、版本区段、能力归因、单位分栏、快照与更正记录。",
     actions:sessionId?h("div",{className:"saker-settings-header-actions"},
       h("button",{type:"button",className:"saker-settings-button",disabled:loading,onClick:load},loading?"读取中…":"刷新"),
@@ -19625,6 +19694,7 @@ function SakerAuditPage(props) {
         h("div",{className:"saker-audit-card"},h("strong",null,"消息标记"),h("span",null,summary.messageRows)),
         h("div",{className:"saker-audit-card"},h("strong",null,"自动 / 客户端 / 已确认人工 / 未知"),h("span",null,summary.messages.auto+" / "+summary.messages.client+" / "+(summary.messages.confirmedHuman===null?"未核实":summary.messages.confirmedHuman)+" / "+summary.messages.unknown)),
         h("div",{className:"saker-audit-card"},h("strong",null,"结果事件 / 唯一结果"),h("span",null,summary.results.available?summary.results.events+" / "+summary.results.uniqueIds:"未提供原始事件")),
+        h("div",{className:"saker-audit-card"},h("strong",null,"结果冲突"),h("span",null,summary.results&&summary.results.available?(resultConflictCount===null?"未知":resultConflictCount):"未提供原始事件")),
         h("div",{className:"saker-audit-card"},h("strong",null,"版本区段"),h("span",null,summary.versions.segments.length?summary.versions.segments.map(function(segment){return (segment.version||"未知")+" "+segment.calls;}).join(" · "):"未知")),
         h("div",{className:"saker-audit-card"},h("strong",null,"能力归因"),h("span",null,summary.claims.length?summary.claims.map(function(claim){return claim.status;}).join(" / "):"未提供主张")),
         h("div",{className:"saker-audit-card"},h("strong",null,"类别合计 / 其他"),h("span",null,summary.categories.listedTotal+" / "+summary.categories.otherTotal)),

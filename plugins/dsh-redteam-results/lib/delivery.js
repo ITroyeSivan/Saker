@@ -1,5 +1,6 @@
 // Shared result semantics: a feedback count or a callback is not an outcome.
 import { createHash } from 'node:crypto';
+import { normalizeSourceKind } from './finding-presentation.js';
 export { attachDeliveryEvidence } from './delivery-evidence.js';
 export const PROOF_KINDS = ['fingerprint', 'interaction', 'execution', 'access', 'write', 'other-impact']
 const text = value => typeof value === 'string' && value.trim().length > 0
@@ -163,6 +164,9 @@ export function outcomeSummary(findings = []) {
   let incomplete = 0
   for (const finding of findings) {
     if (finding.mode !== 'pentest') continue
+    const declaredSource = finding.sourceKind ?? finding.presentation?.sourceKind
+    if (declaredSource !== undefined && declaredSource !== null && String(declaredSource).trim() !== ''
+      && normalizeSourceKind(declaredSource) !== 'formal') continue
     const state = findingDeliveryState(finding)
     if (!state.ready) { incomplete++; continue }
     const key = JSON.stringify([finding.sessionId, state.method.endpoint, state.method.mechanism])

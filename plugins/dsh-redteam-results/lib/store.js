@@ -16,7 +16,8 @@ import { RESEARCH_SCHEMA } from './research.js';
 import { EXECUTION_RECEIPT_SCHEMA } from './execution-receipts.js';
 import { migrateExecutionReceiptIndex } from './execution-receipt-index.js';
 import { FINDING_EVIDENCE_REVIEW_SCHEMA } from './finding-evidence-reviews.js';
-import { FINDING_PRESENTATION_SCHEMA, writeFindingMeta } from './finding-presentation-store.js';
+import { FINDING_PRESENTATION_SCHEMA, writeFindingMeta, readFindingMeta } from './finding-presentation-store.js';
+import { normalizeSourceKind } from './finding-presentation.js';
 import { FINDING_BATCH_SCHEMA } from './finding-batch.js';
 import { FINDING_NOTES_SCHEMA } from './finding-notes.js';
 import { attachDeliveryEvidence } from './delivery-evidence.js';
@@ -525,6 +526,31 @@ function migrateLegacyCheckedRows(db) {
 	return count;
 }
 
+function readMergeConflictGate(dbPath) {
+	if (!dbPath || dbPath === ':memory:') return null
+	const statePath = path.join(path.dirname(dbPath), 'merge-conflicts.json')
+	if (!fs.existsSync(statePath)) return null
+	try {
+		const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
+		if (!Array.isArray(state?.unresolved)) {
+			return {
+				path: statePath, count: null,
+				reason: '桌面合并冲突状态无法解析，已按只读保护数据库；请人工核对后处理',
+			}
+		}
+		if (state.unresolved.length === 0) return null
+		return {
+			path: statePath, count: state.unresolved.length, unresolved: state.unresolved,
+			reason: `存在 ${state.unresolved.length} 项未人工确认的桌面合并冲突，数据库已临时只读`,
+		}
+	} catch (error) {
+		return {
+			path: statePath, count: null,
+			reason: `桌面合并冲突状态损坏（${String(error?.message || error)}），数据库已临时只读`,
+		}
+	}
+}
+
 /** 打开（或创建）库并预编译语句。dbPath 传 ":memory:" 供测试。 */
 export function openStore(dbPath) {
 	// node:sqlite 不会自动创建父目录——首次运行（~/.dsh/redteam-results 尚不存在）
@@ -605,88 +631,87 @@ export function openStore(dbPath) {
 		try { db.close(); } catch { /* 拒绝时关不掉不影响结论 */ }
 		throw new SchemaTooNewError(dbPath, storedVersion, SCHEMA_VERSION);
 	}
-	db.exec(schema());
-	const receiptIndexMigration = migrateExecutionReceiptIndex(db);
-	applyColumnMigration(db, 'prompt_user_templates', 'archived', 'INTEGER NOT NULL DEFAULT 0');
-	// Existing work leases predate owner liveness tracking. An expired lease
-	// with an unknown owner must not be silently taken over by a second worker.
-	applyColumnMigration(db, 'work_leases', 'owner_pid', 'INTEGER NOT NULL DEFAULT 0');
-	applyColumnMigration(db, 'work_leases', 'owner_runtime', "TEXT NOT NULL DEFAULT ''");
-	applyColumnMigration(db, 'saker_command_records', 'owner_pid', 'INTEGER NOT NULL DEFAULT 0');
-	applyColumnMigration(db, 'saker_command_records', 'owner_runtime', "TEXT NOT NULL DEFAULT ''");
-	applyColumnMigration(db, 'saker_command_records', 'expires_at', 'INTEGER NOT NULL DEFAULT 0');
-	// Work identity, not site identity, is the worker uniqueness key. Existing
-	// databases still carry UNIQUE(parent_session,site), so rebuild that one table
-	// while preserving every row and its serialized record.
-	const siteWorkerSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='site_workers'").get()?.sql ?? '');
-	if (/UNIQUE\s*\(\s*parent_session\s*,\s*site\s*\)/i.test(siteWorkerSql)
-		&& !/work_key/i.test(siteWorkerSql)) {
-		db.exec('BEGIN IMMEDIATE');
-		try {
-			db.exec('ALTER TABLE site_workers RENAME TO site_workers_workkey_legacy');
-			db.exec(SITE_WORKER_SCHEMA);
-			db.exec("INSERT INTO site_workers(parent_session,child_id,site,work_key,record) SELECT parent_session,child_id,site,COALESCE(json_extract(record,'$.workKey'),''),record FROM site_workers_workkey_legacy");
-			db.exec('DROP TABLE site_workers_workkey_legacy');
-			db.exec('COMMIT');
-		} catch (error) {
-			db.exec('ROLLBACK');
-			throw new Error('site_workers 工作键迁移失败：' + String(error?.message || error));
+	let store = null
+	try {
+		db.exec('BEGIN IMMEDIATE')
+		db.exec(schema())
+		const receiptIndexMigration = migrateExecutionReceiptIndex(db, { inTransaction: true })
+		applyColumnMigration(db, 'prompt_user_templates', 'archived', 'INTEGER NOT NULL DEFAULT 0')
+		// Existing work leases predate owner liveness tracking. An expired lease
+		// with an unknown owner must not be silently taken over by a second worker.
+		applyColumnMigration(db, 'work_leases', 'owner_pid', 'INTEGER NOT NULL DEFAULT 0')
+		applyColumnMigration(db, 'work_leases', 'owner_runtime', "TEXT NOT NULL DEFAULT ''")
+		applyColumnMigration(db, 'saker_command_records', 'owner_pid', 'INTEGER NOT NULL DEFAULT 0')
+		applyColumnMigration(db, 'saker_command_records', 'owner_runtime', "TEXT NOT NULL DEFAULT ''")
+		applyColumnMigration(db, 'saker_command_records', 'expires_at', 'INTEGER NOT NULL DEFAULT 0')
+		// Work identity, not site identity, is the worker uniqueness key. Existing
+		// databases still carry UNIQUE(parent_session,site), so rebuild that one table
+		// while preserving every row and its serialized record.
+		const siteWorkerSql = String(db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='site_workers'").get()?.sql ?? '')
+		if (/UNIQUE\s*\(\s*parent_session\s*,\s*site\s*\)/i.test(siteWorkerSql)
+			&& !/work_key/i.test(siteWorkerSql)) {
+			try {
+				db.exec('ALTER TABLE site_workers RENAME TO site_workers_workkey_legacy')
+				db.exec(SITE_WORKER_SCHEMA)
+				db.exec("INSERT INTO site_workers(parent_session,child_id,site,work_key,record) SELECT parent_session,child_id,site,COALESCE(json_extract(record,'$.workKey'),''),record FROM site_workers_workkey_legacy")
+				db.exec('DROP TABLE site_workers_workkey_legacy')
+			} catch (error) {
+				throw new Error('site_workers 工作键迁移失败：' + String(error?.message || error))
+			}
 		}
-	}
-	applyColumnMigration(db, 'task_policy', 'parent_session');
-	applyColumnMigration(db, 'task_policy', 'task_kind');
-	applyColumnMigration(db, 'task_settings_meta', 'knowledge_state');
-	applyColumnMigration(db, 'task_settings_meta', 'knowledge_source');
-	applyColumnMigration(db, 'task_settings_meta', 'knowledge_schema_version', 'INTEGER NOT NULL DEFAULT 0');
-	applyColumnMigration(db, 'saker_finding_names', 'substantive', 'INTEGER NOT NULL DEFAULT 1');
-	applyColumnMigration(db, 'saker_finding_access', 'can_edit', 'INTEGER NOT NULL DEFAULT 1');
-	applyColumnMigration(db, 'saker_finding_presentation_batches', 'input_hash');
-	applyColumnMigration(db, 'saker_round_scopes', 'binding_source');
-	applyColumnMigration(db, 'saker_round_scopes', 'label_source');
-	applyColumnMigration(db, 'saker_round_scopes', 'binding_revision', 'INTEGER NOT NULL DEFAULT 0');
-	applyColumnMigration(db, 'saker_round_scopes', 'label_revision', 'INTEGER NOT NULL DEFAULT 0');
-	applyColumnMigration(db, 'saker_round_scopes', 'binding_command_id');
-	applyColumnMigration(db, 'saker_round_scopes', 'label_command_id');
-	applyColumnMigration(db, 'saker_round_scopes', 'snapshot_revision');
-	applyColumnMigration(db, 'saker_round_objects', 'sort_at');
-	applyColumnMigration(db, 'saker_round_objects', 'display_status');
-	applyColumnMigration(db, 'saker_round_objects', 'display_mode');
-	applyColumnMigration(db, 'saker_round_objects', 'display_severity');
-	applyColumnMigration(db, 'saker_round_objects', 'search_text');
-	applyColumnMigration(db, 'saker_round_objects', 'primary_text');
-	applyColumnMigration(db, 'knowledge_curations', 'intent_key');
-	applyColumnMigration(db, 'knowledge_curations', 'retry_of');
-	db.exec("UPDATE task_policy SET parent_session=COALESCE(json_extract(record,'$.parentSession'),''), task_kind=CASE WHEN json_extract(record,'$.purposeTask')=1 THEN 'purpose' ELSE '' END WHERE json_valid(record) AND parent_session=''");
-	db.exec('CREATE INDEX IF NOT EXISTS idx_task_policy_parent ON task_policy(parent_session,task_kind)');
-	const migration = { added: 0, existing: 0 };
-	for (const col of MIGRATION_COLUMNS) migration[applyColumnMigration(db, 'findings', col)] += 1;
-	// 旧库升级：counters 从既有 findings 初始化（INSERT OR IGNORE——已有计数不回退）
-	db.exec("INSERT OR IGNORE INTO counters (session_id, mode, last_seq) SELECT session_id, mode, MAX(seq) FROM findings GROUP BY session_id, mode");
-	const store = {
-	dbPath,
-	schemaVersion: SCHEMA_VERSION,
-	migration,
-	receiptIndexMigration,
-	db,
-	insert: db.prepare(`INSERT INTO findings (${COLS}) VALUES (${"?,".repeat(N_COLS - 1)}?)`),
-	get: db.prepare(`SELECT ${COLS} FROM findings WHERE session_id = ? AND id = ?`),
-	counterGet: db.prepare("SELECT last_seq AS n FROM counters WHERE session_id = ? AND mode = ?"),
-	counterSet: db.prepare("INSERT INTO counters (session_id, mode, last_seq) VALUES (?, ?, ?) ON CONFLICT(session_id, mode) DO UPDATE SET last_seq = excluded.last_seq"),
-	update: db.prepare(`UPDATE findings SET title=?, severity=?, status=?, evidence_level=?, type=?, target=?, summary=?, description=?, poc=?, chain=?, evidence=?, fix=?, verify_note=?, updated_at=?, verified_at=?, baseline=?, diff_evidence=?, marker_echo=?, impact=?, cvss=?, retest_note=?, retest_at=?, request_pkt=?, response_pkt=?, snippet_entry=?, snippet_sink=?, chain_tracer=?, chain_verdict=?, cwe=?, patch=?, source_origin=?, sample_hash=?, family=?, packer=?, iocs=?, detection_rule=?, timeline_at=?, entry=?, identity=?, permission=?, resource=?, audit_mode=?, second_rating=?, second_rating_note=?, proof_kind=?, reproduction=?, evidence_refs=? WHERE session_id=? AND id=?`),
-	remove: db.prepare("DELETE FROM findings WHERE session_id = ? AND id = ?"),
-	listAll: db.prepare(`SELECT ${COLS} FROM findings WHERE session_id = ? AND mode = ? ORDER BY seq DESC`),
-	listAllAll: db.prepare(`SELECT ${COLS} FROM findings WHERE session_id = ? ORDER BY updated_at DESC, seq DESC`),
-	listGlobal: db.prepare(`SELECT ${COLS} FROM findings ORDER BY updated_at DESC, seq DESC`),
-	listGlobalMode: db.prepare(`SELECT ${COLS} FROM findings WHERE mode = ? ORDER BY updated_at DESC, seq DESC`),
-	countsAll: db.prepare("SELECT mode, COUNT(*) AS n FROM findings GROUP BY mode"),
-	counts: db.prepare("SELECT mode, COUNT(*) AS n FROM findings WHERE session_id = ? GROUP BY mode"),
-	metaGet: db.prepare("SELECT target_label, version, scope, updated_at FROM session_meta WHERE session_id = ?"),
-	metaSet: db.prepare("INSERT INTO session_meta (session_id, target_label, version, scope, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET target_label=excluded.target_label, version=excluded.version, scope=excluded.scope, updated_at=excluded.updated_at"),
-	close: () => { try { db.close(); } catch { /* 已关闭 */ } }
-	};
-	if (storedVersion < SCHEMA_VERSION) {
-		db.exec('BEGIN IMMEDIATE');
-		try {
+		applyColumnMigration(db, 'task_policy', 'parent_session')
+		applyColumnMigration(db, 'task_policy', 'task_kind')
+		applyColumnMigration(db, 'task_settings_meta', 'knowledge_state')
+		applyColumnMigration(db, 'task_settings_meta', 'knowledge_source')
+		applyColumnMigration(db, 'task_settings_meta', 'knowledge_schema_version', 'INTEGER NOT NULL DEFAULT 0')
+		applyColumnMigration(db, 'saker_finding_names', 'substantive', 'INTEGER NOT NULL DEFAULT 1')
+		applyColumnMigration(db, 'saker_finding_access', 'can_edit', 'INTEGER NOT NULL DEFAULT 1')
+		applyColumnMigration(db, 'saker_finding_presentation_batches', 'input_hash')
+		applyColumnMigration(db, 'saker_round_scopes', 'binding_source')
+		applyColumnMigration(db, 'saker_round_scopes', 'label_source')
+		applyColumnMigration(db, 'saker_round_scopes', 'binding_revision', 'INTEGER NOT NULL DEFAULT 0')
+		applyColumnMigration(db, 'saker_round_scopes', 'label_revision', 'INTEGER NOT NULL DEFAULT 0')
+		applyColumnMigration(db, 'saker_round_scopes', 'binding_command_id')
+		applyColumnMigration(db, 'saker_round_scopes', 'label_command_id')
+		applyColumnMigration(db, 'saker_round_scopes', 'snapshot_revision')
+		applyColumnMigration(db, 'saker_round_objects', 'sort_at')
+		applyColumnMigration(db, 'saker_round_objects', 'display_status')
+		applyColumnMigration(db, 'saker_round_objects', 'display_mode')
+		applyColumnMigration(db, 'saker_round_objects', 'display_severity')
+		applyColumnMigration(db, 'saker_round_objects', 'search_text')
+		applyColumnMigration(db, 'saker_round_objects', 'primary_text')
+		applyColumnMigration(db, 'knowledge_curations', 'intent_key')
+		applyColumnMigration(db, 'knowledge_curations', 'retry_of')
+		db.exec("UPDATE task_policy SET parent_session=COALESCE(json_extract(record,'$.parentSession'),''), task_kind=CASE WHEN json_extract(record,'$.purposeTask')=1 THEN 'purpose' ELSE '' END WHERE json_valid(record) AND parent_session=''")
+		db.exec('CREATE INDEX IF NOT EXISTS idx_task_policy_parent ON task_policy(parent_session,task_kind)')
+		const migration = { added: 0, existing: 0 }
+		for (const col of MIGRATION_COLUMNS) migration[applyColumnMigration(db, 'findings', col)] += 1
+		// 旧库升级：counters 从既有 findings 初始化（INSERT OR IGNORE——已有计数不回退）
+		db.exec("INSERT OR IGNORE INTO counters (session_id, mode, last_seq) SELECT session_id, mode, MAX(seq) FROM findings GROUP BY session_id, mode")
+		store = {
+			dbPath,
+			schemaVersion: SCHEMA_VERSION,
+			migration,
+			receiptIndexMigration,
+			db,
+			readOnly: false,
+			insert: db.prepare(`INSERT INTO findings (${COLS}) VALUES (${"?,".repeat(N_COLS - 1)}?)`),
+			get: db.prepare(`SELECT ${COLS} FROM findings WHERE session_id = ? AND id = ?`),
+			counterGet: db.prepare("SELECT last_seq AS n FROM counters WHERE session_id = ? AND mode = ?"),
+			counterSet: db.prepare("INSERT INTO counters (session_id, mode, last_seq) VALUES (?, ?, ?) ON CONFLICT(session_id, mode) DO UPDATE SET last_seq = excluded.last_seq"),
+			update: db.prepare(`UPDATE findings SET title=?, severity=?, status=?, evidence_level=?, type=?, target=?, summary=?, description=?, poc=?, chain=?, evidence=?, fix=?, verify_note=?, updated_at=?, verified_at=?, baseline=?, diff_evidence=?, marker_echo=?, impact=?, cvss=?, retest_note=?, retest_at=?, request_pkt=?, response_pkt=?, snippet_entry=?, snippet_sink=?, chain_tracer=?, chain_verdict=?, cwe=?, patch=?, source_origin=?, sample_hash=?, family=?, packer=?, iocs=?, detection_rule=?, timeline_at=?, entry=?, identity=?, permission=?, resource=?, audit_mode=?, second_rating=?, second_rating_note=?, proof_kind=?, reproduction=?, evidence_refs=? WHERE session_id=? AND id=?`),
+			remove: db.prepare("DELETE FROM findings WHERE session_id = ? AND id = ?"),
+			listAll: db.prepare(`SELECT ${COLS} FROM findings WHERE session_id = ? AND mode = ? ORDER BY seq DESC`),
+			listAllAll: db.prepare(`SELECT ${COLS} FROM findings WHERE session_id = ? ORDER BY updated_at DESC, seq DESC`),
+			listGlobal: db.prepare(`SELECT ${COLS} FROM findings ORDER BY updated_at DESC, seq DESC`),
+			listGlobalMode: db.prepare(`SELECT ${COLS} FROM findings WHERE mode = ? ORDER BY updated_at DESC, seq DESC`),
+			countsAll: db.prepare("SELECT mode, COUNT(*) AS n FROM findings GROUP BY mode"),
+			counts: db.prepare("SELECT mode, COUNT(*) AS n FROM findings WHERE session_id = ? GROUP BY mode"),
+			metaGet: db.prepare("SELECT target_label, version, scope, updated_at FROM session_meta WHERE session_id = ?"),
+			metaSet: db.prepare("INSERT INTO session_meta (session_id, target_label, version, scope, updated_at) VALUES (?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET target_label=excluded.target_label, version=excluded.version, scope=excluded.scope, updated_at=excluded.updated_at"),
+			close: () => { try { db.close(); } catch { /* 已关闭 */ } }
+		}
+		if (storedVersion < SCHEMA_VERSION) {
 			installRoundAttributionTriggers(store);
 			backfillRoundAttributions(store);
 			backfillRoundObjectIndexes(store);
@@ -716,19 +741,29 @@ export function openStore(dbPath) {
 					isolated: checkedMigration.isolated, skipped: checkedMigration.skipped }),
 			);
 			db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-			db.exec('COMMIT');
 		}
-		catch (error) {
-			try { db.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
-			store.roundAttributionError = String(error?.message || error);
-			try { db.close(); } catch { /* migration failed before the handle could be returned */ }
-			throw error;
-		}
+		db.exec('COMMIT')
+	}
+	catch (error) {
+		try { db.exec('ROLLBACK'); } catch { /* transaction may already be closed */ }
+		if (store) store.roundAttributionError = String(error?.message || error);
+		try { db.close(); } catch { /* migration failed before the handle could be returned */ }
+		throw error;
+	}
+	const conflictGate = readMergeConflictGate(dbPath)
+	if (conflictGate) {
+		try { db.exec('PRAGMA query_only = ON') } catch { /* 读取冲突状态本身仍要继续暴露 */ }
+		store.readOnly = true
+		store.readOnlyReason = conflictGate.reason
+		store.mergeConflictCount = conflictGate.count
+		store.mergeConflictStatePath = conflictGate.path
 	}
 	// Permanent-purge receipts survive restarts. Retry managed-file recycling
 	// after the database is fully open; a locked file stays queued for the next
 	// launch or an explicit retry from the data-management page.
-	try { resumePendingPurgeFiles(store); } catch { /* the receipt stays pending */ }
+	if (!store.readOnly) {
+		try { resumePendingPurgeFiles(store); } catch { /* the receipt stays pending */ }
+	}
 	return store;
 	}
 
@@ -857,6 +892,24 @@ function hiddenFindingKeys(store) {
 		return out;
 	} catch { return null; }
 }
+
+function attachFindingSourceKind(store, finding, fallbackSessionId = '') {
+	const explicit = finding?.sourceKind ?? finding?.presentation?.sourceKind;
+	if (explicit !== undefined && explicit !== null && String(explicit).trim() !== '') {
+		return { ...finding, sourceKind: normalizeSourceKind(explicit) };
+	}
+	const sessionId = String(finding?.sessionId || fallbackSessionId || '');
+	if (!sessionId) return { ...finding, sourceKind: 'unverified' };
+	try {
+		return { ...finding, sourceKind: normalizeSourceKind(readFindingMeta(store, sessionId, finding.id)?.source_kind) };
+	} catch {
+		return { ...finding, sourceKind: 'unverified' };
+	}
+}
+
+function attachFindingSourceKinds(store, rows, fallbackSessionId = '') {
+	return (rows || []).map(finding => attachFindingSourceKind(store, finding, fallbackSessionId));
+}
 function findingIsVisible(store, sessionId, id) {
 	try {
 		const row = store.db.prepare('SELECT visible,authorized FROM saker_finding_access WHERE session_id=? AND finding_id=?')
@@ -879,13 +932,9 @@ export function registerFinding(store, sessionId, mode, input) {
 	// verified 是“独立复核完成”的终态，不允许登记时自带：
 	// 登记工具原先透传完整状态词表，调用方可用 status=verified 绕过二次评级成对校验。
 	if (status === "verified") throw new Error("verified 不可在登记时直接写入——先登记 pending，复核后用 update/mark 同一次给出 secondRating + secondRatingNote");
-	// 只有通过登记态校验后才消耗序号，失败请求不得在计数器里留下空洞。
-	const seq = (store.counterGet.get(sessionId, mode)?.n ?? 0) + 1;
-	store.counterSet.run(sessionId, mode, seq);
-	const id = `${mode}-${seq}`;
 	const now = nowIso();
 	const f = {
-	id, seq, mode,
+	id: "", seq: 0, mode,
 	title: cleanText(input.title, 200) || "未命名发现",
 	severity: cleanOriginalSeverity(input.severity, ""),
 	status,
@@ -906,21 +955,42 @@ export function registerFinding(store, sessionId, mode, input) {
 	};
 	for (const k of EXTRA_FIELDS) f[k] = cleanText(input[k]);
 	if (mode === "code-audit") f.auditMode = ["static", "dynamic"].includes(f.auditMode) ? f.auditMode : ""; // 枚举清洗：错值清空（Web 通道无 schema 闸）
-	store.insert.run(
-	sessionId, f.id, f.seq, mode, f.title, f.severity, f.status, f.evidenceLevel, f.type, f.target, f.summary,
-	f.description, f.poc, f.chain, f.evidence, f.fix, f.verifyNote, f.createdAt, f.updatedAt, f.verifiedAt,
-	f.baseline, f.diffEvidence, f.markerEcho, f.impact, f.cvss, f.retestNote, f.retestAt, f.requestPkt,
-	f.responsePkt, f.snippetEntry, f.snippetSink, f.chainTracer, f.chainVerdict, f.cwe, f.patch, f.sourceOrigin,
-	f.sampleHash, f.family, f.packer, f.iocs, f.detectionRule, f.timelineAt, f.entry, f.identity, f.permission, f.resource, f.auditMode,
-	f.secondRating, f.secondRatingNote, f.proofKind, f.reproduction, evidenceRefs
-	);
-	// New business records carry an explicit source. Legacy rows without this
-	// metadata are read as "source pending" rather than silently promoted.
-	writeFindingMeta(store, sessionId, id, {
-		sourceKind: input.sourceKind === undefined ? 'formal' : input.sourceKind,
-		recordType: input.recordType,
-	});
-	return f;
+	// 全部字段校验完成后才分配序号；计数器和业务写入置于同一保存点，
+	// 任一步失败都回滚，失败请求不得在计数器里留下空洞。
+	let savepoint = false;
+	try {
+		store.db.exec("SAVEPOINT register_finding");
+		savepoint = true;
+		const seq = (store.counterGet.get(sessionId, mode)?.n ?? 0) + 1;
+		store.counterSet.run(sessionId, mode, seq);
+		f.seq = seq;
+		f.id = `${mode}-${seq}`;
+		store.insert.run(
+		sessionId, f.id, f.seq, mode, f.title, f.severity, f.status, f.evidenceLevel, f.type, f.target, f.summary,
+		f.description, f.poc, f.chain, f.evidence, f.fix, f.verifyNote, f.createdAt, f.updatedAt, f.verifiedAt,
+		f.baseline, f.diffEvidence, f.markerEcho, f.impact, f.cvss, f.retestNote, f.retestAt, f.requestPkt,
+		f.responsePkt, f.snippetEntry, f.snippetSink, f.chainTracer, f.chainVerdict, f.cwe, f.patch, f.sourceOrigin,
+		f.sampleHash, f.family, f.packer, f.iocs, f.detectionRule, f.timelineAt, f.entry, f.identity, f.permission, f.resource, f.auditMode,
+		f.secondRating, f.secondRatingNote, f.proofKind, f.reproduction, evidenceRefs
+		);
+		// New business records carry an explicit source. Legacy rows without this
+		// metadata are read as "source pending" rather than silently promoted.
+		writeFindingMeta(store, sessionId, f.id, {
+			sourceKind: input.sourceKind === undefined ? 'formal' : input.sourceKind,
+			recordType: input.recordType,
+		});
+		store.db.exec("RELEASE register_finding");
+		savepoint = false;
+		return f;
+	} catch (error) {
+		if (savepoint) {
+			try {
+				store.db.exec("ROLLBACK TO register_finding");
+				store.db.exec("RELEASE register_finding");
+			} catch { /* preserve the original write error */ }
+		}
+		throw error;
+	}
 	}
 
 /** 按 (sessionId, mode, id) 更新——跨模式 id 一律 undefined（隔离由存储层强制）。 */
@@ -1043,6 +1113,7 @@ export function findingsReferencing(store, sessionId, kind, id) {
 function matchesDelivery(finding, mode, filter) {
   if (!['all', 'ready', 'incomplete'].includes(filter)) throw new Error('invalid delivery filter');
   if (mode !== 'pentest' || filter === 'all') return true;
+  if (normalizeSourceKind(finding?.sourceKind) !== 'formal') return false;
   const ready = findingDeliveryState(finding).ready;
   return filter === 'ready' ? ready : !ready;
 }
@@ -1051,7 +1122,7 @@ function deliveryRows(rows, mode, filter) {
 }
 export function listFindings(store, sessionId, mode, { page = 1, pageSize = DEFAULT_PAGE_SIZE, severity = "", status = "", q = "", delivery = 'all' } = {}) {
 	const needle = String(q ?? "").trim().toLowerCase();
-	let rows = allFindings(store, sessionId, mode)
+	let rows = attachFindingSourceKinds(store, allFindings(store, sessionId, mode), sessionId)
 	.filter((f) => matchesDelivery(f, mode, delivery))
 	.filter((f) => (severity ? f.severity === severity : true))
 	.filter((f) => (status ? f.status === status : true))
@@ -1077,7 +1148,7 @@ const groupKeyOf = (mode, f) => mode === "binary-analysis"
 /** 按目标/位置分组（渗透=资产分组，代审=文件分组共用；binary=按样本哈希分组）。 */
 export function groupByTarget(store, sessionId, mode, { severity = "", status = "", q = "", delivery = 'all' } = {}) {
 	const needle = String(q ?? "").trim().toLowerCase();
-	let rows = allFindings(store, sessionId, mode)
+	let rows = attachFindingSourceKinds(store, allFindings(store, sessionId, mode), sessionId)
 	.filter((f) => matchesDelivery(f, mode, delivery))
 	.filter((f) => (severity ? f.severity === severity : true))
 	.filter((f) => (status ? f.status === status : true))
@@ -1140,7 +1211,7 @@ function statsOf(all, mode = "") {
 
 /** 会话内统计（原语义保留；状态词表按模式取）。 */
 export function computeStats(store, sessionId, mode) {
-	return statsOf(allFindings(store, sessionId, mode), mode);
+	return statsOf(attachFindingSourceKinds(store, allFindings(store, sessionId, mode), sessionId), mode);
 	}
 
 /** 跨会话统计：按登记时间（created_at）范围过滤后的全模式数据聚合。 */
@@ -1151,7 +1222,7 @@ export function computeStatsAll(store, mode, { from = "", to = "" } = {}) {
 	// 全部读不到 —— 导出的 JSON 里 byEvidence 四档全 0、多一个 "undefined": null，
 	// bySource 全算成 manual，byAuditMode 永远为空。
 	.filter(row => findingIsVisible(store, row.session_id, row.id))
-	.map(row => ({ ...rowToFinding(row, store), sessionId: row.session_id }))
+	.map(row => attachFindingSourceKind(store, { ...rowToFinding(row, store), sessionId: row.session_id }, row.session_id))
 	.filter((f) => (from === "" || f.createdAt >= from) && (to === "" || f.createdAt <= to));
 	return statsOf(rows, mode);
 }
@@ -1171,7 +1242,7 @@ export function listFindingsAll(store, mode, { page = 1, pageSize = DEFAULT_PAGE
 	const needle = String(q ?? "").trim().toLowerCase();
 	let rows = store.listGlobalMode.all(mode)
 	.filter(row => findingIsVisible(store, row.session_id, row.id))
-	.map((row) => ({ ...rowToFinding(row, store), sessionId: row.session_id }))
+	.map((row) => attachFindingSourceKind(store, { ...rowToFinding(row, store), sessionId: row.session_id }, row.session_id))
 	.filter((f) => matchesDelivery(f, mode, delivery))
 	.filter((f) => (severity ? f.severity === severity : true))
 	.filter((f) => (status ? f.status === status : true))

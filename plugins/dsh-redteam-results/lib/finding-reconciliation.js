@@ -1,8 +1,8 @@
 // Read-only preview for migration/recovery reconciliation. It never writes
 // findings, presentation metadata, reviews, notes or access records.
 import { createHash } from 'node:crypto'
-import { readFindingPresentationMeta } from './finding-presentation-store.js'
-import { normalizeOriginalSeverity, normalizeSourceKind } from './finding-presentation.js'
+import { findingAccessAllowed, readFindingPresentationMeta } from './finding-presentation-store.js'
+import { normalizeOriginalSeverity, normalizeRecordType, normalizeSourceKind } from './finding-presentation.js'
 
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const states = ['review', 'needs-grade', 'confirmed', 'excluded', 'fixed', 'unknown']
@@ -18,6 +18,14 @@ function emptyBuckets() {
 
 function tableExists(store, table) {
   try { return !!store.db.prepare("SELECT 1 AS found FROM sqlite_master WHERE type='table' AND name=?").get(table) } catch { return false }
+}
+
+function reviewPairConflict(history = []) {
+  return history.length > 1
+    && String(history[0]?.basisDigest || '') === String(history[1]?.basisDigest || '')
+    && String(history[0]?.createdAt || '') === String(history[1]?.createdAt || '')
+    && (history[0]?.decision !== history[1]?.decision
+      || history[0]?.formalSeverity !== history[1]?.formalSeverity)
 }
 
 export function previewFindingReconciliation(store, { rootId = '' } = {}) {
@@ -43,6 +51,7 @@ export function previewFindingReconciliation(store, { rootId = '' } = {}) {
     const meta = readFindingPresentationMeta(store, row.session_id, row.id)
     const sourceRow = sourceMap.get(row.session_id + '\0' + row.id) || null
     const source = normalizeSourceKind(sourceRow?.source_kind)
+    const recordType = normalizeRecordType(sourceRow?.record_type, row)
     sources[source] += 1
     if (!sourceRow || !sourceRow.source_kind) missingSource += 1
     const mode = String(row.mode || '')
@@ -54,7 +63,8 @@ export function previewFindingReconciliation(store, { rootId = '' } = {}) {
     const presentationTitle = meta.nameLatest?.name || {}
     if (!presentationTitle.entity || !presentationTitle.system || !presentationTitle.location || !presentationTitle.issueType)
       titleIncomplete += 1
-    if (meta.formalLatest?.conflict || (meta.formalLatest && meta.formalLatest.reasonCode === 'formal-review-conflict')) conflicts += 1
+    const conflict = reviewPairConflict(meta.formalHistory)
+    if (conflict) conflicts += 1
     let roundKnown = false
     if (roundTable) {
       const mapped = store.db.prepare(`SELECT 1 AS found FROM saker_round_objects WHERE object_kind='finding' AND object_id=? AND root_id=? LIMIT 1`)
@@ -68,18 +78,19 @@ export function previewFindingReconciliation(store, { rootId = '' } = {}) {
     historicalSnapshots += Math.max(0, findings.length - 1)
     if (source === 'sample') sampleExcluded += 1
     if (source === 'formal' && meta.formalLatest) attributableDecisions += 1
-    if (original === 'high' || original === 'medium') {
+    const formalIssue = source === 'formal' && recordType === 'issue'
+      && findingAccessAllowed(store, row.session_id, row.id)
+    if (formalIssue && (original === 'high' || original === 'medium')) {
       const bucket = originalRatings[original]
-      const state = meta.formalLatest?.current && meta.formalLatest?.issueConfirmed
-        ? 'confirmed' : (meta.formalLatest?.revoked ? 'review'
-          : meta.formalLatest?.current === false ? 'review'
-            : meta.formalLatest?.decision === 'confirmed' && meta.formalLatest?.issueConfirmed ? 'confirmed'
-              : meta.formalLatest?.decision === 'insufficient' ? 'review'
-                : meta.formalLatest?.disposition === 'excluded' ? 'excluded'
-                  : meta.formalLatest?.disposition === 'fixed' ? 'fixed'
-                    : meta.formalLatest?.conflict ? 'unknown' : 'review')
+      const latest = meta.formalLatest
+      let state = 'review'
+      if (conflict) state = 'unknown'
+      else if (!latest || latest.current === false || latest.stale || latest.revoked) state = 'review'
+      else if (latest.disposition === 'excluded') state = 'excluded'
+      else if (latest.disposition === 'fixed') state = 'fixed'
+      else if (latest.decision === 'confirmed' && latest.issueConfirmed) state = 'confirmed'
       if (state === 'confirmed') {
-        const severity = grades.includes(meta.formalLatest?.formalSeverity) ? meta.formalLatest.formalSeverity : null
+        const severity = grades.includes(latest?.formalSeverity) ? latest.formalSeverity : null
         bucket[severity ? 'confirmed-' + severity : 'needs-grade'] += 1
       } else {
         bucket[states.includes(state) ? state : 'unknown'] += 1

@@ -5,10 +5,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { pathToFileURL } from 'node:url';
-import { openStore, registerFinding, updateFinding, getFinding } from '../plugins/dsh-redteam-results/lib/store.js';
+import { openStore, registerFinding, updateFinding, getFinding, listFindings, computeStats } from '../plugins/dsh-redteam-results/lib/store.js';
 import { deliveryMaterialDigest } from '../plugins/dsh-redteam-results/lib/delivery.js';
 import { saveChecks } from '../plugins/dsh-redteam-results/lib/checked.js';
 import { buildDeliveryFiles, zipDelivery, redactCredentials } from '../plugins/dsh-redteam-results/lib/bundle.js';
+import { importPastedMaterial } from '../plugins/dsh-redteam-results/lib/materials-import.js';
+import { recordImpactReview } from '../plugins/dsh-redteam-results/lib/impact-reviews.js';
 let failed = 0;
 async function test(name, fn) { try { await fn(); console.log('ok   ' + name); } catch (error) { failed++; console.log('FAIL ' + name + ': ' + error.message); } }
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'saker-bundle-'));
@@ -51,6 +53,96 @@ try {
     for (const text of [method.endpoint, method.methodVersion, method.successCriterion, method.recovery]) assert(bundle.files['delivery/repro/finding-1.md'].includes(text));
     assert(bundle.files['delivery/evidence/finding-1-response.txt'].includes('fixture-marker'));
     assert.equal(bundle.files['delivery/checked.tsv'], '资产\t检查项\t状态\n');
+  });
+  await test('non-discovery list and groups responses expose a revision that changes with the underlying rows', async () => {
+    const sessionId = 'compat-query-revision'
+    const created = registerFinding(store, sessionId, 'code-audit', {
+      title: '版本探针', severity: 'medium', target: 'https://compat.example',
+    })
+    const listFirst = await dispatch({}, store, 'findings.list', {
+      sessionId, scope: 'session', mode: 'code-audit', page: 1, pageSize: 50,
+    })
+    assert.equal(typeof listFirst.query?.revision, 'string', 'non-discovery findings.list must expose query.revision')
+    assert(listFirst.query.revision.length > 0, 'non-discovery findings.list revision must not be empty')
+    const groupsFirst = await dispatch({}, store, 'findings.groups', {
+      sessionId, scope: 'session', mode: 'code-audit',
+    })
+    assert.equal(typeof groupsFirst.query?.revision, 'string', 'non-discovery findings.groups must expose query.revision')
+    const allFirst = await dispatch({}, store, 'findings.list', {
+      sessionId, scope: 'all', mode: 'code-audit', page: 1, pageSize: 50,
+    })
+    assert.equal(typeof allFirst.query?.revision, 'string', 'scope=all non-discovery list must expose query.revision')
+    updateFinding(store, sessionId, 'code-audit', created.id, { title: '版本探针已更新' })
+    const listSecond = await dispatch({}, store, 'findings.list', {
+      sessionId, scope: 'session', mode: 'code-audit', page: 1, pageSize: 50,
+    })
+    assert.notEqual(listSecond.query.revision, listFirst.query.revision, 'revision must change after a row update')
+  });
+  await test('ready sample and unverified sources stay out of formal delivery outcomes', async () => {
+    const makeReady = (sessionId, title, sourceKind) => {
+      const material = importPastedMaterial(store, sessionId, {
+        text: `${title}\nCONTROLLED-MATERIAL-${sessionId}`,
+        name: `${sessionId}-material.txt`,
+      }, { home: path.join(home, 'materials') })
+      const method = {
+        kind: 'analysis', mechanism: `controlled-read-${sessionId}`, methodVersion: 'v1',
+        steps: ['Open the saved material', 'Re-read the original bytes and note the ownership boundary'],
+        successCriterion: 'Controlled material supports the recorded delivery finding',
+        reviewSteps: 'Re-open the material and identity fields before delivery',
+        verification: { status: 'verified', evidenceIds: [material.id] },
+        judgment: { source: 'user', basis: 'Operator reviewed the saved controlled material and boundary.' },
+      }
+      const finding = registerFinding(store, sessionId, 'pentest', {
+        title, severity: 'high', target: 'https://delivery.example', sourceKind, recordType: 'issue',
+        evidenceLevel: 'impact', proofKind: 'other-impact', impact: 'Controlled delivery impact',
+        evidence: material.id, evidenceRefs: [{ kind: 'file', id: material.id }],
+        reproduction: JSON.stringify(method),
+      })
+      let current = getFinding(store, sessionId, finding.id)
+      recordImpactReview(store, sessionId, current, {
+        receiptIds: [], permissionsConfirmed: true, impactConfirmed: true,
+        note: 'Reviewed saved material, object ownership and delivery boundary.',
+      }, 'desktop-action')
+      updateFinding(store, sessionId, 'pentest', finding.id, { status: 'verified' })
+      current = getFinding(store, sessionId, finding.id)
+      return { finding: current, material }
+    }
+    const sessionId = 'delivery-source-separation'
+    const sample = makeReady(sessionId, 'I 样例高危原始题', 'sample')
+    assert.equal(sample.finding.delivery.ready, true, 'sample fixture must be delivery-ready: ' + JSON.stringify(sample.finding.delivery.gaps))
+    const unverified = makeReady(sessionId, 'U 未核来源高危原始题', 'unverified')
+    assert.equal(unverified.finding.delivery.ready, true, 'unverified fixture must be delivery-ready: ' + JSON.stringify(unverified.finding.delivery.gaps))
+    const preview = await dispatch({}, store, 'delivery.bundle', { sessionId, preview: true })
+    assert.equal(preview.confirmedFindings, 0, 'sample source must not become a confirmed formal outcome')
+    assert.equal(preview.incompleteRecords, 0, 'sample source must not be counted as an incomplete formal record')
+    assert(!String(preview.preview || '').includes('I 样例高危原始题'), 'sample title leaked into formal delivery preview')
+    assert(!String(preview.preview || '').includes('U 未核来源高危原始题'), 'unverified title leaked into formal delivery preview')
+    const formalSession = 'delivery-source-formal'
+    const formal = makeReady(formalSession, 'E 正式交付原始题', 'formal')
+    assert.equal(formal.finding.delivery.ready, true, 'formal fixture must be delivery-ready')
+    const formalPreview = await dispatch({}, store, 'delivery.bundle', { sessionId: formalSession, preview: true })
+    assert.equal(formalPreview.confirmedFindings, 1, 'formal ready record must remain deliverable')
+    assert(String(formalPreview.preview || '').includes('E 正式交付原始题'))
+  });
+  await test('store delivery filters and stats keep sample and unverified records out of formal buckets', async () => {
+    const sessionId = 'delivery-store-source-separation'
+    registerFinding(store, sessionId, 'pentest', {
+      title: '正式未完成记录', severity: 'high', target: 'https://store-delivery.example', sourceKind: 'formal',
+    })
+    registerFinding(store, sessionId, 'pentest', {
+      title: '样例未完成记录', severity: 'high', target: 'https://store-delivery.example', sourceKind: 'sample',
+    })
+    registerFinding(store, sessionId, 'pentest', {
+      title: '未核来源未完成记录', severity: 'high', target: 'https://store-delivery.example', sourceKind: 'unverified',
+    })
+    const incomplete = listFindings(store, sessionId, 'pentest', { delivery: 'incomplete', page: 1, pageSize: 50 })
+    assert.equal(incomplete.total, 1, 'only formal incomplete records may reach the formal delivery filter')
+    assert.equal(incomplete.rows[0].title, '正式未完成记录')
+    const ready = listFindings(store, sessionId, 'pentest', { delivery: 'ready', page: 1, pageSize: 50 })
+    assert.equal(ready.total, 0, 'sample or unverified records must never become ready formal outcomes')
+    const stats = computeStats(store, sessionId, 'pentest')
+    assert.equal(stats.delivery.incomplete, 1, 'delivery stats must exclude sample and unverified records')
+    assert.equal(stats.delivery.ready, 0, 'delivery stats must keep ready formal count at zero')
   });
   await test('shareable bundle redacts common credentials without modifying local evidence', () => {
     const text = Object.values(buildDeliveryFiles([row], []).files).join('\n');

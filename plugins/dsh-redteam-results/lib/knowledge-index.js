@@ -5,7 +5,10 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { redactText } from './redaction.js';
 import { computeKnowledgeConflictState } from './knowledge-conflicts.js';
-import { knowledgeLifecycle, lifecycleInput, mergeKnowledgeLifecycle } from './knowledge-lifecycle.js';
+import {
+  applyKnowledgeWithdrawal, knowledgeLifecycle, lifecycleInput, mergeKnowledgeLifecycle,
+  metadataWithdrawalOverride,
+} from './knowledge-lifecycle.js';
 import {
   KNOWLEDGE_PROJECTION_VERSION,
   compareKnowledgeRecords,
@@ -792,6 +795,10 @@ export function indexKnowledgeEntry(input, options = {}) {
         metadata: input.metadata !== undefined ? input.metadata : priorSnapshot.metadata,
         text: input.text !== undefined ? input.text : priorSnapshot.text,
       };
+      if (input.metadata !== undefined && !Object.prototype.hasOwnProperty.call(definedPatch, 'withdrawn')) {
+        const metadataWithdrawal = metadataWithdrawalOverride(input.metadata);
+        if (metadataWithdrawal !== undefined) effectiveInput.withdrawn = metadataWithdrawal;
+      }
     }
     const normalized = normalizeKnowledgeRecord(effectiveInput);
     const title = normalized.title;
@@ -799,7 +806,8 @@ export function indexKnowledgeEntry(input, options = {}) {
     if (!text.trim() && normalized.status !== 'empty') throw new Error('knowledge content is empty');
     const digest = normalized.contentDigest;
     const scope = String(effectiveInput.scope || (visibility === 'global' ? 'public' : projectKey));
-    const metadata = JSON.parse(JSON.stringify(normalized.metadata || {}));
+    let metadata = JSON.parse(JSON.stringify(normalized.metadata || {}));
+    metadata = applyKnowledgeWithdrawal(metadata, normalized.withdrawn);
     if (metadata.announcement && typeof metadata.announcement === 'object' && !Array.isArray(metadata.announcement)) {
       metadata.announcement = {
         ...metadata.announcement,
@@ -811,7 +819,6 @@ export function indexKnowledgeEntry(input, options = {}) {
         declaredConflict: normalized.declaredConflict === true,
       };
     }
-    if (metadata.withdrawn !== undefined || normalized.withdrawn) metadata.withdrawn = normalized.withdrawn;
     const metadataJson = JSON.stringify(metadata);
     const withdrawn = normalized.withdrawn ? 1 : 0;
     const applicability = withdrawn ? 'not-applicable' : normalized.declaredApplicability;

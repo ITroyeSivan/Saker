@@ -296,7 +296,9 @@ await test('B12 reconciliation preview is repeatable, read-only and keeps origin
   assert.equal(first.sources.unverified, 1)
   assert.equal(Object.values(first.originalRatings.high).reduce((a, b) => a + b, 0), first.totals.high)
   assert.equal(Object.values(first.originalRatings.medium).reduce((a, b) => a + b, 0), first.totals.medium)
-  assert.equal(first.totals.high + first.totals.medium, 9)
+  assert.equal(first.originalSeverity.high + first.originalSeverity.medium, 9)
+  assert.equal(first.totals.high + first.totals.medium, 7,
+    'formal reconciliation buckets must exclude sample, unverified and non-issue rows')
   assert.equal(first.originalRatings.high['confirmed-high'], 1)
   assert.equal(first.originalRatings.medium['confirmed-medium'], 1)
 })

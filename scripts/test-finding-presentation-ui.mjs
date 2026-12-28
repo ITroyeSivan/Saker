@@ -596,6 +596,76 @@ await test('ModePage export uses one stable snapshot, aborts partial/invalid pag
   }
 })
 
+await test('ModePage non-discovery legacy export tolerates missing query revision without weakening pentest validation', async () => {
+  const title = '兼容记录-code-audit-旧响应'
+  const legacyRow = {
+    id: 'code-audit-1', sessionId: 's1', seq: 1, mode: 'code-audit', title,
+    severity: 'medium', status: 'pending', evidenceLevel: 'unknown', type: 'fixture',
+    target: 'https://compat.example', summary: 'compatibility matrix synthetic row',
+    description: '', poc: '', chain: '', evidence: '', fix: '', verifyNote: '',
+    createdAt: '2026-12-28T00:00:00.000Z', updatedAt: '2026-12-28T00:00:00.000Z',
+    verifiedAt: '', sourceOrigin: 'manual', secondRating: '', secondRatingNote: '',
+    proofKind: '', reproduction: '', evidenceRefs: [], baseline: '', diffEvidence: '',
+    markerEcho: '', impact: '', cvss: '', retestNote: '', retestAt: '', requestPkt: '',
+    responsePkt: '', snippetEntry: '', snippetSink: '', chainTracer: '', chainVerdict: '',
+    cwe: '', patch: '', sampleHash: '', family: '', packer: '', iocs: '', detectionRule: '',
+    timelineAt: '', entry: '', identity: '', permission: '', resource: '', auditMode: '',
+  }
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint === 'findings.list') {
+      return { ok: true,
+        list: { rows: payload.pageSize === 100 ? [legacyRow] : [legacyRow], total: 1, page: 1, pages: 1,
+          pageSize: payload.pageSize || 50 },
+        stats: { total: 1 }, counts: {}, meta: {} }
+    }
+    if (endpoint === 'findings.groups') {
+      return { ok: true, groups: [{ target: legacyRow.target, count: 1, items: [legacyRow] }],
+        stats: { total: 1 }, counts: {}, meta: {} }
+    }
+    return { ok: true }
+  }
+  const page = mount(Ui.ModePage, { mode: 'code-audit', scope: 'session', sessionId: 's1' })
+  await flush(20)
+  let tree = page.render()
+  tree = page.render()
+  assert(textOf(tree).includes(title), 'legacy non-discovery list row did not render')
+  const findAction = (current, label) => nodes(current).find(node =>
+    textOf(node).trim() === label && node.props && typeof node.props.onClick === 'function')
+  const menu = findAction(tree, '导出 ▾')
+  assert(menu, 'legacy non-discovery export menu missing')
+  menu.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } })
+  tree = page.render()
+  const pop = nodes(tree).find(node => node.props && Array.isArray(node.props.items))
+  assert(pop, 'legacy non-discovery export popup missing')
+  const exportItem = pop.props.items.find(entry => entry.label === '全部（表格）' || entry.label === '清单（表格）')
+  assert(exportItem, 'legacy non-discovery table export item missing')
+  exportItem.onClick()
+  await flush(50)
+  tree = page.render()
+  const preview = nodes(tree).find(node => node.props && node.props['aria-label'] === '报告预览')
+  assert(preview, 'legacy non-discovery export must open preview without query.revision: ' + textOf(tree).slice(-240))
+  assert(textOf(preview).includes(title), 'legacy non-discovery export preview missing its row')
+  const savedCreate = documentStub.createElement
+  const savedBody = documentStub.body, downloads = []
+  sandbox.Blob = class { constructor(parts, options) { this.parts = parts; this.type = options?.type || '' } }
+  sandbox.URL = { createObjectURL: () => 'blob:legacy-test', revokeObjectURL() {} }
+  documentStub.body = { appendChild() {}, removeChild() {} }
+  documentStub.createElement = () => ({ click() { downloads.push(this.download) }, remove() {}, href: '', download: '' })
+  try {
+    const downloadButton = findAction(preview, '下载')
+    assert(downloadButton, 'legacy non-discovery preview download button missing')
+    downloadButton.props.onClick()
+    await flush(50)
+    tree = page.render()
+    assert(downloads.length === 1 && downloads[0].endsWith('.md'), 'legacy non-discovery export did not download after revalidation')
+    assert(textOf(tree).includes('已重新核验权限与版本并下载'), 'legacy fallback revision failed revalidation at download')
+  } finally {
+    documentStub.createElement = savedCreate
+    documentStub.body = savedBody
+  }
+  page.hooks.unmount()
+})
+
 await test('ModePage grouped view renders formal summary stats without legacy bySeverity fields', async () => {
   const rows = [modePageRow(1), modePageRow(2)]
   sandbox.__TestApi = async (endpoint) => {
@@ -856,6 +926,116 @@ await test('07-4 actual Markdown/HTML/JSON export files parse to the same 163 re
     assert.equal((picked.match(/^# 渗透测试漏洞报告：/gm) || []).length, 3)
     for (const marker of ['EXPORT-UNIQUE-001', 'EXPORT-UNIQUE-051', 'EXPORT-UNIQUE-163']) assert(picked.includes(marker))
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+await test('06-1 StatsPanel marks incomplete grade counts and never renders an exact zero distribution', () => {
+  const stats = {
+    total: 3, gradeComplete: false, incomplete: true, grades: null, bySeverity: {},
+    states: { review: 2, 'needs-grade': 0, confirmed: 1, excluded: 0, fixed: 0, unknown: 1, info: 0 },
+    byStatus: { review: 2, 'needs-grade': 0, confirmed: 1, excluded: 0, fixed: 0, unknown: 1, info: 0 },
+    summary: { gradeComplete: false, grades: null, states: { review: 2, confirmed: 1, unknown: 1 } },
+  }
+  const page = mount(Ui.StatsPanel, {
+    stats, mode: 'pentest', archetype: 'pentest', typeLabel: '类型', severityFilter: '', statusFilter: '',
+    onSeverity() {}, onStatus() {}, onTarget() {},
+  })
+  const text = textOf(page.tree)
+  assert(/统计不完整|不完整/.test(text), 'incomplete grade stats must be visibly marked')
+  assert(!/已确认\s*高危\s*0/.test(text.replace(/\s+/g, ' ')), 'incomplete grades must not be rendered as exact zeros')
+  assert(text.includes('—'), 'incomplete grade cards must show an unknown marker')
+})
+
+await test('05-2 ModePage exposes native rating-system and rule-version filters and sends them', async () => {
+  const calls = []
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint === 'findings.list') {
+      calls.push(payload)
+      return { ok: true, query: { revision: 'v1' },
+        list: { rows: [modePageRow(1)], total: 1, page: 1, pages: 1, pageSize: 50 },
+        stats: { total: 1, gradeComplete: true, grades: { high: 1 }, states: { confirmed: 1 } },
+        counts: {}, meta: {} }
+    }
+    return { ok: true }
+  }
+  const page = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  await flush(20)
+  let tree = page.render()
+  const system = findInput(tree, '按评级制度筛选发现')
+  const version = findInput(tree, '按规则版本筛选发现')
+  assert(system, 'rating system filter control is missing')
+  assert(version, 'rule version filter control is missing')
+  system.props.onChange({ target: { value: '校规甲' } })
+  tree = page.render()
+  tree = page.render()
+  version.props.onChange({ target: { value: '2' } })
+  tree = page.render()
+  await flush(20)
+  assert(calls.some(call => call.ratingSystem === '校规甲' && call.ruleVersion === '2'),
+    'rating system and rule version must reach findings.list')
+  page.hooks.unmount()
+})
+
+await test('07-2/07-4 filter changes cancel late export previews and group switches keep cross-page selection', async () => {
+  const rows = [modePageRow(1), modePageRow(2)]
+  let heldExport = null
+  let exportRequests = 0
+  sandbox.__TestApi = async (endpoint, payload) => {
+    if (endpoint === 'findings.list') {
+      if (payload.pageSize === 100) {
+        exportRequests += 1
+        return new Promise(resolve => { heldExport = resolve })
+      }
+      return { ok: true, query: { revision: 'v1' },
+        list: { rows, total: rows.length, page: 1, pages: 1, pageSize: 50 },
+        stats: { total: rows.length, gradeComplete: true, grades: { high: rows.length }, states: { confirmed: rows.length } },
+        counts: {}, meta: {} }
+    }
+    if (endpoint === 'findings.groups') {
+      return { ok: true, query: { revision: 'v1' },
+        groups: [{ target: 'group', count: rows.length, items: rows }],
+        stats: { total: rows.length, gradeComplete: true, grades: { high: rows.length }, states: { confirmed: rows.length } },
+        counts: {}, meta: {} }
+    }
+    return { ok: true }
+  }
+  const page = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  await flush(25)
+  let tree = page.render()
+  const findAction = label => nodes(tree).find(node =>
+    textOf(node).trim() === label && typeof node.props?.onClick === 'function')
+  const checkbox = nodes(tree).find(node => node.type === 'input' && node.props?.type === 'checkbox')
+  assert(checkbox)
+  checkbox.props.onChange({ target: { checked: true } })
+  tree = page.render()
+  assert(findAction('导出选中报告（1）') && !findAction('导出选中报告（1）').props.disabled,
+    'selection must be visible before filter/export')
+  const exportMenu = nodes(tree).find(node => textOf(node).trim() === '导出 ▾' && typeof node.props?.onClick === 'function')
+  exportMenu.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } })
+  tree = page.render()
+  nodes(tree).find(node => Array.isArray(node.props?.items)).props.items
+    .find(item => item.label === '全部（表格）').onClick()
+  await flush(10)
+  assert(heldExport && exportRequests >= 1, 'export request must be in flight')
+  const severity = findInput(tree, '按正式等级筛选发现')
+  severity.props.onChange({ target: { value: 'high' } })
+  page.render()
+  page.render()
+  await flush(20)
+  heldExport({ ok: true, revision: 'v1', completeness: { sourceComplete: true, gradeComplete: true },
+    list: { rows, total: rows.length, page: 1, pages: 1 } })
+  await flush(30)
+  tree = page.render()
+  assert(!nodes(tree).some(node => node.props?.['aria-label'] === '报告预览'), 'late export response must not reopen preview')
+  const firstBox = nodes(tree).find(node => node.type === 'input' && node.props?.type === 'checkbox')
+  firstBox.props.onChange({ target: { checked: true } })
+  tree = page.render()
+  const group = findAction('按目标分组')
+  assert(group)
+  group.props.onClick()
+  await flush(30)
+  tree = page.render()
+  assert(findAction('导出选中报告（1）'), 'group switch must preserve selected rows')
+  page.hooks.unmount()
 })
 
 console.log(failed ? `\n${failed} finding presentation UI checks failed` : '\nfinding presentation UI checks passed')

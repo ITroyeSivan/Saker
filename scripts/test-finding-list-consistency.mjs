@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { openStore, registerFinding, updateFinding } from '../plugins/dsh-redteam-results/lib/store.js'
-import { startTaskPolicy } from '../plugins/dsh-redteam-results/lib/task-policy.js'
+import { startTaskPolicy, updateTaskProgress, archiveTaskRound } from '../plugins/dsh-redteam-results/lib/task-policy.js'
 import { workbenchQuery } from '../plugins/dsh-redteam-results/lib/workbench.js'
 import {
   saveFindingName, saveFindingFormalReview, writeFindingMeta, attachFindingPresentations,
 } from '../plugins/dsh-redteam-results/lib/finding-presentation-store.js'
 import { toFindingPresentation, findingsSummary } from '../plugins/dsh-redteam-results/lib/finding-presentation.js'
+import { previewFindingReconciliation } from '../plugins/dsh-redteam-results/lib/finding-reconciliation.js'
+import { redactError } from '../plugins/dsh-redteam-results/lib/redaction.js'
 
 let failed = 0
 async function test(name, fn) {
@@ -239,6 +241,235 @@ await test('T13 export/text presentation masks secrets and does not let HTML exe
   // Client maskSecrets is exercised by vm in test-finding-presentation-ui; verify pure title text has no raw control characters.
   const control = toFindingPresentation({ ...row, title: 'a\u0000b\nc' })
   assert(!presentation.displayTitle.includes('\n') && !control.displayTitle.includes('\u0000'))
+})
+
+await test('12-1 reconciliation detects review conflicts and keeps formal rating buckets disjoint', () => {
+  const store = openStore(':memory:')
+  const rootId = 'recon-root'
+  startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://recon.example', budget: { workers: 0 } }, 1000)
+  let sequence = 0
+  try {
+    const add = (label, { severity = 'high', sourceKind = 'formal', mode = 'pentest', name = true } = {}) => {
+      const finding = registerFinding(store, rootId, mode, {
+        title: `重核-${label}-${++sequence}`, severity, target: 'https://recon.example',
+        description: `fixture ${label}`, sourceKind, recordType: 'issue',
+      })
+      if (name) {
+        saveFindingName(store, {
+          rootId, findingId: finding.id, requestId: `recon-name-${sequence}-${label}`,
+          expectedFindingRevision: finding.updatedAt,
+          name: { entity: `重核学院${sequence}`, system: '教务系统', location: '导出入口', issueType: '信息泄露漏洞' },
+        })
+      }
+      return finding
+    }
+    const review = (finding, label, data) => {
+      const current = store.db.prepare('SELECT updated_at FROM findings WHERE session_id=? AND id=?').get(rootId, finding.id)
+      return saveFindingFormalReview(store, {
+        rootId, findingId: finding.id, requestId: `recon-review-${label}-${sequence}`,
+        expectedFindingRevision: current.updated_at, decision: 'confirmed', issueConfirmed: true,
+        formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '人工复核依据', ...data,
+      }, 'fixture-user')
+    }
+    const forceConflict = (finding, label, formalSeverity) => {
+      const result = review(finding, label, { issueConfirmed: true, formalSeverity })
+      const first = store.db.prepare(`SELECT * FROM saker_finding_formal_reviews
+        WHERE session_id=? AND finding_id=? AND review_seq=?`).get(rootId, finding.id, result.reviewRevision)
+      const columns = ['session_id', 'finding_id', 'review_seq', 'round_id', 'request_id', 'input_digest',
+        'finding_revision', 'basis_digest', 'decision', 'issue_confirmed', 'formal_severity', 'rating_system',
+        'rating_score', 'rating_vector', 'rule_version', 'basis_note', 'disposition', 'author', 'identity_verified',
+        'created_at']
+      const values = columns.map(column => first[column])
+      values[2] = Number(first.review_seq) + 1
+      values[4] = `conflict-${label}-${first.review_seq}`
+      values[10] = formalSeverity === 'medium' ? 'high' : 'medium'
+      values[15] = 'conflicting formal review fixture'
+      store.db.prepare(`INSERT INTO saker_finding_formal_reviews(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`)
+        .run(...values)
+    }
+    const buckets = ['confirmed-critical', 'confirmed-high', 'confirmed-medium', 'confirmed-low', 'confirmed-none',
+      'review', 'needs-grade', 'excluded', 'fixed', 'unknown']
+    for (const original of ['high', 'medium']) {
+      for (const bucket of buckets) {
+        const finding = add(`${original}:${bucket}`, { severity: original })
+        if (bucket.startsWith('confirmed-')) {
+          review(finding, `${original}:${bucket}`, { formalSeverity: bucket.slice('confirmed-'.length) })
+        } else if (bucket === 'needs-grade') {
+          review(finding, `${original}:${bucket}`, { formalSeverity: '', ratingSystem: '', ruleVersion: '' })
+        } else if (bucket === 'excluded') {
+          review(finding, `${original}:${bucket}`, {
+            issueConfirmed: false, formalSeverity: '', ratingSystem: '', ruleVersion: '', disposition: 'excluded',
+          })
+        } else if (bucket === 'fixed') {
+          review(finding, `${original}:${bucket}`, {
+            issueConfirmed: true, formalSeverity: 'low', disposition: 'fixed',
+          })
+        } else if (bucket === 'unknown') {
+          forceConflict(finding, `${original}:${bucket}`, original === 'high' ? 'medium' : 'high')
+        }
+      }
+    }
+    const missingSource = add('extra:missing-source', { severity: 'high' })
+    store.db.prepare('DELETE FROM saker_finding_meta WHERE session_id=? AND finding_id=?').run(rootId, missingSource.id)
+    review(missingSource, 'extra:missing-source', { formalSeverity: 'high' })
+    const sample = add('extra:sample', { severity: 'high', sourceKind: 'sample' })
+    review(sample, 'extra:sample', { formalSeverity: 'high' })
+    const unverified = add('extra:unverified', { severity: 'high', sourceKind: 'unverified' })
+    review(unverified, 'extra:unverified', { formalSeverity: 'high' })
+
+    const preview = previewFindingReconciliation(store, { rootId })
+    const expectedBucket = {
+      'confirmed-critical': 1, 'confirmed-high': 1, 'confirmed-medium': 1, 'confirmed-low': 1, 'confirmed-none': 1,
+      review: 1, 'needs-grade': 1, excluded: 1, fixed: 1, unknown: 1,
+    }
+    assert.equal(preview.conflicts, 2)
+    assert.equal(preview.totals.high, 10)
+    assert.equal(preview.totals.medium, 10)
+    assert.deepEqual(preview.originalRatings.high, expectedBucket)
+    assert.deepEqual(preview.originalRatings.medium, expectedBucket)
+    assert.equal(preview.writes, 0)
+  } finally {
+    store.close()
+  }
+})
+
+await test('04-3 missing object version or presentation revision is unknown, not confirmed', () => {
+  const store = openStore(':memory:')
+  const rootId = 'historical-version-unknown'
+  const startedAt = 1700000000000
+  const archiveAt = 1735689600000
+  const nextStartedAt = 1735689700000
+  const roundId = rootId + ':' + startedAt
+  try {
+    startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://history.example', budget: { workers: 0 } }, startedAt)
+    const finding = registerFinding(store, rootId, 'pentest', {
+      title: '历史原题', severity: 'high', target: 'https://history.example',
+      sourceKind: 'formal', recordType: 'issue',
+    })
+    saveFindingName(store, {
+      rootId, findingId: finding.id, roundId, requestId: 'hist-version-name-1',
+      expectedFindingRevision: finding.updatedAt,
+      name: { entity: '历史学院', system: '教务系统', location: '导出入口', issueType: '信息泄露漏洞' },
+    }, 'fixture-user')
+    saveFindingFormalReview(store, {
+      rootId, findingId: finding.id, roundId, requestId: 'hist-version-review-1',
+      expectedFindingRevision: finding.updatedAt, decision: 'confirmed', issueConfirmed: true,
+      formalSeverity: 'high', ratingSystem: '校规甲', ruleVersion: '1', basisNote: '历史人工依据',
+    }, 'fixture-user')
+    store.db.prepare('UPDATE saker_finding_names SET created_at=? WHERE session_id=? AND finding_id=?')
+      .run('2024-03-01T00:00:00.000Z', rootId, finding.id)
+    store.db.prepare('UPDATE saker_finding_formal_reviews SET created_at=? WHERE session_id=? AND finding_id=?')
+      .run('2024-03-01T00:00:00.000Z', rootId, finding.id)
+    updateTaskProgress(store, rootId, { cancelled: true })
+    archiveTaskRound(store, rootId, 'desktop-user', archiveAt)
+    startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://history.example', budget: { workers: 0 } }, nextStartedAt)
+    store.db.prepare(`UPDATE saker_round_objects SET object_version=''
+      WHERE root_id=? AND started_at=? AND object_kind='finding' AND object_id=?`)
+      .run(rootId, startedAt, finding.id)
+    const detail = workbenchQuery({}, store, {
+      kind: 'findings.detail', context: { rootId, roundId, findingId: finding.id },
+    }).data
+    assert.equal(detail.reviewState, 'unknown')
+    assert.equal(detail.finalSeverity, null)
+    assert.equal(detail.presentation.reasonCode, 'version-unresolved')
+    const listed = workbenchQuery({}, store, {
+      kind: 'findings.list', context: { rootId, roundId }, filter: {}, page: { limit: 50 },
+    })
+    assert.equal(listed.data[0].reviewState, 'unknown')
+    assert.equal(listed.data[0].finalSeverity, null)
+
+    store.db.prepare(`UPDATE saker_round_objects SET object_version='v-ok'
+      WHERE root_id=? AND started_at=? AND object_kind='finding' AND object_id=?`)
+      .run(rootId, startedAt, finding.id)
+    store.db.prepare('UPDATE saker_finding_names SET finding_revision=? WHERE session_id=? AND finding_id=?')
+      .run('', rootId, finding.id)
+    store.db.prepare('UPDATE saker_finding_formal_reviews SET finding_revision=? WHERE session_id=? AND finding_id=?')
+      .run('', rootId, finding.id)
+    const detailSecond = workbenchQuery({}, store, {
+      kind: 'findings.detail', context: { rootId, roundId, findingId: finding.id },
+    }).data
+    assert.equal(detailSecond.reviewState, 'unknown')
+    assert.equal(detailSecond.finalSeverity, null)
+    assert.equal(detailSecond.presentation.reasonCode, 'version-unresolved')
+  } finally {
+    store.close()
+  }
+})
+
+await test('05-2 rating system and rule version filters select only their own reviewed records', () => {
+  const store = openStore(':memory:')
+  const rootId = 'policy-filter-root'
+  try {
+    startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://policy.example', budget: { workers: 0 } })
+    const add = (label, severity, ruleVersion) => {
+      const finding = registerFinding(store, rootId, 'pentest', {
+        title: label, severity, target: 'https://policy.example', sourceKind: 'formal', recordType: 'issue',
+      })
+      saveFindingFormalReview(store, {
+        rootId, findingId: finding.id, requestId: 'policy-filter-' + label,
+        expectedFindingRevision: finding.updatedAt, decision: 'confirmed', issueConfirmed: true,
+        formalSeverity: severity, ratingSystem: '校规甲', ruleVersion, basisNote: label + '人工依据',
+      }, 'fixture-user')
+      return finding.id
+    }
+    const v1 = add('D', 'medium', '1')
+    const v2 = add('E', 'high', '2')
+    const selectedOne = workbenchQuery({}, store, {
+      kind: 'findings.list', context: { rootId },
+      filter: { reviewState: 'confirmed', ratingSystem: '校规甲', ruleVersion: '1' },
+      page: { limit: 50 },
+    })
+    const selectedTwo = workbenchQuery({}, store, {
+      kind: 'findings.list', context: { rootId },
+      filter: { reviewState: 'confirmed', ratingSystem: '校规甲', ruleVersion: '2' },
+      page: { limit: 50 },
+    })
+    assert.deepEqual(selectedOne.data.map(row => row.findingId), [v1])
+    assert.deepEqual(selectedTwo.data.map(row => row.findingId), [v2])
+    for (const selected of [selectedOne, selectedTwo]) {
+      assert.deepEqual(selected.summary.ratingChoices, [
+        { ratingSystem: '校规甲', ruleVersion: '1' },
+        { ratingSystem: '校规甲', ruleVersion: '2' },
+      ], 'selecting one policy must not remove the other filter choice')
+    }
+  } finally {
+    store.close()
+  }
+})
+
+await test('08-1 read outputs redact contacts/credentials/control bytes while storage stays unchanged', () => {
+  const store = openStore(':memory:')
+  const rootId = 'read-redaction-root'
+  try {
+    startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://redact.example', budget: { workers: 0 } })
+    const phone = '13800138000'
+    const email = 'demo@example.org'
+    const token = 'SECRET_TOKEN_ALPHA_9988'
+    const marker = 'BENIGN-LONG-VISIBLE-' + 'Z'.repeat(80)
+    const finding = registerFinding(store, rootId, 'pentest', {
+      title: `原题 ${phone} ${email} Authorization: Bearer ${token} 控制\u0007`,
+      severity: 'high', target: 'https://redact.example', summary: marker,
+      description: `描述 ${marker}`, evidence: `Authorization: Bearer ${token}`,
+      sourceKind: 'formal', recordType: 'issue',
+    })
+    saveFindingName(store, {
+      rootId, findingId: finding.id, requestId: 'redact-name-1',
+      expectedFindingRevision: finding.updatedAt,
+      name: { entity: `学院 ${phone}`, system: `系统 ${email}`, location: marker, issueType: '信息泄露漏洞' },
+    }, 'fixture-user')
+    const listed = workbenchQuery({}, store, {
+      kind: 'findings.list', context: { rootId }, filter: {}, page: { limit: 50, all: true },
+    })
+    const serialized = JSON.stringify(listed.data)
+    for (const value of [phone, email, token, '\u0007']) assert.equal(serialized.includes(value), false, value)
+    assert(serialized.includes(marker))
+    const raw = store.db.prepare('SELECT title FROM findings WHERE session_id=? AND id=?').get(rootId, finding.id)
+    assert(raw.title.includes(phone) && raw.title.includes(email) && raw.title.includes(token))
+    const error = redactError(new Error(`失败 ${phone} ${email} Authorization: Bearer ${token} 控制\u0007`))
+    for (const value of [phone, email, token, '\u0007']) assert.equal(error.includes(value), false, value)
+  } finally {
+    store.close()
+  }
 })
 
 console.log(failed ? `\n${failed} finding list consistency checks failed` : '\nfinding list consistency checks passed')

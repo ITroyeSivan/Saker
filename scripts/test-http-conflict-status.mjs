@@ -70,6 +70,39 @@ try {
     assert.equal(noSession.status, 400, noSession.text);
   });
 
+  await test('执行模式切换按观察到的模式判并发，不被后台 planner 修订误伤', async () => {
+    const { startTaskPolicy, readTaskPolicy } = await import('../plugins/dsh-redteam-results/lib/task-policy.js');
+    const { writeTaskPolicy } = await import('../plugins/dsh-redteam-results/lib/task-policy-record.js');
+    const sessionId = 'sid-mode-switch';
+    startTaskPolicy(store, sessionId, { mode: 'regular', target: 'https://mode.example.test' });
+    const initial = await request('/dsh-redteam-results/task.status', { sessionId }, token);
+    const initialMode = JSON.parse(initial.text).executionMode;
+    assert.equal(initialMode, 'normal');
+    const first = await request('/dsh-redteam-results/task.execution-mode', {
+      sessionId, executionMode: 'collaborative', expectedExecutionMode: 'normal',
+    }, token);
+    assert.equal(first.status, 200, first.text);
+    assert.equal(JSON.parse(first.text).executionMode, 'collaborative');
+
+    const policy = readTaskPolicy(store, sessionId);
+    const staleRevision = policy.policyRev;
+    writeTaskPolicy(store, sessionId, { ...policy, plannerRevision: Number(policy.plannerRevision || 0) + 1 },
+      'planner/test-background-advance');
+
+    const afterBackground = await request('/dsh-redteam-results/task.execution-mode', {
+      sessionId, executionMode: 'normal', expectedExecutionMode: 'collaborative',
+      expectedPolicyRev: staleRevision,
+    }, token);
+    assert.equal(afterBackground.status, 200, afterBackground.text);
+    assert.equal(JSON.parse(afterBackground.text).executionMode, 'normal');
+
+    const conflict = await request('/dsh-redteam-results/task.execution-mode', {
+      sessionId, executionMode: 'collaborative', expectedExecutionMode: 'collaborative',
+    }, token);
+    assert.equal(conflict.status, 409, conflict.text);
+    assert.equal(JSON.parse(conflict.text).code, 'settings-conflict');
+  });
+
   await test('租约被别人持有也回 409（同一类"现状对不上"）', async () => {
     const { claimWork } = await import('../plugins/dsh-redteam-results/lib/work-lease.js');
     claimWork(store, 'task-1', { endpoint: 'https://app.example.test', question: 'q', identity: 'i', materialRevision: 'v1', worker: 'w1', ttlMs: 60000 });

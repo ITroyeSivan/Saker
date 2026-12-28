@@ -31,6 +31,7 @@ const state = {
   delayNextCommand: false,
   sceneSaker: true,
   rejectPreset: false,
+  presetError: '',
 }
 let session = { id: 'A', agentPreset: 'pentest', blank: false, running: false, workspaceId: 'w1' }
 
@@ -283,7 +284,13 @@ const remote = {
   agentPresets: {
     list: async () => ({ ok: true, value: { presets: [{ id: 'standard', name: '通用对话' }, { id: 'pentest', name: 'Web 安全测试' }] } }),
     select: async (sessionId, preset) => {
-      if (state.rejectPreset) return { ok: false, error: { message: '宿主拒绝切换' } }
+      if (state.rejectPreset) return {
+        ok: false,
+        error: {
+          code: state.presetError ? 'agent-preset/locked' : undefined,
+          message: state.presetError || '宿主拒绝切换',
+        },
+      }
       if (session && session.id === sessionId) session = { ...session, agentPreset: preset }
       return { ok: true, value: preset }
     },
@@ -379,6 +386,20 @@ assert.equal(ctl.snap().sessionId, 'R')
 assert.match(String(ctl.snap().error || ''), /宿主拒绝切换/)
 assert.equal(createdSessions, 0, 'a rejected mode switch must stay in the original session')
 state.rejectPreset = false
+
+state.sceneSaker = true
+session = { id: 'L', agentPreset: 'standard', blank: false, running: false, workspaceId: 'w1' }
+await ctl.refresh()
+state.rejectPreset = true
+state.presetError = 'This session has already started'
+const lockedSwitch = await ctl.select('pentest')
+assert.equal(lockedSwitch, false)
+assert.equal(ctl.snap().sessionId, 'L')
+assert.match(String(ctl.snap().error || ''), /宿主不允许再切换会话模式/)
+assert.match(String(ctl.snap().error || ''), /原会话、历史、附件和草稿保持不变/)
+assert.equal(createdSessions, 0, 'a host-locked mode switch must stay in the original session')
+state.rejectPreset = false
+state.presetError = ''
 
 state.choice.W = { mode: 'recommend', methodRef: null }
 state.revision.W = 1

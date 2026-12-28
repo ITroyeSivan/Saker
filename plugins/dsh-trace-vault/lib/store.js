@@ -125,6 +125,14 @@ CREATE TABLE IF NOT EXISTS trace_corrections (
 	source TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT 'corrected',
 	evidence TEXT NOT NULL DEFAULT '',
+	original_location TEXT NOT NULL DEFAULT '',
+	source_version TEXT NOT NULL DEFAULT '',
+	original_value TEXT NOT NULL DEFAULT '',
+	corrected_value TEXT NOT NULL DEFAULT '',
+	unverified_channels TEXT NOT NULL DEFAULT '[]',
+	searched_sources TEXT NOT NULL DEFAULT '[]',
+	verification TEXT NOT NULL DEFAULT '',
+	requires_check INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL
 );
 `;
@@ -208,6 +216,18 @@ export function openStore(dbPath, { retentionDays = 14, maxRows = 50000 } = {}) 
 		['result_ids', "TEXT NOT NULL DEFAULT '[]'"],
 	]) {
 		try { db.exec(`ALTER TABLE traces ADD COLUMN ${column} ${definition}`); } catch { /* 旧库已迁移 */ }
+	}
+	for (const [column, definition] of [
+		['original_location', "TEXT NOT NULL DEFAULT ''"],
+		['source_version', "TEXT NOT NULL DEFAULT ''"],
+		['original_value', "TEXT NOT NULL DEFAULT ''"],
+		['corrected_value', "TEXT NOT NULL DEFAULT ''"],
+		['unverified_channels', "TEXT NOT NULL DEFAULT '[]'"],
+		['searched_sources', "TEXT NOT NULL DEFAULT '[]'"],
+		['verification', "TEXT NOT NULL DEFAULT ''"],
+		['requires_check', 'INTEGER NOT NULL DEFAULT 0'],
+	]) {
+		try { db.exec(`ALTER TABLE trace_corrections ADD COLUMN ${column} ${definition}`); } catch { /* 旧库已迁移 */ }
 	}
 	const st = { db, retentionDays, maxRows, insertCount: 0, close() { db.close(); } };
 	purgeOld(st);
@@ -296,32 +316,59 @@ export function appendResultEvent(st, id, resultId = "") {
 export function recordCorrection(st, input = {}) {
 	const id = String(input.id || input.claim || "").trim();
 	if (!id) throw new Error("correction id required");
+	const listOf = value => {
+		if (Array.isArray(value)) return value.map(String).filter(Boolean);
+		if (typeof value === "string" && value.trim()) return [value.trim()];
+		return [];
+	};
+	const original = String(input.original || "");
+	const corrected = String(input.corrected || "");
 	const row = {
 		id,
 		sessionId: String(input.sessionId || ""),
 		claim: String(input.claim || ""),
-		original: String(input.original || ""),
-		corrected: String(input.corrected || ""),
+		original,
+		corrected,
 		reason: String(input.reason || ""),
 		source: String(input.source || ""),
 		status: String(input.status || "corrected"),
 		evidence: String(input.evidence || ""),
+		originalLocation: String(input.originalLocation || input.location || input.line || ""),
+		sourceVersion: String(input.version || input.sourceVersion || input.originalVersion || ""),
+		originalValue: input.originalValue !== undefined && input.originalValue !== null ? String(input.originalValue) : original,
+		correctedValue: input.correctedValue !== undefined && input.correctedValue !== null ? String(input.correctedValue) : corrected,
+		unverifiedChannels: listOf(input.unverifiedChannels || input.unverified || input.notCheckedChannels),
+		searchedSources: listOf(input.searchedSources || input.searched || input.checkedSources),
+		verification: String(input.verification || ""),
+		requiresCheck: input.requiresCheck === true || String(input.verification || "").toLowerCase() === "requires-check" ? 1 : 0,
 		createdAt: String(input.createdAt || now()),
 	};
+	const listJson = value => JSON.stringify(Array.isArray(value) ? value : []);
 	const existing = st.db.prepare("SELECT * FROM trace_corrections WHERE id = ?").get(id);
 	if (existing) {
 		const same = existing.session_id === row.sessionId && existing.claim === row.claim
 			&& existing.original === row.original && existing.corrected === row.corrected
 			&& existing.reason === row.reason && existing.source === row.source
-			&& existing.status === row.status && existing.evidence === row.evidence;
+			&& existing.status === row.status && existing.evidence === row.evidence
+			&& String(existing.original_location || "") === row.originalLocation
+			&& String(existing.source_version || "") === row.sourceVersion
+			&& String(existing.original_value ?? "") === row.originalValue
+			&& String(existing.corrected_value ?? "") === row.correctedValue
+			&& String(existing.unverified_channels || "[]") === listJson(row.unverifiedChannels)
+			&& String(existing.searched_sources || "[]") === listJson(row.searchedSources)
+			&& String(existing.verification || "") === row.verification
+			&& Number(existing.requires_check || 0) === row.requiresCheck;
 		if (!same) throw Object.assign(new Error("correction id already used with different content"), { code: "correction_conflict" });
 		return { id, idempotent: true, correction: correctionRow(existing) };
 	}
 	st.db.prepare(`INSERT INTO trace_corrections
-		(id,session_id,claim,original,corrected,reason,source,status,evidence,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
+		(id,session_id,claim,original,corrected,reason,source,status,evidence,
+		 original_location,source_version,original_value,corrected_value,unverified_channels,searched_sources,verification,requires_check,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
 		row.id, row.sessionId, row.claim, row.original, row.corrected, row.reason,
-		row.source, row.status, row.evidence, row.createdAt,
+		row.source, row.status, row.evidence, row.originalLocation, row.sourceVersion,
+		row.originalValue, row.correctedValue, listJson(row.unverifiedChannels), listJson(row.searchedSources),
+		row.verification, row.requiresCheck, row.createdAt,
 	);
 	return { id, idempotent: false, correction: correctionRow(st.db.prepare("SELECT * FROM trace_corrections WHERE id = ?").get(id)) };
 }
@@ -334,10 +381,24 @@ export function listCorrections(st, sessionId = "") {
 }
 
 function correctionRow(row) {
+	const parseList = value => {
+		try {
+			const parsed = JSON.parse(String(value || "[]"));
+			return Array.isArray(parsed) ? parsed.map(String) : [];
+		} catch { return []; }
+	};
 	return {
 		id: row.id, sessionId: row.session_id, claim: row.claim, original: row.original,
 		corrected: row.corrected, reason: row.reason, source: row.source,
 		status: row.status, evidence: row.evidence, createdAt: row.created_at,
+		originalLocation: String(row.original_location || ""),
+		version: String(row.source_version || ""),
+		originalValue: String(row.original_value ?? row.original ?? ""),
+		correctedValue: String(row.corrected_value ?? row.corrected ?? ""),
+		unverifiedChannels: parseList(row.unverified_channels),
+		searchedSources: parseList(row.searched_sources),
+		verification: String(row.verification || ""),
+		requiresCheck: Number(row.requires_check || 0) === 1,
 	};
 }
 

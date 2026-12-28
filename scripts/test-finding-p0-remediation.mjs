@@ -380,6 +380,7 @@ await test('05-2 different rating systems are grouped and never summed as one co
   assert.deepEqual(summary.gradeGroups.map(group => group.grades.high), [1, 1])
   const dashboard = workbenchQuery({}, f.store, { kind: 'dashboard.summary', context: { rootId: 'mixed-root', timezone: 'UTC' } })
   assert.equal(dashboard.data.findingSeverities.gradesCombinable, false)
+  assert.equal(dashboard.data.findingSeverities.complete, true)
   assert.equal(dashboard.data.findingSeverities.groups.find(group => group.severity === 'high').total, null)
 })
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -18,7 +18,7 @@ const variants = [
   { id: 'all-errors-swallowed', from: "if (/duplicate column name/i.test(message)) return 'existing';",
     to: "return 'existing';",
     failure: /FAIL only a duplicate column may be ignored/ },
-  { id: 'migration-skipped', from: "for (const col of MIGRATION_COLUMNS) migration[applyColumnMigration(db, 'findings', col)] += 1;",
+  { id: 'migration-skipped', from: "for (const col of MIGRATION_COLUMNS) migration[applyColumnMigration(db, 'findings', col)] += 1",
     to: 'for (const col of MIGRATION_COLUMNS) migration.existing += 1;',
     failure: /FAIL a legacy database missing a column is upgraded and the column becomes usable/ },
 ];
@@ -35,9 +35,9 @@ try {
       const source = readFileSync(module, 'utf8');
       assert.equal(source.split(variant.from).length - 1, 1, `${variant.id}: exact mutation anchor`);
       writeFileSync(target, source.replace(variant.from, variant.to));
-      const runner = join(directory, 'test-store-migration.mjs');
+      const runner = join(directory, 'scripts', 'test-store-migration.mjs');
+      mkdirSync(dirname(runner), { recursive: true });
       writeFileSync(runner, readFileSync(suite, 'utf8')
-        .replace("'../plugins/dsh-redteam-results/lib/store.js'", JSON.stringify(pathToFileURL(target).href))
         .replace("'./test-home-isolation.mjs'", JSON.stringify(pathToFileURL(join(root, 'scripts', 'test-home-isolation.mjs')).href)));
       const result = spawnSync(process.execPath, ['--import', pathToFileURL(stub).href, runner], {
         cwd: root, encoding: 'utf8',

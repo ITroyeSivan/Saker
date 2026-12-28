@@ -164,7 +164,8 @@ import { sessionWorkingDirectory, ensureWorkingDirectory } from 'dsh-saker/worki
 import { readInventory } from 'dsh-saker/asset-inventory';
 import { saveChecks, readChecks, compactChecks, renderCheckedTsv, checkedKey } from './checked.js';
 import { workbenchQuery, workbenchCommand } from './workbench.js';
-import { attachFindingPresentations, findingPresentationDetail } from './finding-presentation-store.js';
+import { attachFindingPresentations, findingPresentationDetail, readFindingMeta } from './finding-presentation-store.js';
+import { normalizeSourceKind } from './finding-presentation.js';
 import { pauseRootForNativeStop } from './native-stop.js';
 import { openStore, registerFinding, updateFinding, removeFinding, getFinding, allFindings, listFindings, listFindingsAll, groupByTarget, groupByTargetAll, computeStats, computeStatsAll, modeCounts, modeCountsAll, ledgerOverview, ledgerOverviewAll, getMeta, setMeta, SEVERITIES, STATUSES, REGISTER_STATUSES, MODE_STATUSES, ALL_STATUSES, EVIDENCE_LEVELS, SOURCE_ORIGINS, SECOND_RATINGS, secondReviewError, secondReviewVerdict, statusesOf } from "./store.js";
 
@@ -257,6 +258,44 @@ function readFileRange(file, offset, limit) {
   } finally {
     fs.closeSync(descriptor)
   }
+}
+
+function attachFindingSourceKinds(st, sessionId, rows) {
+  return (rows || []).map(row => {
+    let sourceKind = row.sourceKind ?? row.presentation?.sourceKind
+    if (sourceKind === undefined || sourceKind === null || String(sourceKind).trim() === '') {
+      try { sourceKind = readFindingMeta(st, sessionId, row.id)?.source_kind } catch { sourceKind = '' }
+    }
+    return { ...row, sourceKind: normalizeSourceKind(sourceKind) }
+  })
+}
+
+function nonPentestFilter(p = {}) {
+  return {
+    severity: String(p.severity ?? ''),
+    status: String(p.status ?? ''),
+    q: String(p.q ?? ''),
+    from: String(p.from ?? ''),
+    to: String(p.to ?? ''),
+    delivery: String(p.delivery ?? 'all'),
+  }
+}
+
+function nonPentestRevision(st, mode, scope, sessionId, filter) {
+  const scopeKey = scope === 'all' ? 'all' : 'session'
+  const sessions = scopeKey === 'all'
+    ? st.db.prepare('SELECT DISTINCT session_id FROM findings WHERE mode=? ORDER BY session_id').all(mode)
+      .map(row => String(row.session_id))
+    : [String(sessionId || '')]
+  const rows = []
+  for (const sid of sessions) {
+    for (const row of allFindings(st, sid, mode)) rows.push({ ...row, sessionId: sid })
+  }
+  rows.sort((left, right) => String(left.sessionId).localeCompare(String(right.sessionId))
+    || String(left.id).localeCompare(String(right.id)))
+  return crypto.createHash('sha256').update(JSON.stringify({
+    mode, scope: scopeKey, sessionId: scopeKey === 'all' ? '' : String(sessionId || ''), filter, rows,
+  })).digest('hex')
 }
 
 let store; // 进程级单句柄（DatabaseSync 同步 API，SQLite 自带串行化）
@@ -961,11 +1000,19 @@ function assertWorkbenchEntryScope(ctx, store, payload = {}) {
   // entry is a real Host session; otherwise keep the existing root route.
   if (!session) return undefined;
   const projectKey = knowledgeScope(store, entrySessionId, ctx, { migrate: false }).projectKey;
+  const rootSession = sceneRootSession(store, entrySessionId) || entrySessionId;
+  let rootProjectKey = '';
+  try {
+    rootProjectKey = String(store.db.prepare(
+      'SELECT project_key FROM saker_business_roots WHERE root_id=? OR host_root_session=? ORDER BY updated_at DESC LIMIT 1',
+    ).get(rootSession, rootSession)?.project_key || '');
+  } catch { rootProjectKey = ''; }
   const descriptor = resolveScopeDescriptor({
     entrySessionId,
     session,
-    rootSession: sceneRootSession(store, entrySessionId) || entrySessionId,
+    rootSession,
     projectKey,
+    rootProjectKey,
     cwd: sessionWorkingDirectory(ctx, session, ''),
   });
   const expected = String(context.scopeRevision || '');
@@ -974,16 +1021,16 @@ function assertWorkbenchEntryScope(ctx, store, payload = {}) {
   }
   const rootId = String(context.rootId || '');
   if (!rootId) return;
-  let rootProjectKey = '';
+  let targetRootProjectKey = '';
   try {
-    rootProjectKey = String(store.db.prepare(
+    targetRootProjectKey = String(store.db.prepare(
       'SELECT project_key FROM saker_business_roots WHERE root_id=? OR host_root_session=? ORDER BY updated_at DESC LIMIT 1',
     ).get(rootId, rootId)?.project_key || '');
-  } catch { rootProjectKey = ''; }
-  if (!rootProjectKey && sessions?.get?.(rootId)) {
-    try { rootProjectKey = knowledgeScope(store, rootId, ctx, { migrate: false }).projectKey; } catch { rootProjectKey = ''; }
+  } catch { targetRootProjectKey = ''; }
+  if (!targetRootProjectKey && sessions?.get?.(rootId)) {
+    try { targetRootProjectKey = knowledgeScope(store, rootId, ctx, { migrate: false }).projectKey; } catch { targetRootProjectKey = ''; }
   }
-  if (rootProjectKey && rootProjectKey !== descriptor.projectKey) {
+  if (targetRootProjectKey && targetRootProjectKey !== descriptor.projectKey) {
     throw scopeError('该记录不属于当前项目');
   }
   return descriptor;
@@ -2680,9 +2727,14 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
       else if (endpoint === 'task.execution-mode') {
         const currentPolicy = readTaskPolicy(st, sessionId);
         const hostWorkers = hostWorkerLimitInfo(ctx);
-        if (p.expectedPolicyRev !== undefined && Number(p.expectedPolicyRev) !== Number(currentPolicy?.policyRev))
-          throw Object.assign(new Error('执行模式已被其他窗口修改，请刷新后重试'), { code: 'settings-conflict' });
         const currentView = settingsView(st, sessionId, { host: settingsHost(ctx) });
+        const currentMode = String(currentPolicy?.executionMode || currentView.effective?.executionMode || 'normal');
+        if (p.expectedExecutionMode !== undefined) {
+          if (String(p.expectedExecutionMode) !== currentMode)
+            throw Object.assign(new Error('执行模式已被其他窗口修改，请刷新后重试'), { code: 'settings-conflict' });
+        } else if (p.expectedPolicyRev !== undefined && Number(p.expectedPolicyRev) !== Number(currentPolicy?.policyRev)) {
+          throw Object.assign(new Error('执行模式已被其他窗口修改，请刷新后重试'), { code: 'settings-conflict' });
+        }
         if (p.expectedSettingsRevision !== undefined
           && Number(p.expectedSettingsRevision) !== Number(currentView.settingsRevision))
           throw Object.assign(new Error('执行模式已被其他窗口修改，请刷新后重试'), { code: 'settings-conflict' });
@@ -2974,7 +3026,8 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 			startedAt: requestedRound && roundWindow ? roundWindow.start : 0,
 			endedAt: requestedRound && roundWindow ? roundWindow.end : Infinity,
 		}).filter(inRound);
-		const findings = allFindings(st, sessionId, 'pentest').filter(inRound);
+		const findings = attachFindingSourceKinds(st, sessionId,
+			allFindings(st, sessionId, 'pentest').filter(inRound));
 		const checks = requestedRound
 			? readChecks(st, sessionId, { roundId: requestedRound })
 			: readChecks(st, sessionId);
@@ -3138,14 +3191,23 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 			// 跨会话模式页：该模式全表 + created_at 范围过滤；counts=全时域侧栏计数；行带 sessionId；
 			// meta 取请求会话（标签页所属会话）——模式页元数据栏不为空。
 			const range = { from: String(p.from ?? ""), to: String(p.to ?? "") };
+			const filter = nonPentestFilter({ ...p, ...range });
 			const out = { list: attachList(attachRetests(String(p.sessionId ?? ''), listFindingsAll(st, mode, { ...p, ...range }))), stats: computeStatsAll(st, mode, range), counts: modeCountsAll(st), meta: p.sessionId ? getMeta(st, String(p.sessionId)) : undefined };
-			return out;
+			return { ...out, query: {
+				filter, context: { scope: "all", rootId: String(p.sessionId ?? "") },
+				revision: nonPentestRevision(st, mode, "all", String(p.sessionId ?? ""), filter),
+				at: new Date().toISOString(),
+			} };
 		}
 		const sessionId = String(p.sessionId ?? "");
 		if (!sessionId) throw new Error("sessionId required");
+		const filter = nonPentestFilter(p);
 		return { list: attachList(attachRetests(sessionId, listFindings(st, sessionId, mode, p)), sessionId), stats: computeStats(st, sessionId, mode),
 			counts: modeCounts(st, sessionId), meta: getMeta(st, sessionId),
-			ordinaryReports: listOrdinaryReports(st, sessionId, { limit: 20 }) };
+			ordinaryReports: listOrdinaryReports(st, sessionId, { limit: 20 }),
+			query: { filter, context: { scope: "current", rootId: sessionId },
+				revision: nonPentestRevision(st, mode, "session", sessionId, filter),
+				at: new Date().toISOString() } };
 	}
 	if (endpoint === "findings.groups") {
 		const mode = String(p.mode ?? "redteam");
@@ -3191,13 +3253,22 @@ const woken = material.reused ? [] : wakeWorkersForMaterial(ctx, st, sessionId, 
 		if (p.scope === "all") {
 			const range = { from: String(p.from ?? ""), to: String(p.to ?? "") };
 			// 分组视图带统计（四档卡/状态 chips 在分组态不再全零）+ 请求会话 meta
+			const filter = nonPentestFilter({ ...p, ...range });
 			const out = { groups: attachGroups(groupByTargetAll(st, mode, { ...p, ...range })), stats: computeStatsAll(st, mode, range), meta: p.sessionId ? getMeta(st, String(p.sessionId)) : undefined };
-			return out;
+			return { ...out, query: {
+				filter, context: { scope: "all", rootId: String(p.sessionId ?? "") },
+				revision: nonPentestRevision(st, mode, "all", String(p.sessionId ?? ""), filter),
+				at: new Date().toISOString(),
+			} };
 		}
 		const sessionId = String(p.sessionId ?? "");
 		if (!sessionId) throw new Error("sessionId required");
+		const filter = nonPentestFilter(p);
 		return { groups: attachGroups(groupByTarget(st, sessionId, mode, p), sessionId), stats: computeStats(st, sessionId, mode), meta: getMeta(st, sessionId),
-			ordinaryReports: listOrdinaryReports(st, sessionId, { limit: 20 }) };
+			ordinaryReports: listOrdinaryReports(st, sessionId, { limit: 20 }),
+			query: { filter, context: { scope: "current", rootId: sessionId },
+				revision: nonPentestRevision(st, mode, "session", sessionId, filter),
+				at: new Date().toISOString() } };
 	}
 	if (endpoint === "counts.all") {
 		return { counts: modeCountsAll(st) };
@@ -6298,7 +6369,8 @@ function apply(ctx) {
 				if (cwd.startsWith('file:')) cwd = fileURLToPath(cwd);
 				if (!path.isAbsolute(cwd)) throw new Error('会话工作目录必须为绝对路径');
 				cwd = fs.realpathSync(cwd);
-				const bundle = buildDeliveryFiles(allFindings(theStore(), readId, 'pentest'), readChecks(theStore(), readId),
+				const bundle = buildDeliveryFiles(attachFindingSourceKinds(theStore(), readId,
+					allFindings(theStore(), readId, 'pentest')), readChecks(theStore(), readId),
 					listOrdinaryReports(theStore(), readId, { limit: 50 }));
 				const target = path.join(cwd, 'saker-delivery-' + crypto.randomUUID() + '.zip');
 				fs.writeFileSync(target, zipDelivery(bundle.files), { flag: 'wx' });

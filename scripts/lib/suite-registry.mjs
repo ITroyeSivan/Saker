@@ -128,6 +128,7 @@ const STUBBED_DEFINITIONS = [
   ['desktop-task-ui', 'test-desktop-task-ui.mjs'],
   ['mode-group-state', 'test-mode-group-state.mjs'],
   ['p0-chat-continuity', 'test-p0-chat-continuity.mjs'],
+  ['standard-mode-isolation', 'test-standard-mode-isolation.mjs'],
   ['desktop-task-ui-reverse', 'revcheck-desktop-task-ui.mjs'],
   ['saker-render-boundary', 'test-saker-render-boundary.mjs'],
   ['saker-render-boundary-reverse', 'revcheck-saker-render-boundary.mjs'],
@@ -248,6 +249,7 @@ const STUBBED_DEFINITIONS = [
   ['workbench', 'test-workbench.mjs'],
   ['workbench-cross-process', 'test-workbench-cross-process.mjs'],
   ['workbench-scope', 'test-workbench-scope.mjs'],
+  ['workbench-entry-scope', 'test-workbench-entry-scope.mjs'],
   ['workspace-admin', 'test-workspace-admin.mjs'],
   ['v03-adoption', 'test-v03-adoption.mjs'],
   ['command-recovery', 'test-command-recovery.mjs'],
@@ -317,7 +319,7 @@ task-inputs task-inputs-reverse model-service-gate task-prompt-cost task-prompt-
 tool-startup tool-startup-reverse task-workspace product-pruning security-guard scope-resolution
 effect-agent-interface effect-runtime effect-runtime-reverse task-workspace-reverse
 desktop-tool-schema desktop-contract-tools desktop-contract-tools-reverse task-dependencies-reverse
- desktop-task-ui mode-group-state p0-chat-continuity desktop-task-ui-reverse saker-render-boundary
+ desktop-task-ui mode-group-state p0-chat-continuity standard-mode-isolation desktop-task-ui-reverse saker-render-boundary
 saker-render-boundary-reverse mode-group-csrf research-ledger execution-receipts ordinary-reports
 ordinary-reports-reverse effect-verifications path-read-effect state-change-effect
 config-disclosure-effect input-processing-effect server-side-access-effect browser-execution-effect
@@ -341,7 +343,7 @@ review-072-regressions knowledge-switch materials-view e09-material-task executi
 request-diagnostics task-events task-context-schema work-lease worker-admission task-archive effect-facts
 effect-reset-provenance effect-facts-reverse effect-ledger-facts auto-recon workflow-acceptance
 workflow-integrity evidence-refs component-research role-orchestration host-bridge-rc2 workbench
-workbench-cross-process workbench-scope workspace-admin v03-adoption command-recovery
+workbench-cross-process workbench-scope workbench-entry-scope workspace-admin v03-adoption command-recovery
 workbench-list-filters native-stop auto-recon-reverse execution-receipts-reverse
 adaptive-execution-reverse verification-basis-reverse delivery-semantics-reverse public-content
 wire-token-count working-directory preset-root-restore preset-root-restore-reverse

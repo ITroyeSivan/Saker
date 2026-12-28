@@ -27,6 +27,15 @@ function msgOf(e) {
 	return String((e && e.message) || e);
 }
 
+function sessionModeErrorMessage(error) {
+	var raw = msgOf(error);
+	var code = String((error && error.code) || "");
+	if (code === "agent-preset/locked" || /already started|agent-preset\/locked/i.test(raw)) {
+		return "当前会话已经开始，dsh 宿主不允许再切换会话模式（agent-preset/locked）；原会话、历史、附件和草稿保持不变。";
+	}
+	return raw;
+}
+
 // —— 控制器（暂存与应用语义对齐原生 seat）——
 function createController(api, currentSession, onApplied) {
 	var state = { options: [], current: "", error: null, busy: false };
@@ -730,7 +739,7 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 				return markWriteUncertain({ kind: "general", sourceSessionId: String(s.id), sessionId: String(state.sessionId || s.id),
 					target: target, label: target === "standard" ? "通用对话" : target });
 			}
-			set({ busy: false, error: msgOf(error) });
+			set({ busy: false, error: sessionModeErrorMessage(error) });
 			return false;
 		});
 	}
@@ -804,7 +813,7 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 						sessionId: String(state.sessionId || sessionId), option: option, beforeRevision: beforeRevision,
 						label: option && option.kind === "recommend" ? "智能判断" : methodDisplayTitle(option && option.method) });
 				}
-				set({ methodBusy: false, methodError: msgOf(error) });
+				set({ methodBusy: false, methodError: sessionModeErrorMessage(error) });
 				return false;
 			});
 		}
@@ -868,7 +877,7 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 					sessionId: String(state.sessionId || sessionId), option: option, beforeRevision: beforeRevision,
 					label: option && option.kind === "recommend" ? "智能判断" : methodDisplayTitle(option && option.method) });
 			}
-			set({ methodBusy: false, methodError: msgOf(error) });
+			set({ methodBusy: false, methodError: sessionModeErrorMessage(error) });
 			return false;
 		});
 	}
@@ -896,7 +905,7 @@ function sceneController(remote, sessions, uiWorkspace, workspaceList, currentSe
 		return control.then(function () {
 			if (generation !== selectGeneration) return;
 			return performSwitch(pending.session, pending.target, pending.view);
-		}).catch(function (error) { set({ busy: false, error: msgOf(error), pendingTaskChoice: pending }); });
+		}).catch(function (error) { set({ busy: false, error: sessionModeErrorMessage(error), pendingTaskChoice: pending }); });
 	}
 	return { snap: snap, subscribe: subscribe, refresh: refresh, select: select, selectMethod: selectMethod,
 		retryLast: retryLast, retryRead: retryRead, reconcilePendingWrite: reconcilePendingWrite,

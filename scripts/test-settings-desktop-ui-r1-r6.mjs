@@ -199,7 +199,7 @@ await test('R3 one execution mode seat exists across hero and input-left and unr
   assert(source.includes('publishExecutionMode('));
 });
 
-await test('F2 execution mode refreshes settings revision after knowledge save', async () => {
+await test('F2 execution mode carries observed mode without coupling to background revisions', async () => {
   let modePayload = null;
   const makeView = (revision, enabled) => ({
     sessionId: 'settings-shared', rootSessionId: 'settings-shared', sceneId: 'free', roundId: 'settings-shared:0',
@@ -250,7 +250,9 @@ await test('F2 execution mode refreshes settings revision after knowledge save',
   chip.render();
   await flush();
   assert(modePayload, 'execution mode request sent');
-  assert.equal(modePayload.expectedSettingsRevision, 5, 'mode switch carries the latest settings revision');
+  assert.equal(modePayload.expectedExecutionMode, 'normal', 'mode switch carries the observed execution mode');
+  assert.equal(modePayload.expectedPolicyRev, undefined, 'background planner revisions do not block mode switch');
+  assert.equal(modePayload.expectedSettingsRevision, undefined, 'unrelated settings writes do not block mode switch');
   page.hooks.unmount();
   chip.hooks.unmount();
 });

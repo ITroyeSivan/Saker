@@ -53,8 +53,13 @@ const known = [
     && ctf.includes("version_reproduce") && !ctf.includes("tool_pack"));
 
   const standard = computeDeny("", known, RULES);
-  ok("default mode hides scoped plugin tools", ["webshell_exec", "ctf_state", "tool_pack", "seatbelt_posture", "ad_export_ingest", "js_deobfuscate", "version_reproduce"].every((name) => standard.includes(name)));
-  ok("default mode retains host and unguarded tools", !standard.includes("read") && !standard.includes("nmap_portscan"));
+  const standardNamed = computeDeny("standard", known, RULES);
+  ok("standard and empty modes hide every Saker plugin tool",
+    ["webshell_exec", "ctf_state", "tool_pack", "seatbelt_posture", "ad_export_ingest",
+      "js_deobfuscate", "version_reproduce", "nmap_portscan", "sqlmap_inject", "oob_probe",
+      "asset_search", "redteam_finding_register", "trace_recent"].every((name) =>
+      standard.includes(name) && standardNamed.includes(name)));
+  ok("standard mode retains host native tools", !standard.includes("read") && !standard.includes("pwsh"));
   ok("empty tool list is harmless", computeDeny("code-audit", [], RULES).length === 0);
   ok("deny output is stable, unique and sorted", (() => {
     const one = computeDeny("", known, RULES);
@@ -318,6 +323,58 @@ const known = [
   await new Promise((resolve) => setTimeout(resolve, 0));
   ok("a second registration during refresh is folded into the same tool packs",
     secondRegistered && denied("nuclei_scan_review_marker") && denied("nuclei_scan_second_marker"));
+}
+
+{
+  const handlers = {};
+  const names = [
+    "read", "pwsh", "saker_material", "saker_browser", "redteam_execution",
+    "project_document", "competition_challenge", "tool_pack", "mcp_search",
+  ];
+  const scoped = names.slice(2);
+  const layers = new Map();
+  let layerId = 0;
+  const denied = (name) => [...layers.values()].some((set) => set.has(name));
+  let projected = "pentest";
+  const agent = {
+    id: "mode-switch-agent",
+    session: { id: "mode-switch-agent", header: { agentPreset: "pentest" } },
+    ctx: {
+      tools: {
+        schemas: () => names.map((name) => ({ name })),
+        view: () => ({ restrictableNames: new Set(names) }),
+        restrict(filter) {
+          const id = ++layerId;
+          layers.set(id, new Set(filter.deny));
+          return () => layers.delete(id);
+        },
+      },
+    },
+  };
+  const ctx = {
+    tools: { schemas: () => names.map((name) => ({ name })), register() {} },
+    logger: { info() {}, warn() {} },
+    agentPresets: {
+      presetForSession: () => projected,
+      composedPreset: () => "pentest",
+    },
+    agents: { get: (id) => id === agent.id ? agent : undefined },
+    on: (event, handler) => { handlers[event] = handler; },
+  };
+  apply(ctx, { log: false, packs: { "asset-discovery": false, "active-scan": false } });
+  handlers["agent/created"]({ agent });
+  ok("pentest keeps Saker tools visible on initial bind",
+    scoped.every((name) => !denied(name)));
+  projected = "standard";
+  handlers["agent/inbox/inserted"]({ agent });
+  ok("current standard projection hides every Saker tool despite frozen pentest header/composedPreset",
+    scoped.every((name) => denied(name)) && !denied("read") && !denied("pwsh"));
+  projected = "pentest";
+  handlers["agent/inbox/inserted"]({ agent });
+  ok("switching back to pentest releases the standard-mode restriction",
+    scoped.every((name) => !denied(name)) && !denied("read"));
+  handlers["agent/disposed"]({ agent });
+  ok("mode switch layers are released on agent disposal", layers.size === 0);
 }
 
 {
