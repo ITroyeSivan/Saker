@@ -37,20 +37,24 @@ function fetchSaker(url, options, timeoutMs) {
 	});
 }
 function readJsonResponse(response, label) {
+	function redact(value) {
+		var text = String(value == null ? "" : value);
+		return typeof maskSecrets === "function" ? maskSecrets(text) : text;
+	}
 	return response.text().catch(function () { throw Error(label + "失败：HTTP " + response.status + " · 响应体不可读"); }).then(function (text) {
 		var body = String(text || ""), type = response.headers && response.headers.get ? (response.headers.get("content-type") || "") : "";
 		if (!response.ok) {
 			var problem;
 			try { problem = JSON.parse(body); } catch (_) { /* 非 JSON 错误体继续走原始文本提示 */ }
 			if (problem && typeof problem.error === 'string' && problem.error.trim()) {
-				var failure = Error(problem.error.trim() + '（HTTP ' + response.status + '）');
+				var failure = Error(redact(problem.error.trim()) + '（HTTP ' + response.status + '）');
 				failure.code = problem.code;
 				failure.details = problem.details;
 				failure.requestId = problem.requestId;
 				failure.status = response.status;
 				throw failure;
 			}
-			var detail = body.trim().slice(0, 240);
+			var detail = redact(body.trim().slice(0, 240));
 			throw Error(label + "失败：HTTP " + response.status + (detail ? " · " + detail : " · 响应为空"));
 		}
 		if (!body.trim()) throw Error(label + "失败：HTTP " + response.status + " · 响应为空");
@@ -114,6 +118,9 @@ function api(endpoint, payload) {
 			timeoutError.requestId = endpoint;
 			throw timeoutError;
 		}
+		try {
+			if (failure && typeof failure.message === "string") failure.message = maskSecrets(failure.message);
+		} catch (_error) { /* frozen error objects keep their original text */ }
 		throw failure;
 	});
 }
@@ -1441,7 +1448,11 @@ function rangeIso(sel, cf, ct) {
 	var now = new Date();
 	if (sel === "today") return [new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString(), ""];
 	if (sel === "3d" || sel === "7d" || sel === "30d") return [new Date(now.getTime() - Number(sel.slice(0, -1)) * 86400000).toISOString(), ""];
-	if (sel === "custom") return [cf ? new Date(cf + "T00:00:00").toISOString() : "", ct ? new Date(ct + "T23:59:59").toISOString() : ""];
+	if (sel === "custom") {
+		var end = ct ? new Date(ct + "T00:00:00") : null;
+		if (end) end.setDate(end.getDate() + 1);
+		return [cf ? new Date(cf + "T00:00:00").toISOString() : "", end ? end.toISOString() : ""];
+	}
 	return ["", ""];
 }
 var RANGE_OPTIONS = [["today", "今日"], ["3d", "近3天"], ["7d", "近7天"], ["30d", "近30天"], ["all", "全部"], ["custom", "自定义"]];
@@ -4434,7 +4445,7 @@ function SessionLedgerAction(props){
       setLedger(value.ledger);setError('');
     }).catch(function(failure){
       if(requestRef.current!==epoch||sessionRef.current!==activeSession)return;
-      setLedger(null);setError((failure&&failure.message)||String(failure)||'读取会话记录失败');
+      setLedger(null);setError(wbErrorText(failure)||'读取会话记录失败');
     }).finally(function(){
       if(requestRef.current===epoch&&sessionRef.current===activeSession)setLoading(false);
     });
@@ -6168,7 +6179,7 @@ function ExecutionModeChip(props){
         if(!accept())return null;
         pending.current=false;
         if(uncertainOnFailure){
-          state[1]({phase:'error',value:null,error:'结果待核对：未能确认当前执行模式'+(failure&&failure.message?'（'+failure.message+'）':''),saving:false,meta:null,uncertain:true});
+          state[1]({phase:'error',value:null,error:'结果待核对：未能确认当前执行模式'+(failure&&failure.message?'（'+wbErrorText(failure)+'）':''),saving:false,meta:null,uncertain:true});
         }else{
           state[1](function(previous){return Object.assign({},previous,{phase:previousValue?'ready':'error',
             value:previousValue,error:'未生效：未能确认当前执行模式'+(failure&&failure.message?'（'+failure.message+'）':''),saving:false});});
@@ -7885,24 +7896,28 @@ function MethodPackagesPanel(props) {
 function CheckedList(props) {
 	var state = useState(null), setState = state[1];
 	var error = useState(''), setError = error[1];
+	function errorText(failure) {
+		var message = failure && failure.message ? failure.message : String(failure == null ? '' : failure);
+		return typeof wbErrorText === 'function' ? wbErrorText(failure) : message;
+	}
 	function load() {
 		setError('');
 		return api('checks.list', { sessionId: props.sessionId }).then(function (result) {
 			if (!result.ok) throw new Error(result.error || '读取失败');
 			setState(result.rows);
-		}).catch(function (failure) { setError(failure.message); });
+		}).catch(function (failure) { setError(errorText(failure)); });
 	}
 	function exportChecks() {
 		return api('checks.export', { sessionId: props.sessionId }).then(function (result) {
 			if (!result.ok) throw new Error(result.error || '导出失败');
 			download(result.filename, result.text, 'text/tab-separated-values');
-		}).catch(function (failure) { setError(failure.message); });
+		}).catch(function (failure) { setError(errorText(failure)); });
 	}
 	function exportBundle() {
 		return api('delivery.bundle', { sessionId: props.sessionId }).then(function (result) {
 			if (!result.ok) throw new Error(result.error || '报告包生成失败');
 			downloadArchive(result.filename, result.archive);
-		}).catch(function (failure) { setError(failure.message); });
+		}).catch(function (failure) { setError(errorText(failure)); });
 	}
 	return React.createElement('div', {className:'dsh-task-delivery'},
 		React.createElement(Btn, { onClick: exportBundle }, '导出本会话完整报告包'),
@@ -8005,8 +8020,8 @@ function ModePage(props) {
 				setSelected({});
 				setExpanded("");
 				setReportPreview(null);
-				setListError("读取失败，统计暂不可用；保留上次成功数据（已过期）" + (lastLoadedRef.current ? " · 上次成功 " + wbTime(lastLoadedRef.current) : "") + "：" + (e && e.message ? e.message : e));
-				setNotice("读取失败：" + (e && e.message ? e.message : e));
+				setListError("读取失败，统计暂不可用；保留上次成功数据（已过期）" + (lastLoadedRef.current ? " · 上次成功 " + wbTime(lastLoadedRef.current) : "") + "：" + wbErrorText(e));
+				setNotice("读取失败：" + wbErrorText(e));
 			}
 		}).finally(function () {
 			if (token === stale.current) setLoading(false);
@@ -8038,8 +8053,8 @@ function ModePage(props) {
 					setSelected({});
 					setExpanded("");
 					setReportPreview(null);
-					setListError("分组读取失败，统计暂不可用；保留上次成功数据（已过期）：" + (e && e.message ? e.message : e));
-					setNotice("分组读取失败：" + (e && e.message ? e.message : e));
+					setListError("分组读取失败，统计暂不可用；保留上次成功数据（已过期）：" + wbErrorText(e));
+					setNotice("分组读取失败：" + wbErrorText(e));
 				}
 			})
 			.finally(function () { if (token === stale.current) setLoading(false); });
@@ -8113,8 +8128,8 @@ function ModePage(props) {
 		var f = rv[0].f; var statusText = status === "verified" ? rv[0].posText : rv[0].negText;
 		setRv(null); setRvStep(1);
 		api("finding.mark", { sessionId: f.sessionId || sessionId, id: f.id, status: status, verifyNote: note, secondRating: second, secondRatingNote: note })
-			.then(function (m) { setNotice(m && m.ok ? "已人工标记 #" + f.seq + " → " + statusText : "标记失败：" + ((m && m.error) || "未知")); if (props.onRefreshCounts) props.onRefreshCounts(); if (grouped[0]) fetchGroups(); else fetchList({}); })
-			.catch(function (e) { setNotice("标记失败：" + (e && e.message ? e.message : e)); });
+			.then(function (m) { setNotice(m && m.ok ? "已人工标记 #" + f.seq + " → " + statusText : "标记失败：" + wbErrorText((m && m.error) || "未知")); if (props.onRefreshCounts) props.onRefreshCounts(); if (grouped[0]) fetchGroups(); else fetchList({}); })
+			.catch(function (e) { setNotice("标记失败：" + wbErrorText(e)); });
 	}
 		function onVerify(f) {
 		api("finding.verify", { sessionId: f.sessionId || sessionId, mode: mode, id: f.id })
@@ -8130,13 +8145,13 @@ function ModePage(props) {
 					var opts = (STATUS_OPTIONS_OF[mode] || Object.keys(STATUS_LABEL)).filter(function (s) { return s !== "pending"; });
 					var negativeOptions = opts.filter(function (s) { return s !== "verified"; }).map(function (s) { return { status: s, label: (okSet[s] || s) + "（" + s + "）" }; });
 					var posText = (okSet.verified || "已验证") + "（verified）";
-					setRv({ f: f, error: r.error || "", negativeOptions: negativeOptions, posText: posText });
+					setRv({ f: f, error: wbErrorText(r.error || ""), negativeOptions: negativeOptions, posText: posText });
 					setRvStep(1); setRvStatus(""); setRvNote(""); setRvSecond("high");
 					return;
 				}
-								setNotice("验证请求失败：" + ((r && r.error) || "未知错误"));
+								setNotice("验证请求失败：" + wbErrorText((r && r.error) || "未知错误"));
 			})
-			.catch(function (e) { setNotice("验证请求失败：" + (e && e.message ? e.message : e)); });
+			.catch(function (e) { setNotice("验证请求失败：" + wbErrorText(e)); });
 	}
 	function onWorkerReview(f) {
 		var uid = uidOf(f);
@@ -8147,7 +8162,7 @@ function ModePage(props) {
         setWorkerReview({ uid: uid, text: r.output || "独立复核已完成，但没有返回文本。" });
 				setNotice("独立复核完成；结果已展开在当前候选下，不会自动改状态。");
 			})
-			.catch(function (e) { setNotice("独立复核失败：" + (e && e.message ? e.message : e)); })
+			.catch(function (e) { setNotice("独立复核失败：" + wbErrorText(e)); })
 			.finally(function () { setWorkerReviewBusy(false); });
 	}
 	var LIVE_BUSY = {}; // 实测 in-flight 防重（key=sessionId:id——流水线含搜索+探测，连点会并发跑多条并重复扣平台配额）
@@ -8186,8 +8201,8 @@ function ModePage(props) {
 				if (grouped[0]) fetchGroups(); else fetchList({});
 				return;
 			}
-			setNotice("实测失败：" + ((r && r.error) || "未知错误"));
-		}).catch(function (e) { setNotice("实测失败：" + (e && e.message ? e.message : e)); })
+			setNotice("实测失败：" + wbErrorText((r && r.error) || "未知错误"));
+		}).catch(function (e) { setNotice("实测失败：" + wbErrorText(e)); })
 			.finally(function () { LIVE_BUSY[busyKey] = false; });
 	}
 	function onDelete(f) {
@@ -8195,7 +8210,7 @@ function ModePage(props) {
 		if (confirmDel[0] !== u) { setConfirmDel(u); return; }
 		api("finding.delete", { sessionId: f.sessionId || sessionId, id: f.id })
 			.then(function () { setConfirmDel(""); setNotice("已删除 #" + f.seq + "（统计已同步）"); if (props.onRefreshCounts) props.onRefreshCounts(); if (grouped[0]) fetchGroups(); else fetchList({}); })
-			.catch(function (e) { setNotice("删除失败：" + (e && e.message ? e.message : e)); });
+			.catch(function (e) { setNotice("删除失败：" + wbErrorText(e)); });
 	}
 	function fetchAllForExport() {
 		var rtx = rangeIso(range[0], customFrom[0], customTo[0]);
@@ -8276,7 +8291,7 @@ function ModePage(props) {
 	}
 	function failExport(label, error) {
 		setReportPreview(null);
-		setNotice(label + "，未生成半份文件：" + ((error && error.message) || String(error)));
+		setNotice(label + "，未生成半份文件：" + wbErrorText(error));
 	}
 	function validatePreview(p) {
 		var v = p && p.validation;
@@ -8315,7 +8330,7 @@ function ModePage(props) {
 			setNotice("已重新核验权限与版本并下载 " + p.name);
 		}).catch(function (error) {
 			setReportPreview(null);
-			setNotice("预览已失效，已阻止下载：" + ((error && error.message) || String(error)));
+			setNotice("预览已失效，已阻止下载：" + wbErrorText(error));
 		});
 	}
 	function exportAll() {
@@ -8387,7 +8402,7 @@ function ModePage(props) {
 	function saveMeta() {
 		api("meta.set", { sessionId: sessionId, targetLabel: metaDraft[0].targetLabel, version: metaDraft[0].version, scope: metaDraft[0].scope })
 			.then(function () { setEditingMeta(false); setNotice("任务元数据已保存"); if (grouped[0]) fetchGroups(); else fetchList({}); })
-			.catch(function (e) { setNotice("保存失败：" + (e && e.message ? e.message : e)); });
+			.catch(function (e) { setNotice("保存失败：" + wbErrorText(e)); });
 	}
 
 	var rowEl = function (f) {
@@ -10372,7 +10387,7 @@ function SakerModuleCatalogV2(props) {
 			if (!detail || !reviseDraft || !props.run) return;
 			var parameters;
 			try { parameters = JSON.parse(reviseDraft.parameters || "{}"); }
-			catch (errorValue) { setTrialError("个人参数 JSON 解析失败：" + (errorValue.message || String(errorValue))); return; }
+			catch (errorValue) { setTrialError("个人参数 JSON 解析失败：" + wbErrorText(errorValue)); return; }
 			if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) { setTrialError("个人参数必须是 JSON 对象。"); return; }
 			setTrialBusy(true); setTrialError(""); setModuleNotice("");
 			var pending = props.run("module.revise", {
@@ -10400,7 +10415,7 @@ function SakerModuleCatalogV2(props) {
 		function runTrial() {
 			var input;
 			try { input = JSON.parse(trialText || "{}"); }
-			catch (errorValue) { setTrialError("JSON 解析失败：" + (errorValue.message || String(errorValue))); return; }
+			catch (errorValue) { setTrialError("JSON 解析失败：" + wbErrorText(errorValue)); return; }
 			if (!detail || !detail.id) { setTrialError("模块尚未读取完成"); return; }
 			if (!canRunLocal(detail)) { setTrialError("该模块或个人副本没有本地判定能力；不要用其他模块代替。"); return; }
 			var seq = ++trialSeq.current;
@@ -10426,7 +10441,7 @@ function SakerModuleCatalogV2(props) {
 			if (!trialResult) { setTrialError("先试算，再保存同一份结果"); return; }
 			var input;
 			try { input = JSON.parse(trialText || "{}"); }
-			catch (errorValue) { setTrialError("JSON 解析失败：" + (errorValue.message || String(errorValue))); return; }
+			catch (errorValue) { setTrialError("JSON 解析失败：" + wbErrorText(errorValue)); return; }
 			var name = String(caseName || (detail.title + " 样例")).trim();
 			setTrialBusy(true); setTrialError(""); setCaseNotice("");
 			api("catalog.case-save", { ownerKey: "personal", moduleId: detail.id, moduleSnapshotRef: moduleSnapshot(detail), moduleOwnerKey: moduleOwnerKey(detail), rootId: props.rootId || "", name: name, input: input })
@@ -10812,7 +10827,7 @@ function SakerMethodsPage(props) {
 				var current=failure&&failure.details&&failure.details.current;
 				if(current)setNotice('保存冲突：已有更新后的正文；你的编辑稿已保留，可对照后重试。');
 				else setNotice('');
-				setError(failure.message||String(failure));
+				setError(wbErrorText(failure));
 			}).finally(function(){setBusy(false);});
 	}
 	var methodCategories=[
@@ -11178,7 +11193,7 @@ function SakerWorkbenchPageLegacy(props) {
 	}
 	function openConversationFor(id) {
 		if (id && ctx.uiWorkspace && typeof ctx.uiWorkspace.openSession === "function") {
-			try { saveRoute(); ctx.uiWorkspace.openSession(id); return; } catch (error) { setNotice("无法返回原会话：" + (error.message || error)); return; }
+			try { saveRoute(); ctx.uiWorkspace.openSession(id); return; } catch (error) { setNotice("无法返回原会话：" + wbErrorText(error)); return; }
 		}
 		setNotice("当前 Host 没有可用的会话打开接口；请从左侧原生会话列表打开该任务。");
 	}
@@ -12029,7 +12044,7 @@ function SakerOverviewV2(props) {
 			conditions: { source: "formal", recordType: "issue", evidence: "missing" } },
 		{ id: "pending", label: "待复核", total: reviewStates.review || 0,
 			conditions: { source: "formal", recordType: "issue", reviewState: "review" } },
-		{ id: "deliverable", label: "可交付", total: summary.deliverable || 0,
+		{ id: "deliverable", label: "可交付（去重单位）", total: summary.deliverable || 0,
 			conditions: { source: "formal", recordType: "issue", delivery: "ready" } },
 	].map(function (item) {
 		return h("button", { type: "button", key: item.id, className: "saker-ov-reviewlink",
@@ -12240,7 +12255,7 @@ function SakerDataManagement(props) {
 				if (!result || result.ok === false) throw Error(result && result.error || "读取管理列表失败");
 				setRows(result.data || []); setMeta(result.page || null);
 			})
-			.catch(function (failure) { if (current === requestRef.current) { setRows([]); setMeta(null); setListError(failure.message || String(failure)); } })
+			.catch(function (failure) { if (current === requestRef.current) { setRows([]); setMeta(null); setListError(wbErrorText(failure)); } })
 			.finally(function () { if (current === requestRef.current) setLoading(false); });
 	}
 	function loadPendingFiles() {
@@ -12295,7 +12310,7 @@ function SakerDataManagement(props) {
 				setPreview(result.data || null);
 				sakerFrame(function () { previewHeading.current?.focus(); });
 			})
-			.catch(function (failure) { setPreview(null); setActionError(failure.message || String(failure)); })
+			.catch(function (failure) { setPreview(null); setActionError(wbErrorText(failure)); })
 			.finally(function () { setBusy(""); });
 	}
 	function applyPreview() {
@@ -12334,7 +12349,7 @@ function SakerDataManagement(props) {
 					+ (value && value.remaining ? " 仍有 " + value.remaining + " 个待回收。" : ""));
 				loadPendingFiles();
 			})
-			.catch(function (failure) { setActionError(failure.message || String(failure)); })
+			.catch(function (failure) { setActionError(wbErrorText(failure)); })
 			.finally(function () { setBusy(""); });
 	}
 	function rebindProject() {
@@ -12346,7 +12361,7 @@ function SakerDataManagement(props) {
 				setNotice("已关联到 " + (value.title || value.path || value.workspaceId));
 				load(); props.onChanged && props.onChanged();
 			})
-			.catch(function (failure) { setActionError(failure.message || String(failure)); })
+			.catch(function (failure) { setActionError(wbErrorText(failure)); })
 			.finally(function () { setBusy(""); });
 	}
 	function pageNext() {
@@ -13213,7 +13228,7 @@ function SakerWorkbenchPage(props) {
 	}
 	function openConversationFor(id) {
 		if (id && ctx.uiWorkspace && typeof ctx.uiWorkspace.openSession === "function") {
-			try { ctx.uiWorkspace.openSession(id); return; } catch (error) { setNotice("无法返回原会话：" + (error.message || error)); return; }
+			try { ctx.uiWorkspace.openSession(id); return; } catch (error) { setNotice("无法返回原会话：" + wbErrorText(error)); return; }
 		}
 		setNotice("当前 Host 没有可用的会话打开接口；请从左侧原生会话列表打开该任务。");
 	}
@@ -13517,7 +13532,7 @@ function SakerWorkbenchPage(props) {
 				try {
 					downloadArchive(value.filename || "saker-delivery.zip", value.archive);
 				} catch (failure) {
-					setNotice("报告包未保存：" + (failure && failure.message || failure) + "；预览仍保留，可重新选择位置后再试。");
+					setNotice("报告包未保存：" + wbErrorText(failure) + "；预览仍保留，可重新选择位置后再试。");
 					return;
 				}
 				setNotice("");
@@ -14559,6 +14574,8 @@ function SakerWorkbenchPage(props) {
 				} }, "只看当前轮")) : null,
 			h("section", { className: "saker-wb-band saker-wb-listing" },
 				evidenceToolbar,
+				evidenceTab === "findings" && evidenceList.delivery === "ready" ? h("div", { className: "saker-wb-notice" },
+					"可交付数量按去重后的交付单位统计（同一归属、入口与机制合并计为一个单位）；下方列出对应的正式问题记录，因此记录数可以多于单位数。") : null,
 				h(SakerQueryError, { state: evidenceQuery, label: "发现与证据", scope: rootId ? (rootRows.find(function (row) { return row.rootId === rootId; })?.title || rootId) : "全部测试任务", onRetry: refresh }),
 				table,
 				renderPager("evidence." + evidenceTab, evidenceQuery, evidenceList.stack.length > 0),
@@ -15976,7 +15993,7 @@ function SakerFindingInspector(props) {
 			h("label", { className: "saker-wb-sub" },
 				h("input", { type: "checkbox", "aria-label": "仅纠正错字或别名（不影响定级依据）", checked: nameNonSubstantive,
 					onChange: function (event) { setNameNonSubstantive(event.target.checked); } }),
-				" 仅纠正错字或别名（不改变责任主体时不影响已确认等级）"),
+				" 仅纠正错字或已核实别名（服务端确认同主体后不影响已确认等级）"),
 			nameNotice ? h("div", { className: "saker-wb-callout", role: "status" }, nameNotice) : null,
 			h("div", { className: "saker-wb-row" },
 				h("button", { type: "button", className: "saker-wb-btn primary", disabled: nameBusy, onClick: saveNameFields }, nameBusy ? "保存中…" : (nameUncertain ? "核对名称保存结果" : "保存名称")),
@@ -17457,7 +17474,7 @@ function SakerProductHandoffPanel(props){
       }
       return checkLostAck(current,current.requestId).catch(function(){
         rememberEditor(Object.assign({},current,{pendingCheck:true}));
-        setEditorError("结果待核对：未能确认保存结果；草稿已保留。下一步请先核对保存结果，不要重复提交。 "+(failure&&failure.message||""));
+        setEditorError("结果待核对：未能确认保存结果；草稿已保留。下一步请先核对保存结果，不要重复提交。 "+wbErrorText(failure));
       });
     }).finally(function(){if(seq===saveSeq.current)setEditorBusy(false);});
   }
@@ -17466,7 +17483,7 @@ function SakerProductHandoffPanel(props){
     var current=Object.assign({},editor);setEditorBusy(true);setEditorError("");
     return checkLostAck(current,current.requestId).catch(function(failure){
       rememberEditor(Object.assign({},current,{pendingCheck:true}));
-      setEditorError("仍无法核对保存结果：草稿已保留，暂不要重复提交。 "+(failure&&failure.message||""));
+      setEditorError("仍无法核对保存结果：草稿已保留，暂不要重复提交。 "+wbErrorText(failure));
     }).finally(function(){setEditorBusy(false);});
   }
   function loadPreview(){
@@ -17487,7 +17504,7 @@ function SakerProductHandoffPanel(props){
       if(!value||!value.preview)return;
       return navigator.clipboard.writeText(value.preview).then(function(){
         setNotice("已复制当前版本 v"+value.snapshot.revision+" 的 Markdown。");
-      }).catch(function(failure){setPreviewError("复制失败："+failure.message);});
+      }).catch(function(failure){setPreviewError("复制失败："+wbErrorText(failure));});
     });
   }
   function downloadPreview(){
@@ -18377,7 +18394,7 @@ function SakerKnowledgePage(props) {
 		}).catch(function (failure) {
 			if (!prefMounted.current || seq !== prefLoader.current || prefRootRef.current !== target) return;
 			setPref(null); setPrefOwner("");
-			setPrefError((failure && failure.message) || String(failure));
+			setPrefError(wbErrorText(failure));
 		}).finally(function () {
 			if (prefMounted.current && seq === prefLoader.current && prefRootRef.current === target) setPrefBusy(false);
 		});
@@ -18433,7 +18450,7 @@ function SakerKnowledgePage(props) {
 			setPrefPending(pending);
 			prefPendingRef.current = pending;
 			setPrefNotice("");
-			setPrefError("结果待核对：" + ((failure && failure.message) || String(failure)) + "；未确认前不会宣称保存成功。");
+			setPrefError("结果待核对：" + wbErrorText(failure) + "；未确认前不会宣称保存成功。");
 		}).finally(function () {
 			if (alive()) setPrefBusy(false);
 		});
@@ -18449,7 +18466,7 @@ function SakerKnowledgePage(props) {
 			reconcileKnowledgePreference(target, verifySeq, existingPending).catch(function (failure) {
 				if (verifySeq === prefLoader.current && prefRootRef.current === target) {
 					setPrefUncertain(true);
-					setPrefError("结果待核对：" + ((failure && failure.message) || String(failure)));
+					setPrefError("结果待核对：" + wbErrorText(failure));
 					setPrefBusy(false);
 				}
 			});
@@ -19047,7 +19064,7 @@ function SakerModulesPage(props) {
 									onClick: function () {
 										var parameters;
 										try { parameters = JSON.parse(reviseDraft.parameters || "{}"); }
-										catch (parameterError) { setError("个人参数 JSON 解析失败：" + parameterError.message); return; }
+										catch (parameterError) { setError("个人参数 JSON 解析失败：" + wbErrorText(parameterError)); return; }
 										if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) { setError("个人参数必须是 JSON 对象。"); return; }
 										props.run("module.revise", {
 											baseSnapshotRef: detail.moduleRef || { id: detail.id, version: detail.version, digest: detail.digest, ownerKey: detail.ownerKey },
@@ -19652,7 +19669,7 @@ function SakerAuditPage(props) {
   function copyReport(){
     if(!audit)return Promise.resolve();
     return navigator.clipboard.writeText(audit.markdown).then(function(){setNotice("已复制当前审计报告。");})
-      .catch(function(failure){setError("复制失败："+(failure&&failure.message||failure));});
+      .catch(function(failure){setError("复制失败："+wbErrorText(failure));});
   }
   function downloadReport(){
     if(!audit||loading)return Promise.resolve();

@@ -11,7 +11,7 @@ const patched = source
   .replace('var SAKER_WB_CSS = __SAKER_WB_CSS__;', 'var SAKER_WB_CSS = "";')
   .replace('var SAKER_DESIGN_CSS = __SAKER_DESIGN_CSS__;', 'var SAKER_DESIGN_CSS = "";')
   .replace('function api(endpoint, payload) {', 'function api(endpoint, payload) { return globalThis.__TestApi(endpoint, payload);')
-  .replace('module.exports = { name:', 'globalThis.__FindingUi = { StatsPanel, SakerFindingsTable, SakerOverviewSeveritySummary, SakerFindingInspector, SakerFindingDetail, ModePage, mdReport, mdTable, mdOverview, jsonReport, htmlReport, sakerFindingDisplayTitle, sakerFindingSeverityLabel, sakerFindingReviewLabel, maskSecrets }; module.exports = { name:')
+  .replace('module.exports = { name:', 'globalThis.__FindingUi = { StatsPanel, SakerFindingsTable, SakerOverviewSeveritySummary, SakerFindingInspector, SakerFindingDetail, ModePage, mdReport, mdTable, mdOverview, jsonReport, htmlReport, sakerFindingDisplayTitle, sakerFindingSeverityLabel, sakerFindingReviewLabel, maskSecrets, rangeIso }; module.exports = { name:')
 
 class Hooks {
   constructor() { this.cells = []; this.cursor = 0; this.pending = []; }
@@ -111,6 +111,18 @@ async function test(name, fn) {
   catch (error) { failed += 1; console.log('FAIL ' + name + ': ' + (error.stack || error)) }
 }
 
+await test('custom date range uses local next-day exclusive boundary', () => {
+  const [from, to] = Ui.rangeIso('custom', '2026-12-28', '2026-12-28')
+  assert.equal(from, new Date(2026, 11, 28, 0, 0, 0, 0).toISOString())
+  assert.equal(to, new Date(2026, 11, 29, 0, 0, 0, 0).toISOString())
+})
+
+await test('overview and deliverable drilldown disclose the deduped delivery unit', () => {
+  assert(source.includes('可交付（去重单位）'))
+  assert(source.includes('可交付数量按去重后的交付单位统计'))
+  assert(source.includes('因此记录数可以多于单位数'))
+})
+
 function presentationRow(id, overrides = {}) {
   const presentation = {
     entityKey: JSON.stringify(['saker.finding', 's1', id]),
@@ -190,6 +202,36 @@ await test('findings table renders one canonical title, formal grade, main state
   rowsDom[0].props.onKeyDown({ key: 'Enter', target: rowsDom[0], currentTarget: rowsDom[0], preventDefault() {}, stopPropagation() {} })
   assert.equal(selected, beforeEnter + 1, 'Enter selects exactly once')
   assert.equal(opened, 1, 'row action buttons never also open the row')
+})
+
+await test('one unreadable source row stays unverified without changing other rows', () => {
+  const rows = [
+    presentationRow('source-ok-1'),
+    presentationRow('source-ok-2'),
+    presentationRow('source-failed-1', {
+      presentation: {
+        displayTitle: '待整理记录 · failed-1', originalTitle: '', titleState: 'empty',
+        sourceKind: 'unverified', sourceReadError: 'material metadata read failure',
+        finalSeverity: null, finalSeverityLabel: '状态待核',
+        reviewState: 'unknown', reviewStateLabel: '状态待核',
+        reasonCode: 'review-read-failed', referenceState: 'none', referenceLabel: '无原件',
+        deliveryState: 'unknown', deliveryLabel: '待计算',
+      },
+      row: { title: '来源失败原题', sourceKind: 'unverified' },
+    }),
+  ]
+  activeHooks = new Hooks()
+  const table = Ui.SakerFindingsTable({ rows, showRoot: false })
+  const trs = nodes(table).filter(node => node.type === 'tr' && node.props['data-saker-row'])
+  assert.equal(trs.length, 3)
+  assert.equal(trs[0].props['data-finding-source'], 'formal')
+  assert.equal(trs[1].props['data-finding-source'], 'formal')
+  assert.equal(trs[2].props['data-finding-source'], 'unverified')
+  const text = textOf(table)
+  assert(text.includes('星河学院-教务系统-成绩导出功能处存在信息泄露漏洞'))
+  assert(text.includes('待整理记录 · failed-1'))
+  assert(text.includes('来源待核'))
+  assert(text.includes('业务记录'))
 })
 
 await test('overview severity summary and state chips drill with formal source and complete filters', () => {
@@ -779,6 +821,34 @@ await test('ModePage distinguishes loading, true empty, and failed refresh with 
   assert(textOf(tree).includes('上次成功'))
   assert(textOf(tree).includes('星河学院-教务系统-导出1处存在信息泄露漏洞'))
   second.hooks.unmount()
+})
+
+await test('ModePage masks credentials and contact values in request error messages', async () => {
+  let fail = false
+  sandbox.__TestApi = async (endpoint) => {
+    if (endpoint !== 'findings.list') return { ok: true }
+    if (fail) throw new Error('请求失败 Authorization: Bearer SECRET08TOKEN leak-probe-08@example.org token=APIKEY08SECRET')
+    return { ok: true, query: { revision: 'v1', at: '2026-12-22T10:00:00.000Z' },
+      list: { rows: [modePageRow(1)], total: 1, page: 1, pages: 1, pageSize: 50 },
+      stats: { total: 1 }, counts: {}, meta: {} }
+  }
+  const page = mount(Ui.ModePage, { mode: 'pentest', scope: 'session', sessionId: 's1' })
+  await flush(20)
+  fail = true
+  const tree = page.render()
+  const search = nodes(tree).find(node => node.type === 'input' && node.props.placeholder === '搜索名称/简介/地址/CWE')
+  search.props.onChange({ target: { value: '触发脱敏错误' } })
+  page.render()
+  await new Promise(resolve => setTimeout(resolve, 340))
+  page.render()
+  await flush(20)
+  const text = textOf(page.render())
+  assert(text.includes('读取失败'))
+  assert(!text.includes('SECRET08TOKEN'))
+  assert(!text.includes('leak-probe-08@example.org'))
+  assert(!text.includes('APIKEY08SECRET'))
+  assert(text.includes('[已遮蔽'))
+  page.hooks.unmount()
 })
 
 await test('ModePage discards a late response from the previous page/filter request', async () => {

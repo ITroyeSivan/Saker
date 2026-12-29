@@ -3599,7 +3599,7 @@ function dashboard(store, ctx = null, query = {}) {
     priorityCounts.set(key, (priorityCounts.get(key) || 0) + 1)
   }
   const missingReferences = formalFindings.filter(row => row.presentation.referenceState === 'missing').length
-  const deliverable = new Set(findings.filter(row => row.delivery?.ready === true)
+  const deliverable = new Set(formalFindings.filter(row => row.delivery?.ready === true)
     .map(row => row.deliveryKey).filter(Boolean)).size
   const assetMap = queryAssetMap(store, { context: { scope: scopeMode }, filter: {}, page: { limit: 20 } }, ctx)
   const allHttpRows = visibleTrafficRows(store, ctx, 'all')

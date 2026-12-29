@@ -665,6 +665,7 @@ export function openStore(dbPath) {
 		applyColumnMigration(db, 'task_settings_meta', 'knowledge_source')
 		applyColumnMigration(db, 'task_settings_meta', 'knowledge_schema_version', 'INTEGER NOT NULL DEFAULT 0')
 		applyColumnMigration(db, 'saker_finding_names', 'substantive', 'INTEGER NOT NULL DEFAULT 1')
+		applyColumnMigration(db, 'saker_finding_names', 'subject_proof', "TEXT NOT NULL DEFAULT ''")
 		applyColumnMigration(db, 'saker_finding_access', 'can_edit', 'INTEGER NOT NULL DEFAULT 1')
 		applyColumnMigration(db, 'saker_finding_presentation_batches', 'input_hash')
 		applyColumnMigration(db, 'saker_round_scopes', 'binding_source')

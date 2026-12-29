@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -7,7 +8,8 @@ import { startTaskPolicy, archiveTaskRound, updateTaskProgress } from '../plugin
 import { workbenchQuery, workbenchCommand } from '../plugins/dsh-redteam-results/lib/workbench.js'
 import { dispatch } from '../plugins/dsh-redteam-results/lib/index.js'
 import {
-  saveFindingName, saveFindingFormalReview, writeFindingAccess, readFindingPresentationMeta, readFindingFormalReviews,
+  saveFindingName, saveFindingFormalReview, writeFindingAccess,
+  readFindingPresentationMeta, readFindingFormalReviews,
 } from '../plugins/dsh-redteam-results/lib/finding-presentation-store.js'
 import { saveFindingNote } from '../plugins/dsh-redteam-results/lib/finding-notes.js'
 import { saveTaskContext } from '../plugins/dsh-redteam-results/lib/task-context.js'
@@ -22,7 +24,7 @@ async function test(name, fn) {
 }
 const FORMAL = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
 
-function fixture({ sampleHigh = false, includeK = false, includeInfo = false } = {}) {
+function fixture({ sampleHigh = false, includeK = false, includeInfo = false, eEvidenceRefs = [] } = {}) {
   const store = openStore(':memory:')
   const rootId = 'p0-root'
   startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://fixture.example', budget: { workers: 0 } })
@@ -35,7 +37,10 @@ function fixture({ sampleHigh = false, includeK = false, includeInfo = false } =
     ids[key] = f.id
     return f
   }
-  for (const key of FORMAL) add(key, { severity: key === 'B' ? 'medium' : key === 'H' ? 'low' : 'high' })
+  for (const key of FORMAL) add(key, {
+    severity: key === 'B' ? 'medium' : key === 'H' ? 'low' : 'high',
+    ...(key === 'E' && eEvidenceRefs.length ? { evidenceRefs: eEvidenceRefs } : {}),
+  })
   add('I', { severity: 'high', sourceKind: 'sample' })
   add('J', { severity: '', sourceKind: 'unverified' })
   if (includeInfo) add('INFO', { title: '公告信息', severity: '', recordType: 'info' })
@@ -289,25 +294,73 @@ await test('04-1 substantive owner, system or impact change invalidates E while 
 })
 
 await test('04-2 typo alias and note edits keep E high; replacing owner cannot use alias exemption', async () => {
+  const proofDir = path.join(process.env.SAKER_TMP_ROOT || process.env.TEMP || os.tmpdir(), 'saker-p0-alias-' + Date.now())
+  fs.mkdirSync(proofDir, { recursive: true })
+  const proofFile = path.join(proofDir, 'subject-alias-proof.txt')
+  fs.writeFileSync(proofFile, '责任主体别名登记：星河学院（规范名）与星河学园（更正错字）为同一主体。合法校验正文。')
+  const digest = createHash('sha256').update(fs.readFileSync(proofFile)).digest('hex')
+  try {
+    const f = fixture({ eEvidenceRefs: [{ kind: 'file', id: 'material-alias-proof' }] })
+    f.store.db.prepare(`INSERT INTO business_materials(session_id,id,source_url,digest,record)
+      VALUES(?,?,?,?,?)`).run(f.rootId, 'material-alias-proof', 'https://fixture.example/subject-alias',
+      digest, JSON.stringify({ id: 'material-alias-proof', file: proofFile, digest,
+        sourceUrl: 'https://fixture.example/subject-alias' }))
+    const current = getFinding(f.store, f.rootId, f.ids.E)
+    saveFindingName(f.store, { rootId: f.rootId, findingId: f.ids.E, requestId: 'p0-alias-0001',
+      expectedFindingRevision: current.updatedAt, nonSubstantive: true,
+      name: { entity: '星河学园', system: '教务系统', location: '成绩导出功能', issueType: '信息泄露漏洞' } })
+    const saved = readFindingPresentationMeta(f.store, f.rootId, f.ids.E).nameLatest
+    assert.equal(saved.name.entity, '星河学园')
+    assert.equal(saved.subjectProof.ref.id, 'material-alias-proof')
+    assert.equal(saved.subjectProof.registeredDigest, digest)
+    assert.equal(list(f.store, f.rootId, { severity: 'high' }).page.total, 1)
+    fs.writeFileSync(proofFile, '材料已变更，不再证明星河学院与星河学园同主体。')
+    assert.throws(() => saveFindingName(f.store, {
+      rootId: f.rootId, findingId: f.ids.E, requestId: 'p0-alias-0002-stale',
+      expectedFindingRevision: current.updatedAt, nonSubstantive: true,
+      name: { entity: '星河学堂', system: '教务系统', location: '成绩导出功能', issueType: '信息泄露漏洞' },
+    }), /实质变更/)
+    assert.equal(list(f.store, f.rootId, { severity: 'high' }).page.total, 1)
+    const after = getFinding(f.store, f.rootId, f.ids.E)
+    assert.throws(() => saveFindingName(f.store, { rootId: f.rootId, findingId: f.ids.E, requestId: 'p0-alias-0002',
+      expectedFindingRevision: after.updatedAt, nonSubstantive: true,
+      name: { entity: '乙学院', system: '教务系统', location: '成绩导出功能', issueType: '信息泄露漏洞' } }), /实质变更/)
+    saveFindingNote(f.store, { sessionId: f.rootId, roundId: roundOf(f.store, f.rootId), findingId: f.ids.E, body: '只补充备注', expectedRevision: 0 })
+    assert.equal(list(f.store, f.rootId, { severity: 'high' }).page.total, 1)
+    const dRow = list(f.store, f.rootId).data.find(row => row.findingId === f.ids.D)
+    for (const ready of [false, true]) {
+      const p = toFindingPresentation({ ...dRow, presentation: undefined, delivery: { ready }, deliveryState: ready ? 'ready' : 'incomplete',
+        formalReview: dRow.formalReview })
+      const summary = findingsSummary([{ presentation: p }], { source: 'formal', recordType: 'issue' })
+      assert.equal(summary.states.confirmed, 1)
+      assert.equal(summary.grades.medium, 1)
+    }
+  } finally {
+    fs.rmSync(proofDir, { recursive: true, force: true })
+  }
+})
+
+await test('04-2.3 unverified single-character entity change, clearing entity and multi-field edits cannot use alias exemption', async () => {
   const f = fixture()
   const current = getFinding(f.store, f.rootId, f.ids.E)
-  saveFindingName(f.store, { rootId: f.rootId, findingId: f.ids.E, requestId: 'p0-alias-0001',
-    expectedFindingRevision: current.updatedAt, nonSubstantive: true,
-    name: { entity: '星河学园', system: '教务系统', location: '成绩导出功能', issueType: '信息泄露漏洞' } })
-  assert.equal(list(f.store, f.rootId, { severity: 'high' }).page.total, 1)
-  assert.throws(() => saveFindingName(f.store, { rootId: f.rootId, findingId: f.ids.E, requestId: 'p0-alias-0002',
-    expectedFindingRevision: current.updatedAt, nonSubstantive: true,
-    name: { entity: '乙学院', system: '教务系统', location: '成绩导出功能', issueType: '信息泄露漏洞' } }), /实质变更/)
-  saveFindingNote(f.store, { sessionId: f.rootId, roundId: roundOf(f.store, f.rootId), findingId: f.ids.E, body: '只补充备注', expectedRevision: 0 })
-  assert.equal(list(f.store, f.rootId, { severity: 'high' }).page.total, 1)
-  const dRow = list(f.store, f.rootId).data.find(row => row.findingId === f.ids.D)
-  for (const ready of [false, true]) {
-    const p = toFindingPresentation({ ...dRow, presentation: undefined, delivery: { ready }, deliveryState: ready ? 'ready' : 'incomplete',
-      formalReview: dRow.formalReview })
-    const summary = findingsSummary([{ presentation: p }], { source: 'formal', recordType: 'issue' })
-    assert.equal(summary.states.confirmed, 1)
-    assert.equal(summary.grades.medium, 1)
+  const baseName = { entity: '星河学院', system: '教务系统', location: '成绩导出功能', issueType: '信息泄露漏洞' }
+  for (const [label, name] of [
+    ['one-character', { ...baseName, entity: '星河学园' }],
+    ['empty-entity', { ...baseName, entity: '' }],
+    ['multi-field', { ...baseName, entity: '星河大学', system: '财务系统', location: '报销审批页', issueType: '越权访问漏洞' }],
+  ]) {
+    assert.throws(
+      () => saveFindingName(f.store, {
+        rootId: f.rootId, findingId: f.ids.E,
+        requestId: `p0-unverified-${label}-0001`,
+        expectedFindingRevision: current.updatedAt, nonSubstantive: true, name,
+      }),
+      /实质变更/,
+      label,
+    )
   }
+  assert.equal(list(f.store, f.rootId, { severity: 'high' }).page.total, 1)
+  assert.equal(readFindingPresentationMeta(f.store, f.rootId, f.ids.E).nameLatest.name.entity, '星河学院')
 })
 
 await test('04-3 historical cutoff returns names and reviews that existed at that time only', async () => {
@@ -492,6 +545,62 @@ await test('06-3 reference states distinguish available, unresolved, missing and
     assert.equal(list(store, rootId, { delivery: 'unknown' }).data.some(row => row.findingId === unknownDelivery.id), true)
   } finally { store.get = originalGet }
   assert.equal(list(store, rootId, { delivery: 'incomplete' }).data.some(row => row.findingId === none.id), true)
+})
+
+await test('06-3.3 dashboard deliverable card counts only deduped formal issue units, excluding sample, info and unverified records', async () => {
+  const temp = path.join(process.env.SAKER_TMP_ROOT || process.env.TEMP || os.tmpdir(), 'saker-deliverable-race-' + Date.now())
+  const materialFile = path.join(temp, 'delivery-material.txt')
+  fs.mkdirSync(temp, { recursive: true })
+  const bytes = Buffer.from('synthetic formal delivery material\n', 'utf8')
+  fs.writeFileSync(materialFile, bytes)
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  const store = openStore(':memory:')
+  const rootId = 'deliverable-root'
+  const materialId = 'delivery-material-1'
+  try {
+    startTaskPolicy(store, rootId, { mode: 'regular', target: 'https://fixture.example', budget: { workers: 0 } })
+    store.db.prepare('INSERT INTO business_materials(session_id,id,source_url,digest,record) VALUES(?,?,?,?,?)').run(
+      rootId, materialId, 'https://fixture.example/material/delivery', digest,
+      JSON.stringify({ id: materialId, file: materialFile, digest, bytes: bytes.length }),
+    )
+    saveTaskContext(store, rootId, {
+      assets: [{ id: 'asset-ok', url: 'https://fixture.example', inScope: true, reachable: true }],
+      requests: [], checks: [], methods: [],
+    })
+    const registerReady = (key, { sourceKind = 'formal', recordType = 'issue', mechanism = 'shared-delivery-mechanism' } = {}) => {
+      const reproduction = {
+        kind: 'analysis', mechanism, methodVersion: '1',
+        successCriterion: 'synthetic fixture result is comparable',
+        reviewSteps: 'Compare baseline and result while preserving raw evidence.',
+        prerequisites: [], dependencies: [], parameters: [], steps: ['Read baseline', 'Compare result'],
+        sideEffects: 'none', verification: { status: 'verified', evidenceIds: [materialId] },
+        judgment: { source: 'model', basis: 'Synthetic fixture judgement for delivery counting.' },
+      }
+      let finding = registerFinding(store, rootId, 'pentest', {
+        title: `${key} delivery fixture`, severity: 'high', target: 'https://fixture.example',
+        description: `${key} basis`, sourceKind, recordType,
+        evidenceRefs: [{ kind: 'file', id: materialId }], evidenceLevel: 'impact', proofKind: 'other-impact',
+        impact: `${key} impact`, evidence: `${key} evidence`, reproduction,
+      })
+      updateFinding(store, rootId, 'pentest', finding.id, {
+        status: 'verified', secondRating: 'high', secondRatingNote: 'Synthetic independent review complete',
+      })
+      finding = getFinding(store, rootId, finding.id)
+      assert.equal(finding?.delivery?.ready, true, key)
+      return finding
+    }
+    registerReady('D')
+    registerReady('E')
+    registerReady('DS', { sourceKind: 'sample', mechanism: 'decoy-sample' })
+    registerReady('DI', { recordType: 'info', mechanism: 'decoy-info' })
+    registerReady('DU', { sourceKind: 'unverified', mechanism: 'decoy-unverified' })
+    const dashboard = workbenchQuery({}, store, { kind: 'dashboard.summary', context: { timezone: 'UTC' } }).data
+    assert.equal(dashboard.sourceSummary.formal, 2)
+    assert.equal(dashboard.deliverable, 1)
+    assert.equal(dashboard.deliverableUnit, 'deduped-records')
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
 })
 
 await test('07-1 numeric paging is stable at 0/1/50/51/100/101/163 and clamps overflow to the nearest page', async () => {

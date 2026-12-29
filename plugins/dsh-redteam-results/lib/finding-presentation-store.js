@@ -2,9 +2,11 @@
 // formal severity decisions. Original finding rows, evidence reviews and notes
 // are never overwritten by these helpers.
 import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { FORMAL_SEVERITIES, normalizeFormalSeverity, normalizeSourceKind, parseCvssV4Score,
   toFindingPresentation, findingPresentationRevision } from './finding-presentation.js'
 import { redactSensitiveText } from './redaction.js'
+import { buildEvidenceIndex, resolveEvidenceRef } from './evidence-resolve.js'
 
 export const FINDING_PRESENTATION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS saker_finding_meta (
@@ -17,6 +19,7 @@ CREATE TABLE IF NOT EXISTS saker_finding_names (
  round_id TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL, input_digest TEXT NOT NULL,
  finding_revision TEXT NOT NULL, entity TEXT NOT NULL DEFAULT '', system_name TEXT NOT NULL DEFAULT '',
  location TEXT NOT NULL DEFAULT '', issue_type TEXT NOT NULL DEFAULT '',
+ subject_proof TEXT NOT NULL DEFAULT '',
  substantive INTEGER NOT NULL DEFAULT 1,
  author TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
  PRIMARY KEY(session_id, finding_id, name_seq));
@@ -55,6 +58,10 @@ const requestIdOf = value => {
   return id
 }
 const nowIso = () => new Date().toISOString()
+
+function subjectKey(value) {
+  return cleanText(value, 200).normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+}
 
 export function writeFindingMeta(store, rootId, findingId, { sourceKind, recordType, roundId = '' } = {}) {
   const root = String(rootId || '')
@@ -226,6 +233,7 @@ function nameRowView(row) {
     findingRevision: row.finding_revision,
     name: { entity: redactSensitiveText(row.entity || ''), system: redactSensitiveText(row.system_name || ''),
       location: redactSensitiveText(row.location || ''), issueType: redactSensitiveText(row.issue_type || '') },
+    subjectProof: json(row.subject_proof, null),
     substantive: row.substantive === undefined ? true : Number(row.substantive) !== 0,
     author: row.author || '', identityVerified: false, createdAt: row.created_at,
   }
@@ -336,33 +344,78 @@ function normalizedName(input = {}) {
   }
 }
 
-function editDistance(left, right) {
-  const a = Array.from(String(left || '')), b = Array.from(String(right || ''))
-  const row = Array.from({ length: b.length + 1 }, (_, index) => index)
-  for (let i = 1; i <= a.length; i += 1) {
-    let previous = row[0]
-    row[0] = i
-    for (let j = 1; j <= b.length; j += 1) {
-      const saved = row[j]
-      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1))
-      previous = saved
-    }
+function subjectProofCandidateRefs(finding, payload) {
+  const refs = []
+  const proof = payload.sameSubjectProof
+  if (Array.isArray(proof)) refs.push(...proof)
+  else if (proof && typeof proof === 'object') refs.push(proof.ref || proof)
+  if (Array.isArray(payload.subjectProofRefs)) refs.push(...payload.subjectProofRefs)
+  const source = finding.evidence_refs || finding.evidenceRefs || []
+  let parsed = source
+  if (typeof source === 'string') {
+    try { parsed = JSON.parse(source) } catch { parsed = [] }
   }
-  return row[b.length]
+  if (Array.isArray(parsed)) refs.push(...parsed)
+  const seen = new Set()
+  return refs.filter(ref => ref && typeof ref === 'object' && ['file', 'material', 'source'].includes(String(ref.kind || '').toLowerCase()))
+    .filter(ref => {
+      const key = String(ref.kind || '').toLowerCase() + '\0' + String(ref.id || '')
+      if (!ref.id || seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
 }
 
-function normalizeNameClass(payload, current, name) {
+function verifiedSubjectProof(store, rootId, finding, payload, oldEntity, nextEntity) {
+  const oldKey = subjectKey(oldEntity)
+  const nextKey = subjectKey(nextEntity)
+  if (!oldKey || !nextKey) return false
+  if (oldKey === nextKey) return { ref: null, equal: true }
+  let index = null
+  for (const ref of subjectProofCandidateRefs(finding, payload)) {
+    index = index || buildEvidenceIndex(store, rootId)
+    const resolved = resolveEvidenceRef(store, rootId, ref, index)
+    if (resolved.quality !== 'current' || resolved.integrityValid !== true || resolved.location !== 'exact') continue
+    const id = String(ref.id || '')
+    const row = store.db.prepare('SELECT record FROM business_materials WHERE session_id=? AND id=?').get(rootId, id)
+    const record = json(row?.record, null)
+    const file = String(record?.file || record?.path || '')
+    if (!file || !existsSync(file)) continue
+    let text = ''
+    try {
+      const stat = statSync(file)
+      if (!stat.isFile() || stat.size > 512 * 1024) continue
+      text = readFileSync(file).toString('utf8').normalize('NFKC').toLowerCase()
+    } catch { continue }
+    if (!text.includes(oldKey) || !text.includes(nextKey)) continue
+    return {
+      ref: { kind: String(ref.kind || 'file').toLowerCase(), id },
+      fingerprint: String(resolved.fingerprint || ''),
+      registeredDigest: String(resolved.registeredDigest || ''),
+      matched: [oldEntity, nextEntity],
+    }
+  }
+  return null
+}
+
+function normalizeNameClass(store, rootId, findingId, payload, current, name) {
   const requested = String(payload.editKind || payload.changeKind || '').toLowerCase()
   const nonSubstantive = payload.nonSubstantive === true || ['alias', 'typo', 'correction'].includes(requested)
-  if (!nonSubstantive) return true
+  if (!nonSubstantive) return { substantive: true, proof: null }
   const previous = normalizedName(current || {})
-  const oldEntity = String(previous.entity || '')
-  const nextEntity = String(name.entity || '')
-  if (previous.system !== name.system || previous.location !== name.location || previous.issueType !== name.issueType)
+  if (subjectKey(previous.system) !== subjectKey(name.system)
+    || subjectKey(previous.location) !== subjectKey(name.location)
+    || subjectKey(previous.issueType) !== subjectKey(name.issueType))
     throw conflict('更换系统、位置或问题性质属于实质变更，不能按别名或错字豁免', 'SUBSTANTIVE_CHANGE_REQUIRED')
-  if (oldEntity !== nextEntity && (!oldEntity || !nextEntity || editDistance(oldEntity, nextEntity) > 1))
-    throw conflict('更换责任单位属于实质变更，不能按别名或错字豁免', 'SUBSTANTIVE_CHANGE_REQUIRED')
-  return false
+  if (previous.entity !== name.entity) {
+    const finding = readFindingRow(store, rootId, findingId)
+    const proof = verifiedSubjectProof(store, rootId, finding, payload, previous.entity, name.entity)
+    if (!proof)
+      throw conflict('无法证明更换后的单位属于同一主体；请提供当前有效的材料证据，或取消错字豁免并按实质变更重新核实',
+        'SUBSTANTIVE_CHANGE_REQUIRED', { reason: 'UNVERIFIED_SUBJECT_CHANGE' })
+    return { substantive: false, proof: proof.equal ? null : proof }
+  }
+  return { substantive: false, proof: null }
 }
 
 export function saveFindingName(store, payload = {}, author = 'desktop-user', ctx = null) {
@@ -376,8 +429,12 @@ export function saveFindingName(store, payload = {}, author = 'desktop-user', ct
   assertFindingEditable(store, root, findingId, ctx)
   if (!finding) throw conflict('finding not found', 'MISSING_PREREQUISITE')
   const currentRows = readNameRows(store, root, findingId)
-  const substantive = normalizeNameClass(payload, currentRows[0]?.name || {}, name)
-  const inputDigest = orphanInputDigest('name', [root, findingId, roundId, substantive, name.entity, name.system, name.location, name.issueType])
+  const classification = normalizeNameClass(store, root, findingId, payload, currentRows[0]?.name || {}, name)
+  const substantive = classification.substantive
+  const subjectProof = classification.proof ? JSON.stringify(classification.proof) : ''
+  const inputDigest = orphanInputDigest('name', [root, findingId, roundId, substantive, name.entity, name.system,
+    name.location, name.issueType, classification.proof?.ref?.kind || '', classification.proof?.ref?.id || '',
+    classification.proof?.fingerprint || ''])
   const existing = store.db.prepare('SELECT * FROM saker_finding_names WHERE session_id=? AND finding_id=? AND request_id=?')
     .get(root, findingId, requestId)
   if (existing) {
@@ -414,13 +471,13 @@ export function saveFindingName(store, payload = {}, author = 'desktop-user', ct
     const seq = maxSeq + 1
     const createdAt = nowIso()
     store.db.prepare(`INSERT INTO saker_finding_names
-      (session_id,finding_id,name_seq,round_id,request_id,input_digest,finding_revision,entity,system_name,location,issue_type,substantive,author,created_at)
-      VALUES(@root,@id,@seq,@round,@request,@digest,@findingRevision,@entity,@system,@location,@issueType,@substantive,@author,@createdAt)`)
+      (session_id,finding_id,name_seq,round_id,request_id,input_digest,finding_revision,entity,system_name,location,issue_type,subject_proof,substantive,author,created_at)
+      VALUES(@root,@id,@seq,@round,@request,@digest,@findingRevision,@entity,@system,@location,@issueType,@subjectProof,@substantive,@author,@createdAt)`)
       .run({root,id:findingId,seq,round:roundId,request:requestId,digest:inputDigest,findingRevision:String(lockedFinding?.updated_at || ''),
-        entity:name.entity,system:name.system,location:name.location,issueType:name.issueType,substantive:substantive?1:0,
+        entity:name.entity,system:name.system,location:name.location,issueType:name.issueType,subjectProof,substantive:substantive?1:0,
         author:cleanText(author,80)||'desktop-user',createdAt})
     store.db.exec('COMMIT')
-    return { ok: true, idempotent: false, name: { nameSeq: seq, revision: seq, roundId, requestId, findingRevision: String(lockedFinding?.updated_at || ''), name, author: cleanText(author, 80) || 'desktop-user', identityVerified: false, createdAt }, nameRevision: seq }
+    return { ok: true, idempotent: false, name: { nameSeq: seq, revision: seq, roundId, requestId, findingRevision: String(lockedFinding?.updated_at || ''), name, subjectProof: classification.proof, author: cleanText(author, 80) || 'desktop-user', identityVerified: false, createdAt }, nameRevision: seq }
   } catch (error) {
     try { store.db.exec('ROLLBACK') } catch { /* already committed */ }
     throw error
