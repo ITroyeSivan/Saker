@@ -360,6 +360,8 @@ function latestExplicitUserText(agent) {
   return ''
 }
 
+const claimedRequestText = new WeakMap()
+
 function runManagedEvidenceCommand(command, cwd, timeoutMs, signal) {
   return new Promise(resolve => {
     const stdout = []
@@ -4356,6 +4358,10 @@ function apply(ctx) {
     const session = sessionOf(ctx, { agent });
     if (!session || session.mode !== 'pentest' || !isHumanUserMessage(message)) return;
     try {
+      const text = (message.content || []).filter(block => block?.type === 'text').map(block => String(block.text || '')).join('\n').trim();
+      if (text) claimedRequestText.set(agent, text);
+    } catch {}
+    try {
       const sceneId = readSceneContext(theStore(), session.id, session.mode)?.sceneId || 'free';
       if (sceneId === 'free') lockAnalysisSelection(theStore(), session.id, { messageId: message.id, turn });
     } catch (error) { ctx.logger?.warn?.('analysis method turn lock: %s', error.message); }
@@ -4627,7 +4633,7 @@ function apply(ctx) {
         return taskPromptStable(state, { controlledInterface: controlledInterface(assembly?.agent) })
           + materialIndexPrompt(store, session.id, 6, { includeKnowledge: knowledge.enabled === true })
           + '\n' + (sceneId === 'free'
-            ? analysisMethodPrompt(store, session.id)
+            ? analysisMethodPrompt(store, session.id, { requestText: claimedRequestText.get(assembly?.agent) || '' })
             : selectedWorkflowPrompt(store, session.id, 'pentest'))
           + '\n参考资料查询=' + (knowledge.enabled ? '开（' + knowledge.strategy + '；用 saker_material source=reference）' : '关。不查询索引、缓存或正文。');
       }

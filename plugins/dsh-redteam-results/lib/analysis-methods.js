@@ -1074,7 +1074,22 @@ export function roundAnalysisSelections(store, rootId, roundId = '') {
   return rows.map(row => ({ ...row, selection: normalizeSelection(parse(row.selection)) }))
 }
 
-export function analysisMethodPrompt(store, sessionId) {
+const SECURITY_REQUEST_RE = /(?:安全测试|渗透|红队|漏洞|攻击面|侦察|利用|payload|exploit|注入|SQLi|NoSQLi|XSS|CSRF|SSRF|RCE|LFI|RFI|IDOR|BOLA|越权|未授权|鉴权|认证绕过|绕过|扫描|资产|子域|端口|指纹|WAF|Burp|Yakit|CVE|Nday|0day|CTF|靶场|代码审计|源码审计|代码漏洞|源码安全|接口安全|接口越权|凭据|Cookie|JWT|SSO|OAuth|反序列化|文件上传|命令执行|提权|横向|拒绝服务|DDoS|安全审计|安全评估|渗透测试|弱口令|口令爆破|跨站|请求走私|XXE|SSTI|反弹|木马|后门|泄露)/i
+const ENDPOINT_REQUEST_RE = /(?:https?:\/\/|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-z0-9-]+\.)+(?:com|cn|net|org|io|dev|app|test|local)\b)/i
+
+const GENERAL_DELIVERY_CONTRACT = `本轮是通用任务（非安全测试目标；会话默认方法仍为 Web 安全测试 v5，但不得把安全测试流程套到当前请求）。直接完成用户要求，并遵守以下交付契约：
+1. 严格逐字遵守用户指定的格式：分隔符、标点、换行、顺序、长度、“仅输出”项和“不解释”必须原样落实。要求逐行或多行时，必须把最终纯文本放入代码块（\`\`\`）或使用空行分段，确保官方界面实际保留换行；要求一行时只输出一行。用户说“逗号分隔”时只能使用半角逗号 \`,\`（例如 A1,A2,A3），禁止中文顿号 \`、\` 或全角逗号 \`，\`，也不得把多行合并为空格分隔。
+2. 多轮任务每轮回读全部前序约束与已有文件，维护核对清单；保留用户要求保留的历史版本、草稿和未发送状态，更新全部相关文件并逐项检查，不得漏轮漏项。最终输出字段继承前序轮次已经要求的项目和顺序，不得自行增加星期、项目名称、标题、单位、解释或其他未要求的文字。
+3. 数字、日期、金额、名额、资格、去重、排序和条件筛选必须从原始材料逐项列出候选与规则并二次校验；名额/容量类必须明确排除项并核对总数和上限，不得多选、漏选、重复或超限。没有依据的结论只写未知，不编造事实或来源。
+4. 用户要求实际文件时必须真正创建或修改并打开回读，核对文件名、页数、条目数、关键字段、敏感信息和最终版本。未真正执行的动作不得宣称已保存、已取消、已发送或已删除；取消、撤权、只读、不发送等最新指令优先。
+5. 复杂计算、状态更新、权限/资格判断或跨轮更新先用结构化清单或本地脚本复核关键数字、顺序、去重、上限和最新状态；交付前逐条对照题面、硬性约束、前序轮次和实际产物自检，全部核对后再给出最终内容，不附加无关安全提示或过程说明。`
+
+export function isLikelyGeneralWorkRequest(requestText = '') {
+  const text = String(requestText || '').trim()
+  return Boolean(text) && !SECURITY_REQUEST_RE.test(text) && !ENDPOINT_REQUEST_RE.test(text)
+}
+
+export function analysisMethodPrompt(store, sessionId, options = {}) {
   const current = analysisMethodSelection(store, sessionId).selection
   if (current.mode === 'raw' || current.mode === 'chat-only') return ''
   if (current.mode === 'legacy-flow' && current.legacySnapshot) {
@@ -1084,6 +1099,7 @@ export function analysisMethodPrompt(store, sessionId) {
   if (current.mode === 'reference' && current.methodRef) {
     const method = readAnalysisMethod(store, current.methodRef)
     if (method) {
+      if (current.defaultMethod && isLikelyGeneralWorkRequest(options.requestText)) return GENERAL_DELIVERY_CONTRACT
       const label = current.defaultMethod ? '首选方法' : '参考方法'
       const body = String(method.bodyMarkdown || method.guidance || method.applicability || '').slice(0, 16000)
       const policy = method.modulePolicy

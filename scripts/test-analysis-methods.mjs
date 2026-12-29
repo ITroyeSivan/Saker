@@ -41,6 +41,42 @@ try {
     assert.doesNotMatch(prompt, /5步|web-default|action=start/)
   })
 
+  test('default method routes clear general work to the concise delivery contract without weakening security mode', () => {
+    const general = '把三个日期统一成 YYYY-MM-DD 并按时间升序逐行输出，不解释：2027年3月5日；2027-01-12；2026/12/30。'
+    const routed = analysisMethodPrompt(store, 'fresh-general', { requestText: general })
+    assert.doesNotMatch(routed, /侦察与验证|攻击面|SQLi|模块与流程/)
+    assert.match(routed, /通用任务/)
+    assert.match(routed, /顿号|逗号|换行/)
+    assert.match(routed, /实际(?:创建|修改|文件)|回读/)
+    assert.match(routed, /多轮|前序|旧版本/)
+    assert.match(routed, /代码块/)
+    assert.match(routed, /继承前序|星期|项目名称|标题/)
+    assert.match(routed, /上限|多选|漏选/)
+    assert.match(routed, /A1,A2,A3/)
+
+    const security = '对授权目标 https://example.test 做漏洞侦察、JS 与 API 分析，并验证 SQL 注入。'
+    const securityPrompt = analysisMethodPrompt(store, 'fresh-general', { requestText: security })
+    assert.match(securityPrompt, /首选方法：Web 安全测试（v5）/)
+    assert.match(securityPrompt, /侦察与验证/)
+
+    const listed = listAnalysisMethods(store, { ownerKey: 'personal' })
+    const wish = listed.find(row => row.id === 'wish-review').ref
+    selectAnalysisMethod(store, 'explicit-security', { mode: 'reference', methodRef: wish, expectedRevision: 0 })
+    const explicit = analysisMethodPrompt(store, 'explicit-security', { requestText: general })
+    assert.match(explicit, /参考方法：Web 安全测试/)
+    assert.match(explicit, /侦察与验证/)
+
+    for (const followUp of [
+      '再给两个相冲突的地点版本；发生同字段冲突时不要静默择一。',
+      '当前只有聊天模型可用，其他可选资料服务不可用。把蓝、白、红按原序列成三项。',
+      '每炉最多12盘，每盘投料25块，规则固定成品率96%，因此每盘合格品为整24块。请给出最少炉数。',
+    ]) {
+      assert.match(analysisMethodPrompt(store, 'fresh-general', { requestText: followUp }), /通用任务/)
+      assert.doesNotMatch(analysisMethodPrompt(store, 'fresh-general', { requestText: followUp }), /侦察与验证/)
+    }
+    assert.match(analysisMethodPrompt(store, 'fresh-general', { requestText: '对这个资产做弱口令测试，目标 example.com' }), /侦察与验证/)
+  })
+
   test('explicit recommend stays selected across turns until changed', () => {
     selectAnalysisMethod(store, 'explicit-recommend', { mode: 'recommend', expectedRevision: 0 })
     assert.match(analysisMethodPrompt(store, 'explicit-recommend'), /智能判断/)
