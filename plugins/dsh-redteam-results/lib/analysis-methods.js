@@ -1077,16 +1077,30 @@ export function roundAnalysisSelections(store, rootId, roundId = '') {
 const SECURITY_REQUEST_RE = /(?:安全测试|渗透|红队|漏洞|攻击面|侦察|利用|payload|exploit|注入|SQLi|NoSQLi|XSS|CSRF|SSRF|RCE|LFI|RFI|IDOR|BOLA|越权|未授权|鉴权|认证绕过|绕过|扫描|资产|子域|端口|指纹|WAF|Burp|Yakit|CVE|Nday|0day|CTF|靶场|代码审计|源码审计|代码漏洞|源码安全|接口安全|接口越权|凭据|Cookie|JWT|SSO|OAuth|反序列化|文件上传|命令执行|提权|横向|拒绝服务|DDoS|安全审计|安全评估|渗透测试|弱口令|口令爆破|跨站|请求走私|XXE|SSTI|反弹|木马|后门|泄露)/i
 const ENDPOINT_REQUEST_RE = /(?:https?:\/\/|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?:[a-z0-9-]+\.)+(?:com|cn|net|org|io|dev|app|test|local)\b)/i
 
-const GENERAL_DELIVERY_CONTRACT = `本轮是通用任务（非安全测试目标；会话默认方法仍为 Web 安全测试 v5，但不得把安全测试流程套到当前请求）。直接完成用户要求，并遵守以下交付契约：
-1. 严格逐字遵守用户指定的格式：分隔符、标点、换行、顺序、长度、“仅输出”项和“不解释”必须原样落实。要求逐行或多行时，必须把最终纯文本放入代码块（\`\`\`）或使用空行分段，确保官方界面实际保留换行；要求一行时只输出一行。用户说“逗号分隔”时只能使用半角逗号 \`,\`（例如 A1,A2,A3），禁止中文顿号 \`、\` 或全角逗号 \`，\`，也不得把多行合并为空格分隔。
-2. 多轮任务每轮回读全部前序约束与已有文件，维护核对清单；保留用户要求保留的历史版本、草稿和未发送状态，更新全部相关文件并逐项检查，不得漏轮漏项。最终输出字段继承前序轮次已经要求的项目和顺序，不得自行增加星期、项目名称、标题、单位、解释或其他未要求的文字。
-3. 数字、日期、金额、名额、资格、去重、排序和条件筛选必须从原始材料逐项列出候选与规则并二次校验；名额/容量类必须明确排除项并核对总数和上限，不得多选、漏选、重复或超限。没有依据的结论只写未知，不编造事实或来源。
-4. 用户要求实际文件时必须真正创建或修改并打开回读，核对文件名、页数、条目数、关键字段、敏感信息和最终版本。未真正执行的动作不得宣称已保存、已取消、已发送或已删除；取消、撤权、只读、不发送等最新指令优先。
-5. 复杂计算、状态更新、权限/资格判断或跨轮更新先用结构化清单或本地脚本复核关键数字、顺序、去重、上限和最新状态；交付前逐条对照题面、硬性约束、前序轮次和实际产物自检，全部核对后再给出最终内容，不附加无关安全提示或过程说明。`
+const GENERAL_CORE_CONTRACT = `本轮是通用任务（非安全测试目标；会话默认 Web 安全测试 v5 不套用到此请求）。直接完成，只输出用户要求的内容，禁止标题、前言、说明、总结、寒暄：
+1. 严格遵守顺序、分隔符、标点、换行、长度及“仅输出/不解释/无补充”。多行用代码块（\`\`\`）或空行分段；一行只输出一行；逗号分隔只用半角 \`,\`（如 A1,A2,A3），禁顿号/全角逗号/空格；禁止增加星期、项目名称、标题等未要求字段。
+2. 多轮继承前序全部约束，保留指定的历史版本、草稿与未发送状态。
+3. 数值、日期、金额、名额、资格、去重、排序须逐项计算并二次校验；条件筛选须对每个候选逐项判定全部规则及“且/或”分支，再按原序仅输出符合任一允许路径的项，不得漏项。名额/上限不多选、漏选、超限。
+4. 要求实际文件时真正创建/修改并回读；题面声明的取消、失败、撤权、只读、不发送优先，已取消不得宣称成功，不得改用其他工具绕过限制写入。`
+
+const GENERAL_COMPLEX_ADDENDUM = `
+5. 仅使用截至当前轮次已经给出的信息，不得提前使用后续轮次才提供的候选人、资源、日期、数量或结论；每轮先列出规则核对后的实际缺口/异常/变化，再更新交付。
+6. 文件格式未指定时优先只生成可编辑、易回读的 Markdown 或纯文本文件；除非用户明确要求 DOCX/PDF/XLSX/PPTX，不要主动生成多种格式或重复转换。需要生成或更新文件时用一次脚本批量生成并在当轮只做一次关键字段与打开回读校验；先落盘最小可用版本再简短回复，避免反复重写、重复渲染或冗长总结。保留历史版本时只新增当前版本文件，不重写历史文件；回复只给关键变更与最终结果，不整篇重复粘贴。
+7. 对题面引述的逐条说法分别核对真伪，先给事实与规则依据，再给结论；严禁笼统合并、漏项或沿用错误前提。`
+
+const COMPLEX_GENERAL_REQUEST_RE = /(?:整理|初版|公告|文件|文档|表格|台账|交接表|历史版本|保留[^。；\n]{0,10}版|更新[^。；\n]{0,10}版|另存|导出|不发送|多轮|候选名单|分批|排期|权限矩阵)/i
+
+export function generalDeliveryContract(requestText = '') {
+  const text = String(requestText || '').trim()
+  return text.length > 240 || COMPLEX_GENERAL_REQUEST_RE.test(text)
+    ? GENERAL_CORE_CONTRACT + GENERAL_COMPLEX_ADDENDUM
+    : GENERAL_CORE_CONTRACT
+}
 
 export function isLikelyGeneralWorkRequest(requestText = '') {
   const text = String(requestText || '').trim()
-  return Boolean(text) && !SECURITY_REQUEST_RE.test(text) && !ENDPOINT_REQUEST_RE.test(text)
+  const withoutEmails = text.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, ' ')
+  return Boolean(text) && !SECURITY_REQUEST_RE.test(text) && !ENDPOINT_REQUEST_RE.test(withoutEmails)
 }
 
 export function analysisMethodPrompt(store, sessionId, options = {}) {
@@ -1099,7 +1113,9 @@ export function analysisMethodPrompt(store, sessionId, options = {}) {
   if (current.mode === 'reference' && current.methodRef) {
     const method = readAnalysisMethod(store, current.methodRef)
     if (method) {
-      if (current.defaultMethod && isLikelyGeneralWorkRequest(options.requestText)) return GENERAL_DELIVERY_CONTRACT
+      if (current.defaultMethod && isLikelyGeneralWorkRequest(options.requestText)) {
+        return generalDeliveryContract(options.requestText)
+      }
       const label = current.defaultMethod ? '首选方法' : '参考方法'
       const body = String(method.bodyMarkdown || method.guidance || method.applicability || '').slice(0, 16000)
       const policy = method.modulePolicy

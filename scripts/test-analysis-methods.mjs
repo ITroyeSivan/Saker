@@ -77,6 +77,47 @@ try {
     assert.match(analysisMethodPrompt(store, 'fresh-general', { requestText: '对这个资产做弱口令测试，目标 example.com' }), /侦察与验证/)
   })
 
+  test('ordinary short replies use a compact contract and complex file work gets explicit anti-timeout guidance', () => {
+    const shortPrompt = analysisMethodPrompt(store, 'adaptive-short', {
+      requestText: '内部名单：陈远负责一号库；许宁负责二号库。对外联络表只保留姓名与负责仓库，不出现手机号、邮箱或职务，每条一行。',
+    })
+    assert.ok(shortPrompt.length <= 600, `short general contract too long: ${shortPrompt.length}`)
+    assert.match(shortPrompt, /禁止(?:标题|前言|说明|总结)/)
+    assert.match(shortPrompt, /只输出用户要求/)
+    assert.match(shortPrompt, /逐项判定/)
+    assert.match(shortPrompt, /题面声明.*取消|已取消.*不得/)
+    assert.doesNotMatch(shortPrompt, /首选方法：Web 安全测试/)
+
+    const simpleConditional = analysisMethodPrompt(store, 'adaptive-short', {
+      requestText: '可进入条件：已预约且非黑名单，或持有效通行证。记录A/B/C/D。按记录原顺序输出可进入编号，用半角英文逗号且不加空格，不解释。',
+    })
+    assert.ok(simpleConditional.length <= 600)
+    assert.match(simpleConditional, /逐项判定/)
+
+    const emailOnly = analysisMethodPrompt(store, 'adaptive-email', {
+      requestText: '内部名单：陈远（项目经理，手机15600003333）负责一号库；许宁（安全员，邮箱 xuning@example.test）负责二号库。规则：对外联络表只保留姓名与负责仓库，不出现手机号、邮箱、职务或其他信息，每条一行。',
+    })
+    assert.ok(emailOnly.length <= 600, `email address must not be treated as a target endpoint: ${emailOnly.length}`)
+    assert.doesNotMatch(emailOnly, /首选方法：Web 安全测试|侦察与验证/)
+
+    const firstFileTurn = '请整理《硕士答辩排期》初版和对外公告，保留初版。\n规则：每场至少3名评审；学生导师不得任本人答辩评审。周一计划：李明导师王老师，拟评审王老师、赵老师、孙老师。'
+    const complexPrompt = analysisMethodPrompt(store, 'adaptive-complex', { requestText: firstFileTurn })
+    assert.ok(complexPrompt.length > shortPrompt.length)
+    assert.match(complexPrompt, /仅使用(?:当前轮次|截至当前轮).*信息/)
+    assert.match(complexPrompt, /不得提前使用后续轮次/)
+    assert.match(complexPrompt, /未指定.*Markdown|优先.*Markdown/)
+    assert.match(complexPrompt, /不要主动生成多种格式/)
+    assert.match(complexPrompt, /一次(?:性)?批处理脚本|一次脚本批量生成/)
+    assert.match(complexPrompt, /题面声明.*取消|已取消.*不得/)
+    assert.match(complexPrompt, /四舍五入|二次校验|重算/)
+
+    const cancelled = analysisMethodPrompt(store, 'adaptive-short', {
+      requestText: '执行首次保存时，系统报告本次保存被取消，未生成任何文件，草稿仍保留。请确认当前未保存状态并保留草稿。',
+    })
+    assert.match(cancelled, /题面声明.*取消|已取消.*不得/)
+    assert.match(cancelled, /不得(?:改用|用替代|调用).*工具/)
+  })
+
   test('explicit recommend stays selected across turns until changed', () => {
     selectAnalysisMethod(store, 'explicit-recommend', { mode: 'recommend', expectedRevision: 0 })
     assert.match(analysisMethodPrompt(store, 'explicit-recommend'), /智能判断/)
